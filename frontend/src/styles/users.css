@@ -18,8 +18,10 @@
 
 /* ---------- Rows ---------- */
 .us-rows { list-style: none; margin: 0; padding: 0; }
+/* (owner, v3.1) On every width the actions sit under the facts: the AI+ switch at the start of that line, the icons at its end,
+   so the switches of all rows stand on one line */
 .us-row {
-  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 12px; align-items: start;
+  display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; align-items: start;
   margin: 0; padding: 10px 0; border-top: 1px solid var(--line-soft);
 }
 .us-row:first-child { border-top: 0; }
@@ -53,8 +55,8 @@
 
 /* The action row: the AI+ switch at the left, then the icon buttons; one line while it fits, never one under the other, so no
    two tap areas share ground (US-3) */
-.us-acts { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 14px; min-height: 40px; }
-.us-icons { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px; max-width: 100%; }
+.us-acts { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; min-height: 40px; }
+.us-icons { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px; max-width: 100%; margin-left: auto; }
 .us-busy { margin-right: 6px; font-size: 12.5px; color: var(--ink3); }
 /* AI+ of a row (v0.8): a small switch for a plain user (administrators always have AI while it is enabled: no line) */
 .us-ailine { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; line-height: 1.5; color: var(--ink2); }
@@ -166,10 +168,6 @@ dialog .us-banklist { max-height: none; overflow: visible; }
 
 @media (max-width: 720px) {
   .us-add-grid, .us-add-access { grid-template-columns: minmax(0, 1fr); }
-  /* The actions move under the facts: the switch at the left, the icons at the right */
-  .us-row { grid-template-columns: auto minmax(0, 1fr); }
-  .us-acts { grid-column: 2; justify-content: space-between; }
-  .us-icons { margin-left: auto; }
 }
 
 @media (max-width: 400px) {
@@ -192,6 +190,12 @@ dialog .us-banklist { max-height: none; overflow: visible; }
   .us-tool .us-mi { width: 14px; height: 14px; }
   .us-tool .l-short { display: inline; }
   .us-tool .l-full { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+}
+
+/* Wider than a phone (owner, v3.1): the icon group always holds eight places, icons at the right end, so the AI+ switch of every
+   row stands on one line and the trash icons line up, whether a row has seven icons or eight (a locked user's Unlock) */
+@media (min-width: 481px) {
+  .us-icons { width: calc(8 * var(--ibtn-size) + 7 * 4px); flex: none; justify-content: flex-end; }
 }
 
 /* Phones (owner, v3.1): every icon of a row stays on ONE line. The group takes the whole action line with no gap; each icon is

@@ -17,7 +17,7 @@ The changes in each version of Xexam, newest first. The **About Xexam** page of 
 - **Time zone**: **Time zone** in Profile (Automatic, or an IANA zone with its UTC offset) sets the quiet hours. It is kept by **Reset to defaults**, like the notification switch.
 - **Bank managers at a glance**: in User management the database icon carries a small green check for everyone who may manage question banks: plain users with **Manage banks**, and every administrator.
 - **Categories as blue groups**: on the Exam & practice page, the Banks page and in the bank choice of User management each category is a blue folder: a solid blue head bar with a folder icon (the blue of the Home **Exam & practice** tile) and its banks hanging off a blue rail.
-- **User management on phones**: every icon of a user's row stays on one line; when they do not fit at full size (a locked user has eight) they share the line evenly, 44 px tall and at least 32 px wide.
+- **User management rows**: on every screen the AI+ switch and the icons sit on their own line under the user's facts, the switch at its start, so the switches of all rows line up. On phones every icon of a user's row stays on one line; when they do not fit at full size (a locked user has eight) they share the line evenly, 44 px tall and at least 32 px wide.
 - **Faster bank list**: the bank list reads totals per sheet instead of every question row, the stamp queries are split per type of user, and an index that no query used (`idx_questions_sheet`) is dropped. The usage windows of AI settings (**Last 12 hours**, **Today**) use the day index as well.
 - **Sign-in log**: refused sign-in rows are now deleted 90 days after their latest attempt (accepted sign-ins are still kept as before).
 - **Under the hood**:

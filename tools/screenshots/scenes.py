@@ -89,8 +89,8 @@ one-row practice bar, a collapsible AI+ panel under the card, a centered GitHub 
   iphone-5-ai-hint      the practice page with the AI+ panel expanded on the AI hint, scrolled into view under the top row
   iphone-6-result       the exam result: compact score, collapsed strip, cards with their AI+ bar
   iphone-7-ai-chat      AI Chat full height with a short conversation
-  iphone-8-banks        Bank management on a phone (v1.1): the compact bank list with its checkboxes and the AI file
-                        import row under the Excel row
+  iphone-8-banks        Bank management on a phone (v1.1): the compact bank list with its checkboxes; since v3.1 the screen
+                        starts at the first blue category head (all groups and the AI bank row in view, none cut at the top)
   iphone-11-fx-right    (v3.0, README gallery) a practice question answered right and checked with the answer effects on,
                         taken while the confetti sprays up and spreads (0.75 s into the effect)
   iphone-12-fx-wrong    (v3.0, README gallery) a practice question answered wrong and checked, taken while both claw swipes
@@ -243,7 +243,8 @@ PRELUDE = r"""
 THEME = 'light'
 
 # The answer effects stay off (fx unset) except in the two effect scenes, which pass fx = true and switch them off again after.
-# v3.1: the phone guide card stays dismissed (localStorage xexam.guide.v1) in every scene except iphone-13-guide, which passes
+# v3.1: the phone guide card stays dismissed (localStorage xexam.guide.v1 = JSON {dismissed: true}, the shape the app reads;
+# a plain string does not parse and leaves the card open) in every scene except iphone-13-guide, which passes
 # guide = true: with an iPhone user agent on 127.0.0.1 (a secure context) the card would otherwise appear on every phone Home
 # scene and silently change the existing images.
 JS_SETUP = r"""(async (lang, theme, fx, guide) => {
@@ -251,7 +252,7 @@ JS_SETUP = r"""(async (lang, theme, fx, guide) => {
   const r = await post('/api/settings', {uiLang: lang, questionLang: lang, theme, autoAdvance: false, answerFx: !!fx});
   if (!r.ok) throw new Error('POST /api/settings: ' + r.status);
   localStorage.removeItem('xexam.settings.v1');       // only the first-paint cache; a saved exam stays
-  try { if (guide) localStorage.removeItem('xexam.guide.v1'); else localStorage.setItem('xexam.guide.v1', 'dismissed'); } catch (e) {}
+  try { if (guide) localStorage.removeItem('xexam.guide.v1'); else localStorage.setItem('xexam.guide.v1', JSON.stringify({dismissed: true})); } catch (e) {}
   return 'settings ' + lang + ' ' + theme;
 })"""
 
@@ -1425,10 +1426,16 @@ def _v11_scenes(s, base, cookie, code):
                             "if (!document.querySelector('.bk-bank .bk-box')) bad.push('no checkbox on the bank rows'); return bad; })()")
             _expect(problems, 'Bank management on a phone')
             print('  Bank management at 390 px: the AI import card is %s' % ('%d px high' % row if row else 'not shown (no AI+ for this account)'))
-            # the AI bank row with its AI+ badge must be above the fold: scroll so that it sits about a third down the screen
+            # the AI bank row with its AI+ badge must be above the fold. v3.1: start the screen 16 px above the first blue category
+            # head, so no group is cut at the top edge; when the AI row would then end below the screen, fall back to putting it
+            # about a third down the screen (as before the categories)
             print('  AI bank row:', s.js("(() => { const r = [...document.querySelectorAll('.bk-bank')].find(e => /AI\+/.test(e.textContent)); "
-                                          "if (!r) return 'not found'; window.scrollTo(0, 0); const y = r.getBoundingClientRect().top; "
-                                          "window.scrollTo(0, Math.max(0, y - 260)); const b = r.getBoundingClientRect(); return 'row at ' + Math.round(b.top) + '-' + Math.round(b.bottom) })()"))
+                                          "if (!r) return 'not found'; window.scrollTo(0, 0); const c = document.querySelector('.bk-cat'); "
+                                          "let how = 'first category at the top'; "
+                                          "if (c) window.scrollTo(0, Math.max(0, c.getBoundingClientRect().top - 16)); "
+                                          "if (!c || r.getBoundingClientRect().bottom > innerHeight - 8) { window.scrollTo(0, 0); "
+                                          "window.scrollTo(0, Math.max(0, r.getBoundingClientRect().top - 260)); how = 'AI row a third down'; } "
+                                          "const b = r.getBoundingClientRect(); return 'row at ' + Math.round(b.top) + '-' + Math.round(b.bottom) + ' (' + how + ')' })()"))
             s.phone('iphone-8-banks.png')
     finally:
         if job:
@@ -1556,13 +1563,19 @@ def _phone_scenes(s, base, cookie, code):
         print('  ai chats deleted:', seed.delete_ai_chats(base, cookie))
 
 
-# v3.1: the category manager of the Banks page opens; the dialog must list the two made-up categories
+# v3.1: the category manager of the Banks page opens with the bank list of each category unfolded; the dialog must list the
+# two made-up categories and their banks
 JS_CAT_OPEN = r"""(async () => { const bad = [];
   const b = document.querySelector('#bk-catmanage'); if (!b) return ['no #bk-catmanage button'];
   b.click(); await window.__wait(900);
   const d = document.querySelector('dialog[open]'); if (!d) return ['the category manager did not open'];
-  const t = d.textContent;
-  for (const n of ['Science', 'Everyday life']) if (!t.includes(n)) bad.push('the manager does not list ' + n);
+  // unfold the bank list of every category (each click redraws the dialog, so the next toggle is looked up again)
+  for (let i = 0; i < 6; i++) {
+    const tg = document.querySelector('dialog[open] .bkc-cats .bkc-toggle[aria-expanded="false"]'); if (!tg) break;
+    tg.click(); await window.__wait(300);
+  }
+  const t = (document.querySelector('dialog[open]') || d).textContent;
+  for (const n of ['Science', 'Everyday life', 'General knowledge', 'Kitchen basics']) if (!t.includes(n)) bad.push('the manager does not list ' + n);
   return bad; })()"""
 
 # v3.1: the device dialog of one user (the sign-in info eye is open): at least two devices, a made-up documentation address,
