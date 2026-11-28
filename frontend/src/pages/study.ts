@@ -216,17 +216,27 @@ function startPanel(nb: Notebook): HTMLElement {
     refresh();
   };
 
+  /** A tap anywhere on a head except its checkbox (and its own buttons / tips) presses the head's fold button */
+  const onHeadClick = (head: HTMLElement, foldBtn: HTMLElement): HTMLElement => {
+    head.addEventListener('click', (e) => {
+      if (!(e.target instanceof Element) || e.target.closest('input, label.tapbox, button, a, .has-tip')) return;
+      foldBtn.click();
+    });
+    return head;
+  };
+
   const bankGroup = (bank: BankSummary): HTMLElement => {
     const usable = bank.sheets.filter((s) => s.usable > 0);
     const keys = usable.map((s) => sheetKey(bank.id, s.name));
     const box = h('input', {
-      type: 'checkbox', 'aria-controls': `home-sheets-${bank.id}`,
+      type: 'checkbox', 'aria-controls': `home-sheets-${bank.id}`, 'aria-label': bank.name,
       onchange: () => toggle(keys, box.checked),
     });
     // Folded banks keep the list short without a scrolling box inside the page (nested scrolling fights the page on phones)
     const open = openBanks.get(bank.id) ?? listed.length <= 2;
     const info = h('span', { class: 'sub home-selinfo' });
-    const label = h('label', { class: 'home-bankrow' }, box,
+    // (owner) only the checkbox ticks: the rest of the row (the name, the counts, the empty space) folds / unfolds the sheets
+    const label = h('div', { class: 'home-bankrow' }, h('label', { class: 'tapbox' }, box),
       h('span', { class: 'grow' },
         h('span', { class: 'name', title: bank.name }, bank.name),
         subLine(t('home.pick.bankSub', { questions: tn('common.questions', bank.total), sheets: tn('common.sheets', usable.length) }),
@@ -250,22 +260,22 @@ function startPanel(nb: Notebook): HTMLElement {
     // GB-6: the AI+题集 marker sits at the right end of an AI bank's row, between the label and the chevron (a tap on it never
     // toggles the checkbox); sheet rows get nothing
     const row = h('div', { class: 'home-bankhead' }, label, bank.ai ? aiSetBadge(bank.ai) : null, expand);
+    row.addEventListener('click', (e) => {
+      if (!(e.target instanceof Element) || e.target.closest('input, label.tapbox, button, a, .home-expand, .has-tip')) return;
+      expand.click();
+    });
     const pick: BankPick = { keys, box, row, info, sheets: [] };
     picks.push(pick);
 
-    const sheetRows = bank.sheets.map((s) => {
-      if (s.usable <= 0) {
-        return h('label', { class: 'home-sheetrow off' },
-          h('input', { type: 'checkbox', disabled: true }),
-          h('span', { class: 'grow' }, h('span', { class: 'name' }, s.name), h('span', { class: 'sub' }, t('home.pick.sheetRetired'))));
-      }
+    // v3.1.1 (owner): a sheet whose questions are all retired is not listed, and no retired counts are shown
+    const sheetRows = bank.sheets.filter((s) => s.usable > 0).map((s) => {
       const key = sheetKey(bank.id, s.name);
       const sbox = h('input', { type: 'checkbox', onchange: () => toggle([key], sbox.checked) });
       pick.sheets.push({ key, box: sbox });
       return h('label', { class: 'home-sheetrow' }, sbox,
         h('span', { class: 'grow' },
           h('span', { class: 'name' }, s.name),
-          subLine(s.inactive ? tn('home.pick.sheetSubRetired', s.usable, { retired: s.inactive }) : tn('home.pick.sheetSub', s.usable), nb.byKey.get(key) ?? 0)));
+          subLine(tn('home.pick.sheetSub', s.usable), nb.byKey.get(key) ?? 0)));
     });
 
     // One card per bank: the bank row is the card's header, its sheets are compact rows inside the same card
@@ -301,10 +311,11 @@ function startPanel(nb: Notebook): HTMLElement {
     }, icon(ICON_CHEVRON));
     // The box lines up with the bank boxes below it and the fold button with their expand buttons (parent before child)
     return h('div', { class: 'home-cat' },
-      h('div', { class: 'home-cathead' },
-        h('label', { class: 'home-catlabel' }, box, h('span', { class: 'home-catname cat-folder', title: name }, name),
+      // (owner) only the checkbox ticks: the rest of the head folds / unfolds the category like the chevron
+      onHeadClick(h('div', { class: 'home-cathead' },
+        h('div', { class: 'home-catlabel' }, h('label', { class: 'tapbox' }, box), h('span', { class: 'home-catname cat-folder', title: name }, name),
           h('span', { class: 'home-catcount' }, tn('banks.cat.count', banks.length))),
-        fold),
+        fold), fold),
       body);
   };
   const grouped = groupBanks(listed, S.categories);
@@ -379,16 +390,21 @@ function startPanel(nb: Notebook): HTMLElement {
     cfg.count = v == null || v >= n ? null : v;
   };
 
-  const updateScope = (n: number): void => {
-    const k = effectiveCount(n);
-    scopeText.textContent = n === 0
-      ? t(selected.size ? 'home.scopeEmpty' : 'home.scopeNoSheet')
-      : k < n ? t('home.scopePart', { n, count: k }) : tn('home.scope', n);
-  };
-
   /** The checked sheets in Home's order (AI banks included: the generation rules, M-9, are decided by the button's own state) */
   const scopeSheets = (): Array<{ bank: number; sheet: string }> =>
     S.banks.flatMap((b) => b.sheets.filter((sh) => sh.usable > 0 && selected.has(sheetKey(b.id, sh.name))).map((sh) => ({ bank: b.id, sheet: sh.name })));
+  /** v3.1.1 (owner): an exam draws from ONE question bank; practice may mix banks. How many banks the selection spans */
+  const banksInScope = (): number => new Set(scopeSheets().map((x) => x.bank)).size;
+
+  const updateScope = (n: number): void => {
+    const k = effectiveCount(n);
+    const banks = banksInScope();
+    scopeText.textContent = n === 0
+      ? t(selected.size ? 'home.scopeEmpty' : 'home.scopeNoSheet')
+      : banks > 1 ? t('home.examOneBank', { n: banks })
+        : k < n ? t('home.scopePart', { n, count: k }) : tn('home.scope', n);
+    scopeText.classList.toggle('home-scope-warn', n > 0 && banks > 1);
+  };
 
   // Updates everything that depends on the selection in place (no re-render: keeps focus and scroll position)
   function refresh(): void {
@@ -423,7 +439,8 @@ function startPanel(nb: Notebook): HTMLElement {
     countInput.max = String(Math.max(1, n));
     countInput.disabled = n === 0;
     countInput.value = n ? String(effectiveCount(n)) : '';
-    startBtn.disabled = n === 0;
+    // An exam draws from one bank: with sheets of two or more banks ticked only practice can start (the scope line says why)
+    startBtn.disabled = n === 0 || banksInScope() > 1;
     practiceBtn.disabled = n === 0;
     updateScope(n);
     genSlot.replaceChildren(...[homeGenButton(cfg.mode === 'weak' ? 'wrong' : 'all', scopeSheets())].filter((x): x is HTMLElement => !!x));
@@ -443,6 +460,7 @@ function startPanel(nb: Notebook): HTMLElement {
   function start(kind: AttemptKind): void {
     const p = pool();
     if (!p.length) return;
+    if (kind === 'exam' && banksInScope() > 1) return;
     // TL-1: only the exam reads the time-limit controls; a practice ignores them, whatever they hold
     let limit: number | null = null;
     if (kind === 'exam') {

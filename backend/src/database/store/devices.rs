@@ -39,6 +39,8 @@ fn drop_other_users_subs(c: &Connection, cookie_hash: &str, user_id: i64) -> Res
 
 /// At most this many device rows per user; the oldest unused ones without a session go first (D2).
 pub const MAX_DEVICES_PER_USER: i64 = 20;
+/// Rows per transaction in [`Store::devices_housekeeping`].
+const HOUSEKEEPING_BATCH: i64 = 500;
 /// A device with no session is deleted when it was last active more than this long ago (30 days, D2).
 pub const DEVICE_UNUSED_SECS: i64 = 30 * 86_400;
 /// `devices.ua` is at most this many characters (the table CHECK).
@@ -391,21 +393,41 @@ impl Store {
         Ok(json!({ "devices": list, "signinInfo": eye }))
     }
 
-    /// v3.1: per user, `(signed-in devices, devices with a push subscription)` for `GET /api/users/push` (devices that were
-    /// signed out are not counted).
+    /// v3.1: per user, `(signed-in devices, devices with a push subscription)` for `GET /api/users/push`. Only devices
+    /// that are signed in with at least one live session count (not signed out, and a session whose deadline for the
+    /// user's current role has not passed, as the device list decides "active"); both numbers count live devices only.
     pub fn push_device_counts(&self) -> Result<HashMap<i64, (i64, i64)>, DbError> {
+        let now = self.unix_now();
         let g = self.lock();
         let mut st = g.prepare(
-            "SELECT d.user_id, COUNT(*), SUM(EXISTS(SELECT 1 FROM push_subscriptions p WHERE p.device_id = d.id)) \
-             FROM devices d WHERE d.signed_out_at IS NULL GROUP BY d.user_id",
+            "SELECT d.user_id, u.role, d.id, EXISTS(SELECT 1 FROM push_subscriptions p WHERE p.device_id = d.id),              s.started_at, s.last_seen_at, s.remember              FROM devices d JOIN users u ON u.id = d.user_id JOIN sessions s ON s.device_id = d.id              WHERE d.signed_out_at IS NULL ORDER BY d.id",
         )?;
         let rows = st.query_map([], |r| {
+            let last: i64 = r.get(5)?;
             Ok((
                 r.get::<_, i64>(0)?,
-                (r.get::<_, i64>(1)?, r.get::<_, i64>(2)?),
+                Role::parse(&r.get::<_, String>(1)?).unwrap_or(Role::User),
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)? != 0,
+                SessionTimes {
+                    started_at: r.get::<_, Option<i64>>(4)?.unwrap_or(last),
+                    last_seen_at: last,
+                    remember: r.get::<_, i64>(6)? != 0,
+                },
             ))
         })?;
-        Ok(rows.collect::<Result<HashMap<_, _>, _>>()?)
+        let mut seen = std::collections::HashSet::new();
+        let mut out: HashMap<i64, (i64, i64)> = HashMap::new();
+        for row in rows {
+            let (user, role, device, has_sub, times) = row?;
+            if auth::session_deadline(role, &times).0 <= now || !seen.insert(device) {
+                continue;
+            }
+            let e = out.entry(user).or_insert((0, 0));
+            e.0 += 1;
+            e.1 += i64::from(has_sub);
+        }
+        Ok(out)
     }
 
     /// v3.1: `(id, username, display name, role, effective account notification switch)` of every user, ordered by id. The
@@ -657,33 +679,44 @@ impl Store {
     pub fn devices_housekeeping(&self, now: i64) -> Result<usize, DbError> {
         let cutoff = now.saturating_sub(DEVICE_UNUSED_SECS);
         let g = self.lock();
-        let deleted = run_tx(&g, |c| {
-            let old: Vec<i64> = {
-                let mut st = c.prepare(
-                    "SELECT d.id FROM devices d WHERE d.active_at < ?1 \
-                     AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.device_id = d.id) ORDER BY d.id",
-                )?;
-                let rows = st.query_map(params![cutoff], |r| r.get(0))?;
-                rows.collect::<Result<Vec<_>, _>>()?
-            };
-            let mut n = 0;
-            for id in old {
-                delete_device(c, id)?;
-                n += 1;
+        let mut n = 0;
+        // Batches (like push_housekeeping): one short transaction per batch instead of one big one
+        loop {
+            let done = run_tx(&g, |c| {
+                let old: Vec<i64> = {
+                    let mut st = c.prepare(
+                        "SELECT d.id FROM devices d WHERE d.active_at < ?1 \n                         AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.device_id = d.id) ORDER BY d.id LIMIT ?2",
+                    )?;
+                    let rows = st.query_map(params![cutoff, HOUSEKEEPING_BATCH], |r| r.get(0))?;
+                    rows.collect::<Result<Vec<_>, _>>()?
+                };
+                for id in &old {
+                    delete_device(c, *id)?;
+                }
+                Ok(old.len())
+            })?;
+            n += done;
+            if (done as i64) < HOUSEKEEPING_BATCH {
+                break;
             }
-            let crowded: Vec<i64> = {
-                let mut st = c.prepare(
-                    "SELECT user_id FROM devices GROUP BY user_id HAVING COUNT(*) > ?1 ORDER BY user_id",
-                )?;
-                let rows = st.query_map(params![MAX_DEVICES_PER_USER], |r| r.get(0))?;
-                rows.collect::<Result<Vec<_>, _>>()?
-            };
-            for user in crowded {
-                n += trim_devices(c, user, None)?;
-            }
-            Ok(n)
-        })?;
-        Ok(deleted)
+        }
+        let crowded: Vec<i64> = {
+            let mut st = g.prepare(
+                "SELECT user_id FROM devices GROUP BY user_id HAVING COUNT(*) > ?1 ORDER BY user_id",
+            )?;
+            let rows = st.query_map(params![MAX_DEVICES_PER_USER], |r| r.get(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        for chunk in crowded.chunks(HOUSEKEEPING_BATCH as usize) {
+            n += run_tx(&g, |c| {
+                let mut m = 0;
+                for user in chunk {
+                    m += trim_devices(c, *user, None)?;
+                }
+                Ok(m)
+            })?;
+        }
+        Ok(n)
     }
 
     /// Writes the place of an address into the sign-in / activity columns of the given devices (like `geo_apply`): nothing

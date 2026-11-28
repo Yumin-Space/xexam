@@ -104,6 +104,32 @@ fn result(
 // ---------------------------------------------------------------- subscriptions (store)
 
 #[test]
+fn a_subscription_is_refused_and_not_stored_while_the_system_switch_is_off() {
+    let e = Env::at(noon());
+    let kim = e.user("kim");
+    let dev = e.device(kim, Some("UTC"));
+    e.store
+        .set_push_settings(Some(false), None, None)
+        .expect("off");
+    assert_eq!(
+        e.store
+            .push_subscribe(kim, dev, &sub_req(1), e.now())
+            .expect("subscribe"),
+        PushSubscribed::Off
+    );
+    assert_eq!(e.int("SELECT COUNT(*) FROM push_subscriptions"), 0);
+    e.store
+        .set_push_settings(Some(true), None, None)
+        .expect("on");
+    assert_eq!(
+        e.store
+            .push_subscribe(kim, dev, &sub_req(1), e.now())
+            .expect("subscribe"),
+        PushSubscribed::New
+    );
+}
+
+#[test]
 fn a_new_subscription_is_stored_and_a_reconfirm_within_a_day_writes_nothing() {
     let e = Env::at(noon());
     let kim = e.user("kim");

@@ -223,10 +223,18 @@ PRELUDE = r"""
   // Start exam / Start practice from Home in bank order (shuffle off), so every language shows the same questions
   window.__start = async (kind) => {
     // v2.4: Home ticks nothing by default: tick every bank first (Select all, or the only bank's box)
+    // v3.1.1: an exam draws from ONE bank: tick only the biggest plain bank (sum of its sheet rows' first number); practice ticks all
     const boxes = [...document.querySelectorAll('.home-picklist input[type=checkbox]')];
     if (!boxes.some((b) => b.checked)) {
-      const all = document.querySelector('.home-pickacts .btn');
-      if (all) all.click(); else boxes.forEach((b) => { if (!b.checked) b.click(); });
+      if (kind === 'exam') {
+        const size = (b) => [...b.querySelectorAll('.home-sheetrow:not(.off) .sub')].reduce((n, e) => { const m = (e.textContent || '').match(/[0-9]+/); return n + (m ? +m[0] : 0); }, 0);
+        const banks = [...document.querySelectorAll('.home-bank')].filter((b) => !b.querySelector('.ai-badge')).sort((a, b) => size(b) - size(a));
+        const one = banks.length ? banks[0].querySelector('.home-bankhead input[type=checkbox]') : null;
+        if (one) one.click();
+      } else {
+        const all = document.querySelector('.home-pickacts .btn');
+        if (all) all.click(); else boxes.forEach((b) => { if (!b.checked) b.click(); });
+      }
       await window.__wait(250);
     }
     const sh = document.querySelector('.home-shuffle input');

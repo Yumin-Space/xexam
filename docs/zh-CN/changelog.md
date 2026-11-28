@@ -6,6 +6,17 @@ Xexam 每个版本的变化，最新的版本排在最前面。程序里的 **�
 
 <!-- Every update adds one entry at the very top of all three changelogs (docs/en, docs/ja and docs/zh-CN): ### vX.Y — date, with the version equal to CODE_VERSION in VERSION and the same headings in all three (CI checks this). The About page shows the entries and the GitHub Release notes come from the English one, so keep to simple Markdown: paragraphs, "- " bullets, nested "  - " bullets, **bold** and `code`. Links are relative to this folder. -->
 
+### v3.1.1 — 2026-11-29
+
+**一场考试只用一个题库，点击规则更清楚，列表不再显示“已下架”，菜单里有绿色的通知标记，通知自动恢复，以及数据库的小改进。Schema 不变（主库 13，AI 11）。**
+
+- **一场考试一个题库**：同一个题库的工作表仍可随意混选，但勾选的工作表分属两个或更多题库时，**开始考试** 会变灰，范围那一行写着 **考试只能选一个题库（已选 {n} 个），练习可以混选**。练习仍可混选题库。
+- **点击规则**：在 **考试&练习** 里，能展开的行（分类标题和题库行）点它除自己的勾选框以外的任何地方都会展开或收起，只有勾选框才会勾选；最后一层工作表行点哪里都会勾选。用户管理里题库对话框的分类行同样如此，手机上勾选框的点击区域也更大了。
+- **列表里不再显示“已下架”**：题库管理页和考试&练习页不再提已下架的题（“（另有 n 题已下架）”“n 题已下架”），题全部下架的工作表也不再列出。更新题库后就只用最新的文件；上传时的检查结果和更新历史仍会说明这次更新下架了几题。
+- **菜单里的绿色小纸飞机**：这台设备在接收通知时，菜单底部你的名字旁边会显示一个绿色小纸飞机。
+- **通知自动恢复**：在手机设置里关掉通知再打开后，回到 Xexam 时会自动重新订阅（必须点击才允许的浏览器仍会保留 **在本设备开启** 按钮）。
+- **数据库**：新增两个索引（登录时查找设备、清理已完成的通知）；每小时的活动日志计数改用专用索引；纸飞机提示里的设备数只算正在登录的设备；通知功能关闭期间不接受新订阅，练习提醒也不会被消耗；旧设备分批删除。数据库结构不变：已经是 13 的数据库会在下次启动时补上索引。
+
 ### v3.1 — 2026-11-29
 
 **题库分类，练习提醒和题库动态的通知，把 Xexam 安装成应用 并在手机上有分步引导，登录设备列表，以及时区设置。主库 schema 13（从 12 升级），AI 库 schema 11（不变）；新增可选变量 `XEXAM_PUSH_SUBJECT` 和 `XEXAM_PUSH_VAPID_KEY`。升级：拉取新镜像；回退到 v3.0 之后如果要删除用户，需要 [migration.md](migration.md) 里的那段 SQL，或者恢复 schema 12 的备份。**

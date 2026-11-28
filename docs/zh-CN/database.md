@@ -295,7 +295,7 @@ erDiagram
 |---|---|---|---|
 | `users` | PK `id`; UNIQUE `(username NOCASE)` | — | 唯一 `idx_users_display_name (display_name COLLATE NOCASE) WHERE display_name IS NOT NULL`<br>唯一 `idx_users_uid (uid) WHERE uid <> ''` |
 | `sessions` | PK `token_hash` | `device_id` → `devices(id)`; `user_id` → `users(id)` | `idx_sessions_device (device_id)`<br>`idx_sessions_user (user_id)` |
-| `devices` | PK `id`; UNIQUE `(user_id, cookie_hash)` | `user_id` → `users(id)` | — |
+| `devices` | PK `id`; UNIQUE `(user_id, cookie_hash)` | `user_id` → `users(id)` | `idx_devices_cookie (cookie_hash)` |
 | `user_banks` | PK `(user_id, bank_id)` | `bank_id` → `banks(id)`; `user_id` → `users(id)` | `idx_user_banks_bank (bank_id)` |
 | `user_settings` | PK `(user_id, key)` | `user_id` → `users(id)` | — |
 
@@ -342,7 +342,7 @@ erDiagram
 | 表 | 主键和唯一约束 | 外键（全部 ON DELETE NO ACTION） | 索引 |
 |---|---|---|---|
 | `push_subscriptions` | PK `id`; UNIQUE `(endpoint)`; UNIQUE `(device_id)` | `device_id` → `devices(id)` | — |
-| `push_outbox` | PK `id` | `subscription_id` → `push_subscriptions(id)` | `idx_push_outbox_due (next_at) WHERE state IN ('queued', 'leased')`<br>`idx_push_outbox_sub (subscription_id)` |
+| `push_outbox` | PK `id` | `subscription_id` → `push_subscriptions(id)` | `idx_push_outbox_due (next_at) WHERE state IN ('queued', 'leased')`<br>`idx_push_outbox_sub (subscription_id)`<br>`idx_push_outbox_done (done_at) WHERE done_at IS NOT NULL` |
 
 ### 3.5 系统
 
@@ -406,7 +406,7 @@ erDiagram
 - **v6**（v0.9）：列 `attempts.session_key TEXT`（保存这条记录的那次练习或考试会话的随机 key：32 位小写十六进制数字；AI 服务用它给那次会话的对话命名，第 8.2 节）和 `attempts.started_at INTEGER`（那次会话的开始时间，Unix 秒，按浏览器的时钟）。v0.9 之前保存的每条记录，以及浏览器没有发来有效值的那次保存，这两列都是 NULL：两个值各自单独判断，无效的存为 NULL，保存从不因此被拒绝。没有索引，也没有约束。这两列从不用来查找记录（记录始终按 `attempts.id` 找），也不保证 key 唯一：没有任何东西依赖这一点。主数据库里别的都没有变：AI 对话、它们的文字和标题都在 AI 数据库里。
 - **v11**（v2.0）：没有新列。九张表带上面的外键重建；新索引 `idx_user_stats_question (question_id)`、`idx_imports_bank (bank_id)` 和唯一的 `idx_users_uid ON users(uid) WHERE uid <> ''`；删除 `stats` 和 `settings`（6.17）。
 - **v12**（v2.6）：列 `users.display_name TEXT` 和唯一索引 `idx_users_display_name`（第 6.19 节）。
-- **v13**（v3.1）：表 `bank_categories`、`devices`、`push_subscriptions`、`saved_sessions` 和 `push_outbox`；列 `banks.category_id`、`banks.sort` 和 `sessions.device_id`；索引 `idx_banks_category`、`idx_sessions_device`、`idx_saved_sessions_device`、`idx_push_outbox_sub` 和 `idx_push_outbox_due`；三个索引 `idx_activity_refused`、`idx_saved_sessions_remind` 和 `idx_activity_action_ts`（第 6.21 节）；并删除 `idx_questions_sheet`（第 6.21 节）。
+- **v13**（v3.1）：表 `bank_categories`、`devices`、`push_subscriptions`、`saved_sessions` 和 `push_outbox`；列 `banks.category_id`、`banks.sort` 和 `sessions.device_id`；索引 `idx_banks_category`、`idx_sessions_device`、`idx_saved_sessions_device`、`idx_push_outbox_sub` 和 `idx_push_outbox_due`；五个索引 `idx_activity_refused`、`idx_saved_sessions_remind`、`idx_activity_action_ts`、`idx_devices_cookie` 和 `idx_push_outbox_done`（第 6.21 节）；并删除 `idx_questions_sheet`（第 6.21 节）。
 
 v1 的建表语句作为历史保存在 `backend/src/database/schema.rs`（`SCHEMA`）里，后来新增的部分放在它旁边（`MIGRATE_V2_TABLES`、`V2_COLUMNS`、……、`MIGRATE_V4_INDEXES`、`V5_COLUMNS`、`V6_COLUMNS`，v2.0 起还有 `V11_REBUILDS`：九张表的定义和它们的索引）。`SCHEMA` 只在文件是新的或比 schema 11 旧时才在启动时执行（所以不会再在每次打开时重新建出 `stats`），然后执行升级的各步。全部用 `IF NOT EXISTS` 或先检查，所以打开一个已经是最新的数据库**什么都不写**（有测试：数据库文件连同它的 `-wal` 文件一字节都不变）。因为 SQLite 记录 `ALTER TABLE … ADD COLUMN` 的方式是把新列追加到已存的 `CREATE TABLE` 文本末尾，所以 `users` 存的文本是 v3 的文本加上后来加的列，而重建的九张表来自 `V11_REBUILDS` 里的常量，列顺序已规整；全新的数据库和升级来的数据库 schema 完全相同（在 `db_golden.rs` 里测试，从每个更老的 schema 升级的情形在 `v20_db.rs` 里测试）。 v13 的语句是 `MIGRATE_V13_CATEGORIES`、`V13_BANK_COLUMNS`、`V13_BANK_INDEX`、`MIGRATE_V13_DEVICES`、`V13_SESSION_COLUMNS`、`V13_SESSION_INDEX`、`MIGRATE_V13_PUSH` 和 `V13_DROP_INDEXES`。
 
@@ -771,7 +771,7 @@ v2.5 的后端能原样打开 schema 12 的文件：它把更新的 schema 当�
 4. 表 `push_subscriptions`、`saved_sessions` 和 `push_outbox` 及它们的索引（`idx_saved_sessions_device`、`idx_push_outbox_sub`，以及部分索引 `idx_push_outbox_due ON push_outbox(next_at) WHERE state IN ('queued', 'leased')`）；
 5. 删除索引 `idx_questions_sheet`：没有任何查询在不带 `bank_id` 的情况下按 `sheet` 过滤，而 `idx_questions_layout (bank_id, sheet, active, seq)` 已经服务所有按 sheet 的过滤；
 6. `meta.schema` 变成 `13`。
-7. 新增三个索引：`idx_activity_refused ON activity_log(result, last_ts) WHERE action = 'auth.signin'`（每小时删除 90 天前被拒绝的登录）、`idx_saved_sessions_remind ON saved_sessions(remind_at) WHERE remind_at IS NOT NULL`（练习提醒的检查）和 `idx_activity_action_ts ON activity_log(action, ts)`（活动记录合并时的查找）。已经是 schema 13 的数据库会在下次启动时补上缺少的索引（schema 不变）。
+7. 新增五个索引：`idx_activity_refused ON activity_log(result, last_ts) WHERE action = 'auth.signin'`（每小时删除 90 天前被拒绝的登录）、`idx_saved_sessions_remind ON saved_sessions(remind_at) WHERE remind_at IS NOT NULL`（练习提醒的检查）和 `idx_activity_action_ts ON activity_log(action, ts)`（活动记录合并时的查找）、`idx_devices_cookie ON devices(cookie_hash)`（清除浏览器上其他用户的订阅）和 `idx_push_outbox_done ON push_outbox(done_at) WHERE done_at IS NOT NULL`（每小时清理已完成的发送队列行）。`push.enabled` 关闭期间不接受新订阅（`push.off`），提醒检查也不会推进任何提醒。已经是 schema 13 的数据库会在下次启动时补上缺少的索引（schema 不变）。
 
 不改动任何一行：每个题库的 `category_id` 是 NULL、`sort` 是 0，每个会话的 `device_id` 是 NULL。以后每次打开 schema 13 的文件，启动检查都会把被 v1.9 程序重新建出来的 `idx_questions_sheet` 再删掉一次；已经是最新的文件保持字节不变（有测试）。日志行是 `system.migrate`，内容 `{"from": 12, "to": 13}`（一行，用存储层时钟的时间写入，只在文件里有数据时才写；从更旧的 schema 升级时也是 `"to": 13`），日志里会写 `Upgraded the database to schema 13. A copy of the previous version was saved first: <路径> …`。和每次升级一样，它在一个事务里执行；出了意外，文件会停在 schema 12，备份已经写好。新的设置键 `push` 和 `tz` 以及 `meta` 的标记不需要迁移（第 4.14、4.15 节）。
 

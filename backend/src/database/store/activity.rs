@@ -463,7 +463,7 @@ impl Store {
                 let g = self.lock();
                 run_tx(&g, |c| {
                     let count: i64 = c.query_row(
-                        "SELECT COUNT(*) FROM activity_log WHERE action <> 'auth.signin'",
+                        "SELECT COUNT(*) FROM activity_log INDEXED BY idx_activity_prune WHERE action <> 'auth.signin'",
                         [],
                         |r| r.get(0),
                     )?;

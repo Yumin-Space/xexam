@@ -6,6 +6,17 @@ The changes in each version of Xexam, newest first. The **About Xexam** page of 
 
 <!-- Every update adds one entry at the very top of all three changelogs (docs/en, docs/ja and docs/zh-CN): ### vX.Y — date, with the version equal to CODE_VERSION in VERSION and the same headings in all three (CI checks this). The About page shows the entries and the GitHub Release notes come from the English one, so keep to simple Markdown: paragraphs, "- " bullets, nested "  - " bullets, **bold** and `code`. Links are relative to this folder. -->
 
+### v3.1.1 — 2026-11-29
+
+**An exam draws from one question bank, a clearer tap rule, no more retired-question notes in the lists, a green notification mark in the menu, notifications that come back by themselves, and small database improvements. Schema unchanged (main 13, AI 11).**
+
+- **One bank per exam**: sheets of the same bank can still be mixed freely, but when the ticked sheets span two or more banks, **Start exam** is greyed out and the scope line reads **An exam uses one question bank ({n} selected); practice can mix them**. Practice can still mix banks.
+- **Tap rule**: on **Exam & practice** a row that can open (a category heading or a bank row) folds or unfolds when tapped anywhere except its own checkbox; only the checkbox ticks. Sheet rows, the last level, still tick wherever you tap. The category rows of the bank dialog in User management work the same way, and phone checkboxes got a larger tap area.
+- **No more "retired" notes in the lists**: the Banks page and Exam & practice no longer mention retired questions ("(+n retired)", "n retired"), and a sheet whose questions are all retired is not listed. After an update the new file is simply what you study; the upload check and the update history still say what an update retires.
+- **Green paper plane in the menu**: next to your name at the bottom of the menu, a small green paper plane shows while this device receives notifications.
+- **Notifications back on by themselves**: after notifications were turned off and on again in the phone's settings, Xexam subscribes again by itself when you come back to it (a browser that insists on a tap keeps the **Enable on this device** button).
+- **Database**: two more indexes (looking up a device at sign-in, clearing finished notifications); the hourly activity count uses its own index; the tip of the plane icon counts only devices that are signed in; while the notification feature is off nothing is subscribed and practice reminders are not used up; old devices are removed in batches. No schema change: a database already at 13 gets the indexes at its next start.
+
 ### v3.1 — 2026-11-29
 
 **Question bank categories, notifications for practice reminders and bank news, installing Xexam as an app with a guided setup on phones, a list of signed-in devices and a time zone setting. Main schema 13 (from 12), AI schema 11 (unchanged); new optional variables `XEXAM_PUSH_SUBJECT` and `XEXAM_PUSH_VAPID_KEY`. Upgrading: pull the images; going back to v3.0 needs the SQL of [migration.md](migration.md) when you delete users afterwards, or the schema-12 backup.**

@@ -98,6 +98,13 @@ async fn the_overview_counts_devices_and_push_devices() {
     let d3 = e.device(kim, Some("UTC"));
     e.sub(d1);
     e.sub(d3);
+    // Only devices with a live session count: every device gets one
+    for (i, d) in [d1, _d2, d3].into_iter().enumerate() {
+        e.exec(
+            "INSERT INTO sessions (token_hash, user_id, created_at, last_seen_at, expires_at, started_at, remember, device_id)              VALUES (?1, ?2, '2026-01-01T00:00:00Z', ?3, ?3 + 86400, ?3, 0, ?4)",
+            rusqlite::params![format!("tok{i}"), kim, e.now(), d],
+        );
+    }
     // A signed-out device counts for nothing
     e.exec(
         "UPDATE devices SET signed_out_at = ?1 WHERE id = ?2",

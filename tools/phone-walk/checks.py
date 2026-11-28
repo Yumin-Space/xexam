@@ -350,6 +350,18 @@ TICK_ALL_JS = """(() => { const boxes = [...document.querySelectorAll('.home-pic
   return 1 })()"""
 
 
+# v3.1.1: an exam draws from ONE bank, so an exam starts with the biggest non-AI bank ticked (the sum of its sheet rows' first
+# number); a practice session keeps every bank ticked
+TICK_ONE_JS = """(() => { const boxes = [...document.querySelectorAll('.home-picklist input[type=checkbox]')];
+  if (boxes.some((b) => b.checked)) return 0;
+  const banks = [...document.querySelectorAll('.home-bank')].filter((b) => !b.querySelector('.ai-badge'));
+  const size = (b) => [...b.querySelectorAll('.home-sheetrow:not(.off) .sub')].reduce((n, e) => { const m = (e.textContent || '').match(/[0-9]+/); return n + (m ? +m[0] : 0) }, 0);
+  banks.sort((a, b) => size(b) - size(a));
+  const box = banks.length ? banks[0].querySelector('.home-bankhead input[type=checkbox]') : null;
+  if (!box) return 0;
+  box.click(); return 1 })()"""
+
+
 def start_quiz(d, kind, count=None):
     # v1.1 (TL-6): leaving a quiz page saves its session on pagehide, so the saved session is cleared only after leaving it
     goto(d, SETUP, 0.8)
@@ -360,8 +372,8 @@ def start_quiz(d, kind, count=None):
     # page on Exam & practice (no start button yet, or nothing ticked and the start buttons disabled)
     until(d, "document.querySelector('.page-home .home-go-btns .btn.big') && document.querySelector('.home-picklist input[type=checkbox]')", 10)
     # v2.4: Home ticks nothing by default; tick every bank first (Select all, or the only bank's box)
-    d.js(TICK_ALL_JS)
-    until(d, "document.querySelector('.page-home .home-go-btns .btn.big:not([disabled]):not([aria-disabled=true])')", 5)
+    d.js(TICK_ONE_JS if kind == 'exam' else TICK_ALL_JS)
+    until(d, "document.querySelector('.page-home .home-go-btns .btn.big%s:not([disabled]):not([aria-disabled=true])')" % ('.primary' if kind == 'exam' else ''), 5)
     time.sleep(0.3)
     if count:
         set_count(d, count)
@@ -3943,8 +3955,9 @@ from checks_v27 import GROUPS_V27  # noqa: E402
 from checks_v30_fx import GROUPS_V30  # noqa: E402
 from checks_v31_categories import GROUPS_V31_CAT  # noqa: E402
 from checks_v31_push import GROUPS_V31_PUSH  # noqa: E402
+from checks_v311 import GROUPS_V311  # noqa: E402
 
-GROUPS = GROUPS + GROUPS_V12_QUIZ + GROUPS_V12_AI + GROUPS_V12_TOKENS + GROUPS_V12_CHARTS + GROUPS_V13 + GROUPS_V22 + GROUPS_V23 + GROUPS_V25 + GROUPS_V26 + GROUPS_V27 + GROUPS_V30 + GROUPS_V31_CAT + GROUPS_V31_PUSH
+GROUPS = GROUPS + GROUPS_V12_QUIZ + GROUPS_V12_AI + GROUPS_V12_TOKENS + GROUPS_V12_CHARTS + GROUPS_V13 + GROUPS_V22 + GROUPS_V23 + GROUPS_V25 + GROUPS_V26 + GROUPS_V27 + GROUPS_V30 + GROUPS_V31_CAT + GROUPS_V31_PUSH + GROUPS_V311
 
 
 def run(walk):

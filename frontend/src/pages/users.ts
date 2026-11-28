@@ -536,11 +536,17 @@ function bankChecklist(o: ChecklistOptions): Checklist {
         for (const li of members) li.hidden = !open;
       },
     }, miniIcon('chevDown', 'us-cat-chev'));
+    // (owner) a row that can fold folds when tapped; only its own checkbox ticks (the bank rows under it are the last level and
+    // still tick anywhere)
     const head = h('li', { class: 'us-cat-row' },
-      h('label', { class: 'us-cat-l' }, box,
+      h('div', { class: 'us-cat-l' }, h('label', { class: 'tapbox' }, box),
         h('span', { class: 'us-cat-n cat-folder' }, name),
         h('span', { class: 'us-cat-c' }, tn('banks.cat.count' as MsgKey, ids.length))),
       fold);
+    head.addEventListener('click', (e) => {
+      if (!(e.target instanceof Element) || e.target.closest('input, label.tapbox, button, a')) return;
+      fold.click();
+    });
     return [head, ...members];
   };
   // A category without a bank has nothing to tick: it is left out (as on the Exam & practice page)

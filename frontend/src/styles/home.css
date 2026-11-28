@@ -397,3 +397,5 @@ html[data-hand] :is(.home-go-exam, .home-go-practice) { display: inline-flex; al
 .home-catbody .home-bank { position: relative; overflow: visible; background: var(--card); }
 .home-catbody .home-bank::before { content: ""; position: absolute; left: -13px; top: 26px; width: 12px; height: 2px; border-radius: 1px; background: var(--cat-rail); }
 @media (prefers-reduced-motion: reduce) { .home-catfold .ico { transition: none; } }
+/* v3.1.1 (owner): the scope line says why Start exam is greyed when the selection spans several banks */
+.home-scope.home-scope-warn { color: var(--warn, #B35900); }

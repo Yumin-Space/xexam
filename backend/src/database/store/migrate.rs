@@ -1184,10 +1184,10 @@ fn post_checks(c: &Connection, report: &mut MigrationReport) -> Result<(), DbErr
         if has_sheet_index {
             run_tx(c, |c| Ok(c.execute_batch(V13_DROP_INDEXES)?))?;
         }
-        // The three v3.1 review indexes came after some databases were already stamped 13 (development builds): add any
+        // The v3.1 review indexes came after some databases were already stamped 13 (development builds): add any
         // that is missing (`IF NOT EXISTS`, so a complete database is left alone)
         let missing: i64 = c.query_row(
-            "SELECT 3 - COUNT(*) FROM sqlite_master WHERE type='index' AND name IN              ('idx_activity_refused','idx_saved_sessions_remind','idx_activity_action_ts')",
+            "SELECT 5 - COUNT(*) FROM sqlite_master WHERE type='index' AND name IN \n             ('idx_activity_refused','idx_saved_sessions_remind','idx_activity_action_ts','idx_devices_cookie','idx_push_outbox_done')",
             [],
             |r| r.get(0),
         )?;

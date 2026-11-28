@@ -613,6 +613,9 @@ html.is-hidden .ai-badge { animation-play-state: paused; }
 @media (forced-colors: active) { .ai-badge { forced-color-adjust: auto; border: 1px solid CanvasText; } }
 .acct-btn .ai-badge { margin-left: -1px; }
 .nav-who-tags .ai-badge { margin-left: 2px; }
+/* v3.1.1 (owner): the green paper plane next to the name while this device receives notifications */
+.nav-push-on { display: inline-flex; align-items: center; justify-content: center; align-self: center; color: var(--answer-right); }
+.nav-push-on .nav-push-ic { width: 16px; height: 16px; color: var(--answer-right); stroke-width: 1.8; }
 
 /* ---------- A small on / off switch (v0.8: AI+, Enable AI) ----------
    button[role=switch]: a 44×26 track (--field-line grey when off, at least 3:1; print blue when on) with a raised knob;
@@ -1109,3 +1112,7 @@ html:lang(zh-CN) :is(.rec-table th, .ais-table thead th, .bk-cols thead th) { fo
   -webkit-mask: var(--cat-folder) center / contain no-repeat; mask: var(--cat-folder) center / contain no-repeat;
 }
 @media (forced-colors: active) { .cat-folder::before { background: CanvasText; } }
+/* v3.1.1 (owner): where only the checkbox ticks (a row that folds), the box sits in a label that is the tap area: a little
+   padding on a mouse, a full 44 x 44 px on touch screens; the negative margin keeps the layout where it was */
+.tapbox { display: inline-flex; align-items: center; justify-content: center; flex: none; padding: 4px; margin: -4px; cursor: pointer; }
+@media (pointer: coarse), (max-width: 480px) { .tapbox { padding: 12px; margin: -12px; } }

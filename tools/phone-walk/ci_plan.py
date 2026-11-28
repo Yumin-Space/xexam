@@ -51,7 +51,7 @@ FUNCTIONS = [
     ('AI badges and buttons', ['W-AB-1', 'W-AI-BTN', 'W-BT-1']),
     ('quiz and answer sheet', ['W-QZ-*', 'W-AS-1v', 'W-L60', 'W-V22-QT', 'W-V27-QD', 'W-V27-QT', 'W-FX-2', 'W-FX-3', 'W-FX-4']),
     ('home dashboard', ['W-HM-1', 'W-V25-DASH', 'W-V25-RS', 'W-V25-ST', 'W-V25-MN', 'W-V26-RANK', 'W-V26-POD', 'W-V26-CAP',
-                        'W-V26-TL', 'W-V26-DSK', 'W-V31-GD-*']),
+                        'W-V26-TL', 'W-V26-DSK', 'W-V31-GD-*', 'W-V311-*']),
     ('result pages', ['W-RS-*', 'W-RC-*', 'W-V13-RS', 'W-V25-RB']),
     ('users, logs and records', ['W-US-*', 'W-V13-US', 'W-V13-LG', 'W-LG-*', 'W-V26-LOG', 'W-V27-PG', 'W-V27-UR', 'W-V31-DV-2', 'W-V31-PR-*']),
     ('sign-in, profile and settings', ['W-SI-1', 'W-V13-SI', 'W-V26-NAME', 'W-V26-PRF', 'W-V26-CTR', 'W-ST-1', 'W-FT-1', 'W-V22-FT',

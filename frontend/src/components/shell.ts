@@ -25,6 +25,8 @@ import { aiBadge, badgeReasonText, badgeTipText } from './ai-badge.ts';
 import { brand } from './common.ts';
 import { holdTip, tipEl, withTip } from './tooltip.ts';
 import { githubLine } from './github-line.ts';
+import { miniIcon } from './mini-icons.ts';
+import { pushFeatureOn, pushView } from '../state/push.ts';
 
 const SVGNS = 'http://www.w3.org/2000/svg';
 
@@ -393,7 +395,7 @@ export function shell(content: HTMLElement): HTMLElement {
     },
     icon(ICONS.user),
     h('span', { class: 'nav-who-name', title: shownName(user) }, shownName(user)),
-    h('span', { class: 'nav-who-tags' }, roleTags(user), aiBadge(badge, { off, inButton: true }))),
+    h('span', { class: 'nav-who-tags' }, pushMark(), roleTags(user), aiBadge(badge, { off, inButton: true }))),
     // MN-4: the dark badge's reason in words under the name; a tooltip is not reachable on a touch screen
     badge.kind === 'off' && badge.reason === 'suspended' ? h('p', { class: 'nav-paused' }, t('nav.aiPaused')) : null,
     h('button', { class: 'nav-link nav-signout', type: 'button', onclick: () => void signOut() },
@@ -591,4 +593,13 @@ function closeMenuKeepingFocus(target: EventTarget | null): void {
   let el: Element | undefined = document.body;
   for (const i of path) el = el?.children[i];
   if (el instanceof HTMLElement && document.activeElement !== el) el.focus({ preventScroll: true });
+}
+
+/** v3.1.1 (owner): a small green paper plane next to the name in the menu while THIS device receives notifications
+ *  (permission granted, subscribed, the account switch and the notification feature on) */
+function pushMark(): HTMLElement | null {
+  const v = pushView();
+  if (!pushFeatureOn() || !v.accountOn || v.permission !== 'granted' || !v.subscribed) return null;
+  const label = t('nav.pushOn');
+  return h('span', { class: 'nav-push-on', role: 'img', 'aria-label': label, title: label }, miniIcon('plane', 'nav-push-ic'));
 }

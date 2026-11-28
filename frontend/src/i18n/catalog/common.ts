@@ -112,6 +112,7 @@ export default defineCatalog({
     // v1.0 dialogs (F1)
     // v1.0 shell (F3)
     'nav.aiPaused': 'AI+ feature paused · ask an administrator',
+    'nav.pushOn': 'Notifications are on for this device',
     'forbidden.users': 'Only administrators can manage users.',
     // v1.0 records (F12)
     // v1.1
@@ -235,6 +236,7 @@ export default defineCatalog({
     // v1.0 dialogs (F1)
     // v1.0 shell (F3)
     'nav.aiPaused': 'AI+ 功能已暂停 · 请联系管理员',
+    'nav.pushOn': '本设备已开启通知',
     'forbidden.users': '只有管理员可以管理用户。',
     // v1.0 records (F12)
     // v1.1
@@ -355,6 +357,7 @@ export default defineCatalog({
     // v1.0 dialogs (F1)
     // v1.0 shell (F3)
     'nav.aiPaused': 'AI+ 機能は一時停止中 · 管理者に連絡してください',
+    'nav.pushOn': 'この端末で通知がオンです',
     'forbidden.users': 'ユーザーを管理できるのは管理者だけです。',
     // v1.0 records (F12)
     // v1.1

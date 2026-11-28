@@ -462,7 +462,12 @@ function installWatchers(): void {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible' || !ready) return;
     // The permission may have been changed in the browser's settings; say hello again after an hour
-    void refreshLocal();
+    void refreshLocal().then(() => {
+      // v3.1.1 (owner): turning notifications off and on again in the system settings drops the old subscription; coming back
+      // with the permission granted, subscribe again by itself instead of asking for another tap (a browser that wants a tap for
+      // this fails silently and the Enable button stays)
+      if (permission() === 'granted' && !browserSub) void maybeSubscribe(true);
+    });
     if (Date.now() - helloAt >= 3_600_000) void hello();
   });
 }

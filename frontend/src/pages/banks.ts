@@ -1004,11 +1004,11 @@ function bankCard(b: BankSummary): HTMLElement {
     for (const x of sheetBoxes) x.box.checked = sel.has(sheetSelKey(b.id, x.name));
   };
 
-  const rows = b.ai ? [] : b.sheets.map((x) => {
+  // v3.1.1 (owner): only the sheets with usable questions are listed, with no retired counts (the import report still says
+  // what an update retires)
+  const rows = b.ai ? [] : b.sheets.filter((x) => x.usable > 0).map((x) => {
     if (!canManage) {
-      return h('li', { class: 'bk-row bk-sheetrow' }, line(x.name, x.usable > 0
-        ? facts(tn('banks.sheet.usable', x.usable), x.inactive ? tn('banks.list.sheetRetired', x.inactive) : null)
-        : t('banks.sheet.allRetired')));
+      return h('li', { class: 'bk-row bk-sheetrow' }, line(x.name, facts(tn('banks.sheet.usable', x.usable))));
     }
     const sb = selBox(t('banks.sel.sheetBox', { sheet: x.name, name: b.name }), () => {
       if (sb.box.checked) sel.set(sheetSelKey(b.id, x.name), { bank: b.id, sheet: x.name });
@@ -1016,9 +1016,7 @@ function bankCard(b: BankSummary): HTMLElement {
       syncBoxes();
     });
     sheetBoxes.push({ name: x.name, box: sb.box });
-    return h('li', { class: 'bk-row bk-sheetrow' }, sb.wrap, line(x.name, x.usable > 0
-      ? facts(tn('banks.sheet.usable', x.usable), x.inactive ? tn('banks.list.sheetRetired', x.inactive) : null)
-      : t('banks.sheet.allRetired')));
+    return h('li', { class: 'bk-row bk-sheetrow' }, sb.wrap, line(x.name, facts(tn('banks.sheet.usable', x.usable))));
   });
   if (canManage) boxSync.push(sync);
 
@@ -1063,7 +1061,8 @@ function bankCard(b: BankSummary): HTMLElement {
       h('div', { class: 'bk-bankmain' },
         h('h3', { class: 'bk-bankname', id: `bk-name-${b.id}` }, b.name),
         h('p', { class: 'bk-bankmeta bk-tap', onclick: () => expand.click() },
-          b.inactive ? t('banks.list.withRetired', { questions: counts, n: b.inactive }) : counts)),
+          // v3.1.1 (owner): retired questions are not mentioned in the list: an update simply makes the new file current
+          counts)),
       b.ai ? aiSetBadge(b.ai) : null,
       acts,
       expand),

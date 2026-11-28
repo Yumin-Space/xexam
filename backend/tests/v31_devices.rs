@@ -1360,6 +1360,34 @@ async fn the_users_list_counts_the_devices_as_its_last_key() {
     );
 }
 
+#[tokio::test]
+async fn the_push_counts_only_include_devices_with_a_live_session() {
+    let a = app();
+    let admin = browser(&a, "admin").await;
+    let k1 = browser(&a, "kim").await;
+    let _k2 = browser(&a, "kim").await;
+    let kim_devices = |v: Value| -> Value {
+        v["users"]
+            .as_array()
+            .expect("users")
+            .iter()
+            .find(|u| u["username"] == "kim")
+            .expect("row")["devices"]
+            .clone()
+    };
+    let v = get(&a, "/api/users/push", &admin.header()).await.json();
+    assert_eq!(kim_devices(v), 2);
+    // every session of one device ran past its idle limit (not purged yet): that device no longer counts
+    raw(&a.db)
+        .execute(
+            "UPDATE sessions SET last_seen_at = ?1, started_at = ?1 WHERE token_hash = ?2",
+            rusqlite::params![auth::unix_now() - 40 * DAY, session_hash(&k1.session)],
+        )
+        .expect("age one session");
+    let v = get(&a, "/api/users/push", &admin.header()).await.json();
+    assert_eq!(kim_devices(v), 1);
+}
+
 // ---------------------------------------------------------------- the eye, clear, place
 
 #[tokio::test]

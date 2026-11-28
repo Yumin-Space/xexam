@@ -707,7 +707,8 @@ impl Store {
             if !mine {
                 return Ok(PushSubscribed::NoDevice);
             }
-            if !push_switch_on(c, user)? {
+            // While the system switch is off nothing is stored (same answer as the account switch being off)
+            if !push_switches(c)?.0 || !push_switch_on(c, user)? {
                 return Ok(PushSubscribed::Off);
             }
             type Held = (i64, i64, i64, String, String, String);
@@ -1074,6 +1075,10 @@ impl Store {
     /// sending right now (held ones do not count).
     pub fn push_remind_tick(&self, now: i64) -> Result<usize, DbError> {
         self.tx(|c| {
+            // While the system switch is off nothing is queued, so reminders must not be used up either
+            if !push_switches(c)?.0 {
+                return Ok(0);
+            }
             type Marker = (
                 i64,
                 String,

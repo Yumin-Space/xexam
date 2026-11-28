@@ -295,7 +295,7 @@ erDiagram
 |---|---|---|---|
 | `users` | PK `id`; UNIQUE `(username NOCASE)` | — | 一意 `idx_users_display_name (display_name COLLATE NOCASE) WHERE display_name IS NOT NULL`<br>一意 `idx_users_uid (uid) WHERE uid <> ''` |
 | `sessions` | PK `token_hash` | `device_id` → `devices(id)`; `user_id` → `users(id)` | `idx_sessions_device (device_id)`<br>`idx_sessions_user (user_id)` |
-| `devices` | PK `id`; UNIQUE `(user_id, cookie_hash)` | `user_id` → `users(id)` | — |
+| `devices` | PK `id`; UNIQUE `(user_id, cookie_hash)` | `user_id` → `users(id)` | `idx_devices_cookie (cookie_hash)` |
 | `user_banks` | PK `(user_id, bank_id)` | `bank_id` → `banks(id)`; `user_id` → `users(id)` | `idx_user_banks_bank (bank_id)` |
 | `user_settings` | PK `(user_id, key)` | `user_id` → `users(id)` | — |
 
@@ -342,7 +342,7 @@ erDiagram
 | テーブル | 主キーと一意制約 | 外部キー（すべて ON DELETE NO ACTION） | インデックス |
 |---|---|---|---|
 | `push_subscriptions` | PK `id`; UNIQUE `(endpoint)`; UNIQUE `(device_id)` | `device_id` → `devices(id)` | — |
-| `push_outbox` | PK `id` | `subscription_id` → `push_subscriptions(id)` | `idx_push_outbox_due (next_at) WHERE state IN ('queued', 'leased')`<br>`idx_push_outbox_sub (subscription_id)` |
+| `push_outbox` | PK `id` | `subscription_id` → `push_subscriptions(id)` | `idx_push_outbox_due (next_at) WHERE state IN ('queued', 'leased')`<br>`idx_push_outbox_sub (subscription_id)`<br>`idx_push_outbox_done (done_at) WHERE done_at IS NOT NULL` |
 
 ### 3.5 システム
 
@@ -406,7 +406,7 @@ erDiagram
 - **v6**（v0.9）：列 `attempts.session_key TEXT`（その記録を保存した練習または試験のセッションのランダムなキー。小文字の 16 進数 32 桁。AI サービスはこれでそのセッションのチャットに名前を付けます。8.2 節）と `attempts.started_at INTEGER`（そのセッションが始まった時刻。ブラウザーの時計での unix 秒）。v0.9 より前に保存したすべての記録と、ブラウザーが有効な値を送らなかった保存では、どちらも NULL です。2 つはそれぞれ別に判定され、無効なほうは NULL として保存し、そのために保存を拒否することはありません。インデックスも制約もありません。この列で記録を探すことはなく（記録は常に `attempts.id` で見つかります）、キーが一意であることも保証しません：それに頼る処理はありません。メインのデータベースで変わったのはそれだけです：AI のチャットとその文、タイトルは AI のデータベースにあります。
 - **v11**（v2.0）：新しい列はありません。上の外部キー付きで 9 つのテーブルを作り直し、新しいインデックス `idx_user_stats_question (question_id)`、`idx_imports_bank (bank_id)`、ユニークな `idx_users_uid ON users(uid) WHERE uid <> ''` を加え、`stats` と `settings` を削除します（6.17）。
 - **v12**（v2.6）：列 `users.display_name TEXT` と一意インデックス `idx_users_display_name`（6.19 節）。
-- **v13**（v3.1）：テーブル `bank_categories`、`devices`、`push_subscriptions`、`saved_sessions`、`push_outbox`。列 `banks.category_id`、`banks.sort`、`sessions.device_id`。インデックス `idx_banks_category`、`idx_sessions_device`、`idx_saved_sessions_device`、`idx_push_outbox_sub`、`idx_push_outbox_due`。インデックス `idx_activity_refused`、`idx_saved_sessions_remind`、`idx_activity_action_ts` も加わります（6.21 節）。そして `idx_questions_sheet` を削除します（6.21 節）。
+- **v13**（v3.1）：テーブル `bank_categories`、`devices`、`push_subscriptions`、`saved_sessions`、`push_outbox`。列 `banks.category_id`、`banks.sort`、`sessions.device_id`。インデックス `idx_banks_category`、`idx_sessions_device`、`idx_saved_sessions_device`、`idx_push_outbox_sub`、`idx_push_outbox_due`。インデックス `idx_activity_refused`、`idx_saved_sessions_remind`、`idx_activity_action_ts`、`idx_devices_cookie`、`idx_push_outbox_done` も加わります（6.21 節）。そして `idx_questions_sheet` を削除します（6.21 節）。
 
 v1 のテーブル作成文は `backend/src/database/schema.rs`（`SCHEMA`）に履歴として残してあり、その後の追加分はそのすぐ隣にあります（`MIGRATE_V2_TABLES`、`V2_COLUMNS`、…、`MIGRATE_V4_INDEXES`、`V5_COLUMNS`、`V6_COLUMNS`。v2.0 からは `V11_REBUILDS`：9 つのテーブルの定義とそのインデックス）。`SCHEMA` は、ファイルが新しいか、スキーマ 11 より古いときだけ起動時に実行されます（そのため、開くたびに `stats` を作り直すことはありません）。そのあとアップグレードの手順が走ります。どれも `IF NOT EXISTS` を使うか、先に確認してから実行するため、最新のデータベースを開いても**何も書き込みません**（テスト済み：データベースファイルとその `-wal` ファイルは、どちらも 1 バイトも変わりません）。SQLite は `ALTER TABLE … ADD COLUMN` を、保存済みの `CREATE TABLE` の文の末尾に列を書き足す形で記録します。そのため `users` の保存された文は v3 の文に追加した列が付いたものになり、作り直した 9 つのテーブルは `V11_REBUILDS` の定数から、列の順を整えて作られます。新しく作ったデータベースとアップグレードしたデータベースのスキーマは完全に同じです（`db_golden.rs` と、古い各スキーマからの `v20_db.rs` でテスト済み）。 v13 の文は `MIGRATE_V13_CATEGORIES`、`V13_BANK_COLUMNS`、`V13_BANK_INDEX`、`MIGRATE_V13_DEVICES`、`V13_SESSION_COLUMNS`、`V13_SESSION_INDEX`、`MIGRATE_V13_PUSH`、`V13_DROP_INDEXES` です。
 
@@ -770,7 +770,7 @@ v2.5 のバックエンドはスキーマ 12 のファイルをそのまま開�
 4. テーブル `push_subscriptions`、`saved_sessions`、`push_outbox` とそのインデックス（`idx_saved_sessions_device`、`idx_push_outbox_sub`、部分インデックス `idx_push_outbox_due ON push_outbox(next_at) WHERE state IN ('queued', 'leased')`）。
 5. インデックス `idx_questions_sheet` を削除します。`bank_id` なしで `sheet` を絞り込むクエリはなく、`idx_questions_layout (bank_id, sheet, active, seq)` がシートの絞り込みをすべて受け持つからです。
 6. `meta.schema` が `13` になります。
-7. インデックスが 3 つ加わります：`idx_activity_refused ON activity_log(result, last_ts) WHERE action = 'auth.signin'`（拒否されたログインを 90 日後に 1 時間ごとに削除）、`idx_saved_sessions_remind ON saved_sessions(remind_at) WHERE remind_at IS NOT NULL`（練習のリマインダーの確認）、`idx_activity_action_ts ON activity_log(action, ts)`（操作履歴のまとめの検索）。すでにスキーマ 13 のデータベースは、足りないものを次の起動で受け取ります（スキーマの変更はありません）。
+7. インデックスが 5 つ加わります：`idx_activity_refused ON activity_log(result, last_ts) WHERE action = 'auth.signin'`（拒否されたログインを 90 日後に 1 時間ごとに削除）、`idx_saved_sessions_remind ON saved_sessions(remind_at) WHERE remind_at IS NOT NULL`（練習のリマインダーの確認）、`idx_activity_action_ts ON activity_log(action, ts)`（操作履歴のまとめの検索）、`idx_devices_cookie ON devices(cookie_hash)`（ブラウザの他ユーザーの購読の削除）、`idx_push_outbox_done ON push_outbox(done_at) WHERE done_at IS NOT NULL`（完了した送信キューの行を 1 時間ごとに削除）。`push.enabled` がオフの間は新しい購読を受け付けず（`push.off`）、リマインダーの確認もリマインダーを進めません。すでにスキーマ 13 のデータベースは、足りないものを次の起動で受け取ります（スキーマの変更はありません）。
 
 行は変わりません。どの問題集も `category_id` は NULL、`sort` は 0、どのセッションも `device_id` は NULL になります。スキーマ 13 のファイルを開くたびに、起動時の確認が、v1.9 のバイナリが作り直していた `idx_questions_sheet` を再び削除します。最新のファイルはバイト単位で同じままです（テスト済み）。ログの行は `system.migrate` で `{"from": 12, "to": 13}` です（1 行。ストアの時計の時刻で書かれ、ファイルにデータがあったときだけ。古いスキーマからの場合も `"to": 13`）。ログには `Upgraded the database to schema 13. A copy of the previous version was saved first: <パス> …` と出ます。ほかのアップグレードと同じく 1 つのトランザクションで実行され、想定外のことがあればファイルはスキーマ 12 のままバックアップだけが残ります。新しい設定のキー `push` と `tz`、`meta` の印には移行は要りません（4.14 節、4.15 節）。
 

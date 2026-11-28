@@ -257,6 +257,29 @@ fn deliver_all(e: &Env, now: i64) {
 }
 
 #[test]
+fn the_reminder_tick_does_not_advance_anything_while_the_system_switch_is_off() {
+    let saved = ts(2026, 6, 10, 12, 0);
+    let e = Env::at(saved);
+    let (kim, dev, _sub) = kim_with_subscription(&e);
+    e.store
+        .saved_report(kim, dev, &report(KEY1, "practice", 4, 30, None), saved)
+        .expect("report");
+    let before = marker(&e, kim, KEY1).expect("m");
+    e.store
+        .set_push_settings(Some(false), None, None)
+        .expect("off");
+    let late = saved + 10 * DAY;
+    assert_eq!(e.store.push_remind_tick(late).expect("tick"), 0);
+    assert_eq!(marker(&e, kim, KEY1).expect("m"), before, "nothing used up");
+    assert!(e.outbox().is_empty());
+    e.store
+        .set_push_settings(Some(true), None, None)
+        .expect("on");
+    e.store.push_remind_tick(late).expect("tick");
+    assert_eq!(marker(&e, kim, KEY1).expect("m").7, 1, "resumes when on");
+}
+
+#[test]
 fn the_night_shift_keeps_three_separate_reminders_saved_at_21_00() {
     if !crypto_ready() {
         return skipped("the push package (quiet hours)");
