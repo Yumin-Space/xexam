@@ -89,6 +89,24 @@ export function artAddToHome(label?: string): SVGSVGElement {
     bar(26, 92, 76), plusSquare(206, 94, 'ga-glyph ga-glyph-dim'));
 }
 
+/** The notification settings of the app in the iOS Settings app: the "Allow Notifications" row with its switch on */
+export function artAllowNotifications(label?: string): SVGSVGElement {
+  return canvas(240, 120, label,
+    node('rect', { x: 8, y: 6, width: 224, height: 108, rx: 14, class: 'ga-frame' }),
+    // the header: back arrow, the app icon and its name
+    node('path', { d: 'M26 16l-6 6 6 6', class: 'ga-glyph' }),
+    node('rect', { x: 104, y: 12, width: 20, height: 20, rx: 5, class: 'ga-icon' }),
+    bar(130, 20, 34),
+    // the highlighted row: "Allow Notifications" and a switch that is on
+    node('rect', { x: 16, y: 44, width: 208, height: 32, rx: 8, class: 'ga-hi ga-hi-box' }),
+    node('text', { x: 26, y: 60, class: 'ga-text', 'font-size': 12.5, 'font-weight': 600, 'dominant-baseline': 'central' }, t('guide.art.allowNotify')),
+    node('rect', { x: 182, y: 50, width: 34, height: 20, rx: 10, class: 'ga-switch-on' }),
+    node('circle', { cx: 206, cy: 60, r: 8, class: 'ga-knob' }),
+    // the rows under it
+    node('rect', { x: 16, y: 82, width: 208, height: 24, rx: 8, class: 'ga-fill' }),
+    bar(26, 92, 90));
+}
+
 /** The screen after it: the "Add" button in its top right corner highlighted */
 export function artAddButton(label?: string): SVGSVGElement {
   return canvas(240, 120, label,

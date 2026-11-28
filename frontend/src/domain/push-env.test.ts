@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  detectEnv, devicePushState, guideStep, guideStepNumber, installView, notifyActions,
+  DENIED_STEPS, deniedHelp, detectEnv, devicePushState, guideStep, guideStepNumber, installView, notifyActions,
   type EnvInputs, type GuideInputs, type PushEnv,
 } from './push-env.ts';
 
@@ -209,4 +209,13 @@ test('guideStepNumber', () => {
   assert.equal(guideStepNumber('serverOff'), null);
   assert.equal(guideStepNumber('test'), 3);
   for (const s of ['hidden', 'done', 'insecure', 'unsupported', 'iosOld'] as const) assert.equal(guideStepNumber(s), null, s);
+});
+
+test('deniedHelp: where a refused device turns notifications back on (v3.1)', () => {
+  assert.equal(deniedHelp(envOf({ ua: IPHONE_SAFARI, standalone: true })), 'ios');
+  assert.equal(deniedHelp(envOf({ ua: IPAD_MAC_UA, maxTouchPoints: 5, standalone: true })), 'ios');
+  assert.equal(deniedHelp(envOf({ ua: ANDROID_CHROME, standalone: true })), 'androidApp');
+  assert.equal(deniedHelp(envOf({ ua: ANDROID_CHROME })), 'android');
+  assert.equal(deniedHelp(envOf({ ua: WIN_CHROME, maxTouchPoints: 0, coarse: false, phoneWidth: false })), 'desktop');
+  for (const n of Object.values(DENIED_STEPS)) assert.ok(n >= 4);
 });

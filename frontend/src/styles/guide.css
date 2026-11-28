@@ -54,6 +54,9 @@
 .ga-glyph-hi { stroke: var(--print); }
 .ga-glyph-dim { stroke: var(--line); }
 .ga-text { fill: var(--ink); }
+/* v3.1: the switch of the iOS notification settings drawing, shown on */
+.ga-switch-on { fill: var(--answer-right-solid); }
+.ga-knob { fill: #FFFFFF; }
 
 /* PHONE: full-width buttons, a little less padding */
 @media (max-width: 600px), (orientation: landscape) and (max-height: 500px) {

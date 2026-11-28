@@ -3,9 +3,9 @@
 // this browser), and again from Settings → "Show the setup guide". Which step shows is decided by domain/push-env.ts
 // (`guideStep`); this file only draws it and wires the buttons to state/push.ts.
 import '../styles/guide.css';
-import { guideStep, guideStepNumber, type GuideStep } from '../domain/push-env.ts';
+import { DENIED_STEPS, deniedHelp, guideStep, guideStepNumber, type GuideStep } from '../domain/push-env.ts';
 import { errorText } from '../i18n/errors.ts';
-import { t, uiLang } from '../i18n/index.ts';
+import { t, uiLang, type MsgKey } from '../i18n/index.ts';
 import { render } from '../state/actions.ts';
 import { S } from '../state/store.ts';
 import { updateSettings } from '../state/preferences.ts';
@@ -15,7 +15,7 @@ import {
 } from '../state/push.ts';
 import { h, type Child } from '../utils/dom.ts';
 import { toast } from '../utils/toast.ts';
-import { artAddButton, artAddToHome, artShare } from './guide-art.ts';
+import { artAddButton, artAddToHome, artAllowNotifications, artShare } from './guide-art.ts';
 import { miniIcon } from './mini-icons.ts';
 
 /** The last thing that went wrong in the card (shown under the buttons until the next tap) */
@@ -82,6 +82,23 @@ function iosList(kind: 'safari' | 'chrome'): HTMLElement {
     item(3, texts[2]!, artAddButton(texts[2])));
 }
 
+/** Refused once: the browser never asks again, so the card tells where to turn notifications on for this kind of device; coming
+ *  back to Xexam re-reads the permission (state/push.ts) and the card moves on by itself */
+function deniedHelpBody(): Child[] {
+  const kind = deniedHelp(pushView().env);
+  const texts = Array.from({ length: DENIED_STEPS[kind] }, (_, i) => t(`guide.denied.${kind}.${i + 1}` as MsgKey));
+  const last = texts.length - 1;
+  return [
+    h('p', { class: 'gd-text' }, t('guide.denied.lead')),
+    h('ol', { class: 'gd-list gd-steps' }, texts.map((text, i) =>
+      kind === 'ios' && i === last - 1
+        ? item(i + 1, text, artAllowNotifications(text))
+        : h('li', { class: 'gd-item' }, h('span', { class: 'gd-item-n', 'aria-hidden': 'true' }, i + 1),
+          h('div', { class: 'gd-item-body' }, h('p', { class: 'gd-item-t' }, text))))),
+    h('p', { class: 'gd-text gd-note' }, t('guide.denied.back')),
+  ];
+}
+
 const btn = (id: string, cls: string, label: string, onclick: () => void, disabled = false): HTMLButtonElement =>
   h('button', { class: `btn ${cls}`.trim(), type: 'button', id, disabled, onclick }, label);
 
@@ -118,7 +135,7 @@ function body(step: GuideStep): Child[] {
       // Its own sentence: the Settings state text is a lower-case continuation of "This device:"
       return [p(t('guide.serverOff'))];
     case 'notifyDenied':
-      return [p(t('guide.notify.denied'))];
+      return deniedHelpBody();
     case 'notifyAccountOff':
       return [p(t('guide.notify.accountOff')), h('div', { class: 'gd-acts' }, btn('gd-turnon', 'primary', t('guide.notify.turnOn'), turnAccountOn))];
     case 'test':

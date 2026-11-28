@@ -128,6 +128,20 @@ export function guideStep(g: GuideInputs): GuideStep {
   return g.testConfirmed ? 'done' : 'test';
 }
 
+/** Where a person turns notifications back on after refusing them once (the browser never asks again; v3.1 owner) */
+export type DeniedHelp = 'ios' | 'androidApp' | 'android' | 'desktop';
+
+/** iPhone / iPad: the iOS Settings app; Android: the app info of the installed app, or the site settings of the browser;
+ *  everything else: the site settings behind the address bar */
+export function deniedHelp(env: PushEnv): DeniedHelp {
+  if (env.platform === 'ios') return 'ios';
+  if (env.platform === 'android') return env.standalone ? 'androidApp' : 'android';
+  return 'desktop';
+}
+
+/** How many numbered steps each kind of help has (catalog keys guide.denied.<kind>.1 ... .n) */
+export const DENIED_STEPS: Readonly<Record<DeniedHelp, number>> = { ios: 5, androidApp: 4, android: 4, desktop: 4 };
+
 /** The step counter: install = 1, notifications = 2, test = 3, everything else none */
 export function guideStepNumber(s: GuideStep): 1 | 2 | 3 | null {
   switch (s) {
