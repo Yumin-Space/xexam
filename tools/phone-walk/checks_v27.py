@@ -413,8 +413,9 @@ def ur_case(rc, lang, theme, size):
     r = js(d, "const e = document.querySelector('%s'); if (!e) return null; e.scrollIntoView({block: 'center'}); const b = box(e); return {w: b.w, h: b.h, off: e.disabled || e.getAttribute('aria-disabled') === 'true', label: e.getAttribute('aria-label') || ''};" % sel)
     if not r or r['off']:
         p.append('the book icon of a user with records is greyed out')
-    elif phone(size) and (r['w'] < 43.5 or r['h'] < 43.5):
-        p.append('the book icon is %dx%d px' % (round(r['w']), round(r['h'])))
+    # v3.1 (owner): a row's icons share one line on phones: 44 px tall, at least 34 px wide (styles/users.css, as W-US-1)
+    elif phone(size) and (r['w'] < 33.5 or r['h'] < 43.5):
+        p.append('the book icon is %dx%d px (< 34 wide or < 44 tall)' % (round(r['w']), round(r['h'])))
     d.tap_sel(sel)
     if not until(d, "location.hash.indexOf('/users/%d/records') >= 0 && document.querySelector('.rec-table')" % uid, 8.0):
         p.append('no records list after the tap (hash %s)' % d.js('location.hash'))
