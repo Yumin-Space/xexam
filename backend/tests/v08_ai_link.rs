@@ -1942,7 +1942,8 @@ async fn the_state_route_says_whether_ai_plus_is_available() {
                         "categories",
                         "aiAvailable",
                         "session",
-                        "logVisits"
+                        "logVisits",
+                        "push"
                     ],
                     "{label}"
                 );
@@ -1959,6 +1960,7 @@ async fn the_state_route_says_whether_ai_plus_is_available() {
                         "aiAvailable",
                         "session",
                         "logVisits",
+                        "push",
                         "aiService"
                     ],
                     "{label}"
@@ -2072,7 +2074,8 @@ async fn the_state_route_says_whether_ai_plus_is_available() {
             "categories",
             "aiAvailable",
             "session",
-            "logVisits"
+            "logVisits",
+            "push"
         ]
     );
 }

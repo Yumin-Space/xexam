@@ -27,6 +27,7 @@ one-row practice bar, a collapsible AI+ panel under the card, a centered GitHub 
                         (the "Users" tab of #/users)
   desktop-10-users-signin  Users, tab "Sign-in IP and location" (#/users?tab=signin): the eye open, Clear records and the
                         location source setting
+  desktop-30-user-push  (v3.1) Users, tab "User notifications" (#/users?tab=push): the two switches, feature on, required off
   desktop-11-practice   practice: one question checked right, the next one checked wrong (orange) with the right ones green;
                         the bar shows BOTH Check answer (greyed once checked) and Next, and the collapsed AI+ panel is
                         under the card
@@ -142,6 +143,7 @@ JS_TICK_ALL = """(() => { const boxes = [...document.querySelectorAll('.home-pic
   return boxes.filter((b) => b.checked).length })()"""
 SCENES.insert(SCENES.index('desktop-25-ai-bank-home.png') + 1, 'desktop-26-study.png')
 SCENES.insert(SCENES.index('desktop-10-users.png') + 1, 'desktop-10-users-signin.png')
+SCENES.insert(SCENES.index('desktop-10-users-signin.png') + 1, 'desktop-30-user-push.png')
 # v2.6: the Profile page (the account section moved there from Settings)
 SCENES.insert(SCENES.index('desktop-26-study.png') + 1, 'desktop-27-profile.png')
 SCENES.append('iphone-10-profile.png')
@@ -420,12 +422,12 @@ JS_USERS_STATE = r"""(() => {
   return n('.ai-badge:not(.off)') + ' bright badge(s), ' + n('.ai-badge.off') + ' dark, ' + n('.us-ailine') + ' AI+ line(s)';
 })()"""
 
-# User management tabs: two, one selected, the selected one controls an element that exists
+# User management tabs: three (v3.1), one selected, the selected one controls an element that exists
 JS_USER_TABS = r"""((expected) => {
   const tabs = window.__qa('.us-tabs button').filter(b => window.__shown(b));
   const on = tabs.filter(b => b.getAttribute('aria-pressed') === 'true');
   const bad = [];
-  if (tabs.length !== 2) bad.push(tabs.length + ' tabs (two expected)');
+  if (tabs.length !== 3) bad.push(tabs.length + ' tabs (three expected)');
   if (on.length !== 1 || tabs.indexOf(on[0]) !== expected) bad.push('wrong tab selected');
   return bad.join('; ') || ('ok: ' + tabs.map(b => (b.innerText || '').replace(/\s+/g, ' ').trim()).join(' | '));
 })"""
@@ -1237,6 +1239,14 @@ def _desktop_scenes(s, base, cookie, code, upload, with_log):
         s.page('desktop-10-users-signin.png', cap=1100)
     if any(s.wanted(n) for n in users_images):
         _admin_session(base, cookie).call('/api/users/signin-info', {'enabled': False})
+    if s.wanted('desktop-30-user-push.png'):
+        # v3.1: the notification feature is on and "require" is off (the defaults); set them so the image never depends on a leftover
+        adm = _admin_session(base, cookie)
+        adm.call('/api/users/push-settings', {'required': False})
+        adm.call('/api/users/push-settings', {'enabled': True})
+        s.nav('#/users?tab=push', settle=2.6)
+        print('  push tab:', s.js('(%s)(2)' % JS_USER_TABS))
+        s.page('desktop-30-user-push.png', cap=900)
     if s.wanted('desktop-12-user-banks.png'):
         admin = seed.Session(base)
         admin.cookie[seed.COOKIE] = cookie

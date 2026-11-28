@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  DENIED_STEPS, deniedHelp, detectEnv, devicePushState, guideStep, guideStepNumber, installView, notifyActions,
-  type EnvInputs, type GuideInputs, type PushEnv,
+  DENIED_STEPS, deniedHelp, detectEnv, devicePushState, guideStep, guideStepNumber, installView, notifyActions, pushGate,
+  type EnvInputs, type GateInputs, type GuideInputs, type PushEnv,
 } from './push-env.ts';
 
 const IPHONE_SAFARI = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 Mobile/15E148 Safari/604.1';
@@ -218,4 +218,67 @@ test('deniedHelp: where a refused device turns notifications back on (v3.1)', ()
   assert.equal(deniedHelp(envOf({ ua: ANDROID_CHROME })), 'android');
   assert.equal(deniedHelp(envOf({ ua: WIN_CHROME, maxTouchPoints: 0, coarse: false, phoneWidth: false })), 'desktop');
   for (const n of Object.values(DENIED_STEPS)) assert.ok(n >= 4);
+});
+
+// ---------------------------------------------------------------- v3.1 the notification gate
+
+const gate = (o: Partial<GateInputs> = {}, e: Partial<EnvInputs> = { standalone: true }): GateInputs => ({
+  env: envOf(e), admin: false, enabled: true, required: false, permission: 'default', subscribed: false, accountOn: true, serverKey: true, chosen: false, ready: true, ...o,
+});
+
+test('pushGate: choice on an installed phone app that is not set up, required when switch 2 is on', () => {
+  assert.equal(pushGate(gate()), 'choice');
+  assert.equal(pushGate(gate({ required: true })), 'required');
+  // refused once: still gated (the screen shows the per-device steps)
+  assert.equal(pushGate(gate({ permission: 'denied' })), 'choice');
+  assert.equal(pushGate(gate({ permission: 'denied', required: true })), 'required');
+  // iPhone app
+  assert.equal(pushGate(gate({}, { ua: IPHONE_SAFARI, standalone: true })), 'choice');
+  assert.equal(pushGate(gate({ required: true }, { ua: IPHONE_164, standalone: true })), 'required');
+});
+
+test('pushGate: the choice never shows once the account setting is off; required ignores it', () => {
+  assert.equal(pushGate(gate({ accountOn: false })), 'none');
+  assert.equal(pushGate(gate({ accountOn: false, required: true })), 'required');
+  // answered once on this browser: the choice is not asked again (even after the account setting is on again), required still gates
+  assert.equal(pushGate(gate({ chosen: true })), 'none');
+  assert.equal(pushGate(gate({ chosen: true, required: true })), 'required');
+});
+
+test('pushGate: a device that is set up is never gated', () => {
+  assert.equal(pushGate(gate({ permission: 'granted', subscribed: true })), 'none');
+  assert.equal(pushGate(gate({ permission: 'granted', subscribed: true, required: true })), 'none');
+  // permission given but no subscription yet: still not set up
+  assert.equal(pushGate(gate({ permission: 'granted', subscribed: false })), 'choice');
+});
+
+test('pushGate: administrators, the feature off, computers, phone browsers and the first check never gate', () => {
+  assert.equal(pushGate(gate({ admin: true, required: true })), 'none');
+  assert.equal(pushGate(gate({ enabled: false })), 'none');
+  assert.equal(pushGate(gate({ enabled: false, required: true })), 'none');
+  assert.equal(pushGate(gate({ ready: false, required: true })), 'none');
+  assert.equal(pushGate(gate({ required: true }, { standalone: false })), 'none');
+  assert.equal(pushGate(gate({ required: true }, { ua: IPHONE_SAFARI, standalone: false })), 'none');
+  assert.equal(pushGate(gate({ required: true }, { ua: WIN_CHROME, standalone: true, coarse: false, phoneWidth: false, maxTouchPoints: 0 })), 'none');
+});
+
+test('pushGate: a device that cannot use notifications is never gated', () => {
+  assert.equal(pushGate(gate({ required: true }, { standalone: true, secure: false })), 'none');
+  assert.equal(pushGate(gate({ required: true }, { standalone: true, sw: false })), 'none');
+  assert.equal(pushGate(gate({ required: true }, { standalone: true, push: false })), 'none');
+  assert.equal(pushGate(gate({ required: true }, { ua: IPHONE_OLD, standalone: true })), 'none');
+  assert.equal(pushGate(gate({ required: true, serverKey: false })), 'none');
+});
+
+test('guideStep: with the notification feature off only the install steps remain', () => {
+  const base = (o: Partial<GuideInputs>, e: Partial<EnvInputs> = {}): GuideInputs => ({
+    env: envOf(e), permission: 'default', subscribed: false, accountOn: true, installPrompt: false, dismissed: false, skippedInstall: false,
+    installed: false, serverKey: true, testConfirmed: false, fromSettings: false, inFlow: false, ...o,
+  });
+  assert.equal(guideStep(base({ notifyOff: true }, { ua: IPHONE_SAFARI })), 'installIosSafari');
+  assert.equal(guideStep(base({ notifyOff: true, installPrompt: true })), 'installAndroid');
+  assert.equal(guideStep(base({ notifyOff: true }, { standalone: true })), 'hidden');
+  assert.equal(guideStep(base({ notifyOff: true, fromSettings: true }, { standalone: true })), 'hidden');
+  assert.equal(guideStep(base({ notifyOff: true, fromSettings: true }, { ua: IPHONE_OLD })), 'hidden');
+  assert.equal(guideStep(base({}, { standalone: true })), 'notify');
 });

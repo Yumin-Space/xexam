@@ -29,6 +29,8 @@ export const sheetOpenKey = (userId: number): string => `xexam.u${userId}.sheetO
 export const guideTestKey = (userId: number): string => `xexam.u${userId}.guideTest.v1`;
 /** v3.1: when this browser last confirmed its push subscription to the server for one user (JSON `{e: endpoint, t: unix seconds}`) */
 export const pushConfirmKey = (userId: number): string => `xexam.u${userId}.pushConfirmed.v1`;
+/** v3.1: one user already answered the notification gate's choice on this browser ('1'): it is not asked again */
+export const pushChoiceKey = (userId: number): string => `xexam.u${userId}.pushChoice.v1`;
 /** First-paint cache of one user's settings */
 export const settingsKey = (userId: number): string => `xexam.u${userId}.settings.v1`;
 

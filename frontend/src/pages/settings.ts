@@ -24,7 +24,7 @@ import { UI_LANGS } from '../i18n/define.ts';
 import { errorText } from '../i18n/errors.ts';
 import { navigate, onRouteChange, onSignedIn, render } from '../state/actions.ts';
 import { resetSettings, updateSettings } from '../state/preferences.ts';
-import { enablePush, onPushChange, promptInstall, pushReady, pushView, reconfirmPush, reopenGuide, sendTestPush } from '../state/push.ts';
+import { enablePush, onPushChange, promptInstall, pushFeatureOn, pushReady, pushRequired, pushView, reconfirmPush, reopenGuide, sendTestPush } from '../state/push.ts';
 import { DEFAULT_SETTINGS } from '../state/settings-cache.ts';
 import { S } from '../state/store.ts';
 import type { Device, DevicesResponse, QuestionLang, Settings, Theme, UiLang } from '../types/api.ts';
@@ -365,9 +365,13 @@ function preview(theme: Theme): HTMLElement {
 // ---------------------------------------------------------------- v3.1 sections
 
 /** Notifications: the account switch (all devices), this device's state in words, Enable / Test, the quiet hours */
-function notifySection(): HTMLElement {
+function notifySection(): HTMLElement | null {
+  // v3.1: the administrator switched the notification feature off: the whole section is gone
+  if (!pushFeatureOn()) return null;
   const v = pushView();
-  const on = S.settings.push;
+  // v3.1: required by the administrator: the account switch shows on and cannot be changed
+  const locked = pushRequired();
+  const on = S.settings.push || locked;
   // Until the first hello and subscription check are done the device cannot be judged (a set-up device would look "not enabled")
   const checking = !pushReady();
   const state = devicePushState(v.env, v.permission, v.subscribed, on, v.serverKey);
@@ -390,12 +394,14 @@ function notifySection(): HTMLElement {
   return section('set-notify', t('settings.notify'), null, 'notify',
     h('button', {
       class: 'set-switch', id: 'set-push', type: 'button', role: 'switch', 'aria-checked': String(on),
-      'aria-labelledby': 'set-push-l', 'aria-describedby': 'set-push-d', 'data-focus': 'set-push',
+      'aria-labelledby': 'set-push-l', 'aria-describedby': locked ? 'set-push-d set-push-req' : 'set-push-d', 'data-focus': 'set-push',
+      disabled: locked,
       onclick: () => void save({ push: !S.settings.push }),
     },
     h('span', { class: 'set-switch-text' },
       h('span', { class: 'set-switch-l', id: 'set-push-l' }, t('settings.notify.account.label')),
-      h('span', { class: 'set-switch-d', id: 'set-push-d' }, t('settings.notify.account.desc'))),
+      h('span', { class: 'set-switch-d', id: 'set-push-d' }, t('settings.notify.account.desc')),
+      locked ? h('span', { class: 'set-switch-d set-switch-req', id: 'set-push-req' }, t('settings.notify.required')) : null),
     h('span', { class: 'set-switch-ctl' },
       h('span', { class: 'set-track', 'aria-hidden': 'true' }, h('span', { class: 'set-knob' })),
       h('span', { class: 'set-switch-state', 'aria-hidden': 'true' }, t(on ? 'settings.on' : 'settings.off')))),

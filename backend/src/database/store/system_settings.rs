@@ -3,7 +3,8 @@
 //!
 //! Keys: `activity.retention_days` (default 90, 7..=3650), `activity.user_visits` (`0` / `1`, default `0`) and
 //! `users.signin_info` (`0` / `1`, default `0`: whether the stored sign-in IP and approximate location are SHOWN and
-//! whether new ones are RECORDED: while it is `0` nothing new is recorded and the stored ones are hidden).
+//! whether new ones are RECORDED: while it is `0` nothing new is recorded and the stored ones are hidden), and (v3.1)
+//! `push.enabled` (default on) and `push.required` (default off).
 use super::{run_tx, Store};
 use crate::error::DbError;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -18,10 +19,46 @@ pub const SIGNIN_INFO: &str = "users.signin_info";
 /// Where the place of a sign-in address comes from (v1.4): `cloudflare` (default; the request headers set by Nginx) or `api`
 /// (the external lookup run by ai-service). A missing row or any other value means `cloudflare`.
 pub const GEO_SOURCE: &str = "geo.source";
+/// v3.1: `1` (the default for a missing row) = web push is available; `0` = nothing is queued and no push UI is shown.
+pub const PUSH_ENABLED: &str = "push.enabled";
+/// v3.1: `1` = every plain user's account notification setting counts as on (default `0`; only meaningful while
+/// [`PUSH_ENABLED`] is on, turning that off stores `0` here).
+pub const PUSH_REQUIRED: &str = "push.required";
 
 pub const DEFAULT_RETENTION_DAYS: i64 = 90;
 pub const MIN_RETENTION_DAYS: i64 = 7;
 pub const MAX_RETENTION_DAYS: i64 = 3650;
+
+/// How a change of the two push switches ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushSettingsChange {
+    /// Stored; the new `(enabled, required)`.
+    Done(bool, bool),
+    /// `required` was asked on while the notification feature is (or becomes) off; nothing written.
+    RequiresFeature,
+}
+
+/// A switch that is on unless the row says `0`.
+pub(super) fn flag_default_on(c: &Connection, key: &str) -> Result<bool, DbError> {
+    Ok(get(c, key)?.as_deref() != Some("0"))
+}
+
+/// `(enabled, required)` as they apply: `required` is false while the feature is off.
+pub(super) fn push_switches(c: &Connection) -> Result<(bool, bool), DbError> {
+    let enabled = flag_default_on(c, PUSH_ENABLED)?;
+    let required = enabled && flag(c, PUSH_REQUIRED)?;
+    Ok((enabled, required))
+}
+
+/// SQL condition (for the `users` table under `alias`) that is true when the user's notification setting is forced on: a plain
+/// user while both push switches are on.
+pub(super) fn push_forced_sql(alias: &str) -> String {
+    format!(
+        "({alias}.role = 'user' \
+         AND COALESCE((SELECT value FROM system_settings WHERE key = 'push.enabled'), '1') <> '0' \
+         AND COALESCE((SELECT value FROM system_settings WHERE key = 'push.required'), '0') = '1')"
+    )
+}
 
 pub(super) fn get(c: &Connection, key: &str) -> Result<Option<String>, DbError> {
     Ok(c.query_row(
@@ -101,6 +138,50 @@ impl Store {
         })
     }
 
+    /// `(enabled, required)` of the push switches; `required` is false while `enabled` is false.
+    pub fn push_settings(&self) -> Result<(bool, bool), DbError> {
+        let g = self.lock();
+        push_switches(&g)
+    }
+
+    /// Changes the push switches (`None` = leave). `required` can only be on while the feature is on; turning the feature off
+    /// stores `required` off too; turning it on leaves `required` as it is (off).
+    pub fn set_push_settings(
+        &self,
+        enabled: Option<bool>,
+        required: Option<bool>,
+        by: Option<i64>,
+    ) -> Result<PushSettingsChange, DbError> {
+        let at = self.clock.now();
+        let g = self.lock();
+        run_tx(&g, |c| {
+            let (cur_enabled, cur_required) = push_switches(c)?;
+            let new_enabled = enabled.unwrap_or(cur_enabled);
+            let mut new_required = required.unwrap_or(cur_required);
+            if required == Some(true) && !new_enabled {
+                return Ok(PushSettingsChange::RequiresFeature);
+            }
+            if !new_enabled {
+                new_required = false;
+            }
+            put(
+                c,
+                PUSH_ENABLED,
+                if new_enabled { "1" } else { "0" },
+                &at,
+                by,
+            )?;
+            put(
+                c,
+                PUSH_REQUIRED,
+                if new_required { "1" } else { "0" },
+                &at,
+                by,
+            )?;
+            Ok(PushSettingsChange::Done(new_enabled, new_required))
+        })
+    }
+
     /// Whether the recorded sign-in IP and location are shown.
     pub fn signin_info_enabled(&self) -> Result<bool, DbError> {
         let g = self.lock();
@@ -142,6 +223,7 @@ mod tests {
         assert!(!s.activity_user_visits().expect("v"));
         assert!(!s.signin_info_enabled().expect("i"));
         assert!(!s.geo_source_is_api().expect("g"));
+        assert_eq!(s.push_settings().expect("p"), (true, false));
         s.set_geo_source(true, None).expect("set");
         assert!(s.geo_source_is_api().expect("g"));
         s.set_system_setting(GEO_SOURCE, "junk", None).expect("set");

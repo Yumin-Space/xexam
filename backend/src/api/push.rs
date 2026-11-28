@@ -7,12 +7,13 @@
 use super::auth::Authed;
 use super::json::PyVal;
 use super::response::{
-    json_resp, MSG_BAD_REQUEST, MSG_PUSH_BAD_ENDPOINT, MSG_PUSH_BAD_KEYS, MSG_PUSH_NO_DEVICE,
-    MSG_PUSH_OFF, MSG_PUSH_STALE_KEY, MSG_PUSH_TEST_BUSY,
+    json_resp, MSG_BAD_REQUEST, MSG_PUSH_BAD_ENDPOINT, MSG_PUSH_BAD_KEYS, MSG_PUSH_DISABLED,
+    MSG_PUSH_NO_DEVICE, MSG_PUSH_OFF, MSG_PUSH_REQUIRES_FEATURE, MSG_PUSH_STALE_KEY,
+    MSG_PUSH_TEST_BUSY,
 };
 use super::{blocking, AppState};
 use crate::activity::{Actor, Entry};
-use crate::database::store::{PushSubscribe, PushSubscribed, PushTestOutcome};
+use crate::database::store::{PushSettingsChange, PushSubscribe, PushSubscribed, PushTestOutcome};
 use crate::error::AppError;
 use crate::push::{allow, b64_lenient, ece};
 use crate::security::base64url_nopad;
@@ -139,6 +140,7 @@ pub(super) async fn test(st: &AppState, a: &Authed) -> Result<Response, AppError
         blocking(move || store.push_test(user, device, now, || push.test_allowed(device, now)))
             .await?;
     match outcome {
+        PushTestOutcome::Disabled => Err(coded(409, MSG_PUSH_DISABLED, "push.disabled")),
         PushTestOutcome::Off => Err(coded(409, MSG_PUSH_OFF, "push.off")),
         PushTestOutcome::NoDevice => Err(coded(409, MSG_PUSH_NO_DEVICE, "push.noDevice")),
         PushTestOutcome::Busy => Err(coded(429, MSG_PUSH_TEST_BUSY, "push.testBusy")),
@@ -151,4 +153,74 @@ pub(super) async fn test(st: &AppState, a: &Authed) -> Result<Response, AppError
             ))
         }
     }
+}
+
+/// `POST /api/users/push-settings` `{"enabled"?: bool, "required"?: bool}` (at least one) → `{"enabled", "required"}`.
+/// `required` can only be on while the feature is on (409 `push.requiresFeature`); turning the feature off turns `required`
+/// off too. Entry `users.pushSettings` with the new values.
+pub(super) async fn settings(
+    st: &AppState,
+    a: &Authed,
+    data: &PyVal,
+) -> Result<Response, AppError> {
+    if !data.is_dict() {
+        return Err(bad_request());
+    }
+    let field = |key: &str| -> Result<Option<bool>, AppError> {
+        match data.get(key) {
+            None => Ok(None),
+            Some(PyVal::Bool(b)) => Ok(Some(*b)),
+            Some(_) => Err(bad_request()),
+        }
+    };
+    let (enabled, required) = (field("enabled")?, field("required")?);
+    if enabled.is_none() && required.is_none() {
+        return Err(bad_request());
+    }
+    let store = st.0.store.clone();
+    let admin = a.user.id;
+    let outcome = blocking(move || store.set_push_settings(enabled, required, Some(admin))).await?;
+    let PushSettingsChange::Done(enabled, required) = outcome else {
+        return Err(coded(
+            409,
+            MSG_PUSH_REQUIRES_FEATURE,
+            "push.requiresFeature",
+        ));
+    };
+    st.0.activity.reload_settings(&st.0.store);
+    let note = json!({ "enabled": enabled, "required": required });
+    Ok(crate::activity::with_note(
+        json_resp(StatusCode::OK, &note, false),
+        None,
+        Some(note.clone()),
+    ))
+}
+
+/// `GET /api/users/push` → `{"enabled", "required", "users": [{"id", "username", "displayName", "role", "accountPush",
+/// "devices", "pushDevices"}]}` ordered by id.
+pub(super) async fn users_list(st: &AppState) -> Result<Response, AppError> {
+    let store = st.0.store.clone();
+    let body = blocking(move || {
+        let (enabled, required) = store.push_settings()?;
+        let counts = store.push_device_counts()?;
+        let users: Vec<_> = store
+            .push_user_rows()?
+            .into_iter()
+            .map(|(id, username, display_name, role, account_push)| {
+                let (devices, push_devices) = counts.get(&id).copied().unwrap_or((0, 0));
+                json!({
+                    "id": id,
+                    "username": username,
+                    "displayName": display_name,
+                    "role": role,
+                    "accountPush": account_push,
+                    "devices": devices,
+                    "pushDevices": push_devices,
+                })
+            })
+            .collect();
+        Ok(json!({ "enabled": enabled, "required": required, "users": users }))
+    })
+    .await?;
+    Ok(json_resp(StatusCode::OK, &body, false))
 }

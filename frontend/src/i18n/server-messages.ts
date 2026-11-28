@@ -67,6 +67,18 @@ const EXACT: ReadonlyMap<string, Texts> = new Map<string, Texts>([
     en: 'Test notifications were sent too often. Try again in a moment.',
     ja: 'テスト通知の送信が多すぎます。しばらくしてからもう一度お試しください。',
   }],
+  ['通知需要保持开启，不能关闭。', {
+    en: 'Notifications need to stay on and cannot be turned off.',
+    ja: '通知はオンのままにする必要があり、オフにはできません。',
+  }],
+  ['需要先开启通知功能。', {
+    en: 'Turn on the notification feature first.',
+    ja: '先に通知機能をオンにしてください。',
+  }],
+  ['通知功能目前未开启。', {
+    en: 'Notifications are not available right now.',
+    ja: '通知機能は現在使えません。',
+  }],
   // ---- api/auth.rs: MSG_SESSION_EXPIRED
   ['登录已过期，请重新登录。', {
     en: 'Your sign-in has expired. Please sign in again.',

@@ -97,7 +97,9 @@ export interface GuideInputs { env: PushEnv; permission: PushPermission; subscri
   /** the server has a push key and its config loaded */
   serverKey: boolean; testConfirmed: boolean; fromSettings: boolean;
   /** true once the card was shown in this page load (kept in memory by state/push.ts) */
-  inFlow: boolean }
+  inFlow: boolean;
+  /** v3.1: the administrator switched the notification feature off: the guide has no notification steps (installing stays) */
+  notifyOff?: boolean }
 
 /** The step of the phone setup guide (rules in order, first match wins), or `hidden` */
 export function guideStep(g: GuideInputs): GuideStep {
@@ -106,13 +108,15 @@ export function guideStep(g: GuideInputs): GuideStep {
   if (!g.fromSettings && (g.dismissed || !env.mobile || !env.secure)) return 'hidden';
   // 2.-3. Opened from Settings: say why nothing can be set up
   if (!env.secure) return 'insecure';
-  if (iosOld(env)) return g.fromSettings ? 'iosOld' : 'hidden'; // D17: explanations only from Settings
+  if (iosOld(env)) return g.fromSettings && !g.notifyOff ? 'iosOld' : 'hidden'; // D17: explanations only from Settings
   // 4. iPhone / iPad: notifications work only in the Home Screen app
   if (env.platform === 'ios' && !env.standalone) {
     return env.browser === 'safari' ? 'installIosSafari' : env.browser === 'chrome' ? 'installIosChrome' : 'installIosOther';
   }
   // 5. Android: installing is optional (it can be skipped)
   if (env.platform === 'android' && !env.standalone && !g.skippedInstall && !g.installed) return g.installPrompt ? 'installAndroid' : 'installAndroidManual';
+  // 5b. Notifications are switched off by the administrator: nothing more to set up
+  if (g.notifyOff) return 'hidden';
   // 6.
   if (!env.sw || !env.push) return g.fromSettings ? 'unsupported' : 'hidden'; // D17
   // 6b. The server cannot send push: explain, nothing to enable
@@ -172,4 +176,43 @@ export function installView(env: PushEnv, installPrompt: boolean, installed = fa
   if (env.platform === 'android') return installPrompt ? 'prompt' : 'android';
   if (env.platform === 'ios') return env.browser === 'safari' || env.browser === 'chrome' ? 'ios' : 'iosOther';
   return 'other';
+}
+
+export type PushGate = 'none' | 'choice' | 'required';
+
+export interface GateInputs {
+  env: PushEnv;
+  /** the signed-in user is an administrator (never gated) */
+  admin: boolean;
+  /** switch 1: the notification feature (`push.enabled`) */
+  enabled: boolean;
+  /** switch 2: require notifications (`push.required`) */
+  required: boolean;
+  permission: PushPermission;
+  /** the browser holds a subscription and the server knows it */
+  subscribed: boolean;
+  /** the account setting `push` (the server already reads it as true while required) */
+  accountOn: boolean;
+  /** the server has a push key and its config could be read */
+  serverKey: boolean;
+  /** this user already answered the choice on this browser ("Not now", or set up from the gate): the choice is not asked again */
+  chosen: boolean;
+  /** the first hello and subscription check of this sign-in are done (a set-up device must not flash the gate) */
+  ready: boolean;
+}
+
+/**
+ * v3.1: the full-screen notification gate. Only plain users on an INSTALLED phone / tablet app whose device CAN use
+ * notifications (secure, service worker, push, iOS 16.4+, the server has a key) and is not set up yet. `required` (switch 2)
+ * always gates; `choice` (switch 2 off) gates only while the account setting is on and the person has not chosen on this
+ * browser yet, so "Not now" (account setting off, choice remembered) ends it for good. Computers and phone browsers are never gated.
+ */
+export function pushGate(g: GateInputs): PushGate {
+  if (!g.ready || g.admin || !g.enabled) return 'none';
+  if (!g.env.mobile || !g.env.standalone) return 'none';
+  // `accountOn` true on purpose: only the device's own ability and permission matter here
+  const state = devicePushState(g.env, g.permission, g.subscribed, true, g.serverKey);
+  if (state !== 'off' && state !== 'blocked') return 'none';
+  if (g.required) return 'required';
+  return g.accountOn && !g.chosen ? 'choice' : 'none';
 }

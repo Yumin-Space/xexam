@@ -673,6 +673,8 @@ paths:
       x-access: SignedIn
       description: |
         Unknown keys are ignored. A known key with an invalid value → 400 `设置的值不对。` and nothing is written.
+        (v3.1) While `push.required` is on, a plain user's `push` reads as true and writing `"push": false` → 409 `push.required`
+        (administrators are not affected).
       requestBody:
         required: false
         content:
@@ -687,6 +689,11 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "409":
+          description: "`push.required`: notifications stay on (plain users, while `push.required` is on)"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CodedError" }
         "415": { $ref: "#/components/responses/BadContentType" }
   /api/settings/reset:
     post:
@@ -2618,6 +2625,78 @@ paths:
         "404": { description: "Missing or wrong token (answered like an unknown path: text/plain `not found`)" }
         "413": { description: Body too large }
         "415": { description: Content-Type is not application/json }
+  /api/users/push-settings:
+    post:
+      tags: [users]
+      summary: "(v3.1) Turn the notification feature on or off and require notifications (administrators)"
+      x-access: Admin
+      description: |
+        Writes `system_settings` `push.enabled` (default on) and `push.required` (default off). `required` can only be on while the
+        feature is on (409 `push.requiresFeature`); `enabled: false` stores `required` as false, and turning `enabled` on again leaves
+        `required` false. While `enabled` is false nothing is queued (reminders, bank news, grants, versions, tests; test answers 409
+        `push.disabled`). While `required` is true plain users' `push` reads as true. Activity entry `users.pushSettings`. Origin-checked.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                enabled: { type: boolean }
+                required: { type: boolean }
+      responses:
+        "200":
+          description: The switches after the change
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enabled, required]
+                properties:
+                  enabled: { type: boolean }
+                  required: { type: boolean }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409":
+          description: "`push.requiresFeature`: turn the notification feature on first"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CodedError" }
+        "415": { $ref: "#/components/responses/BadContentType" }
+  /api/users/push:
+    get:
+      tags: [users]
+      summary: "(v3.1) The notification switches and, per user, whether notifications work (administrators)"
+      x-access: Admin
+      description: "Source of the plane icon in the Users tab. Ordered by id. Records nothing."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enabled, required, users]
+                properties:
+                  enabled: { type: boolean }
+                  required: { type: boolean }
+                  users:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, username, displayName, role, accountPush, devices, pushDevices]
+                      properties:
+                        id: { type: integer }
+                        username: { type: string }
+                        displayName: { type: string, nullable: true }
+                        role: { type: string }
+                        accountPush: { type: boolean, description: "The account switch as it applies (a missing row means on)" }
+                        devices: { type: integer, description: "Signed-in devices" }
+                        pushDevices: { type: integer, description: "Devices with an active push subscription" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
   /api/users/signin-info:
     post:
       tags: [users]
@@ -3885,7 +3964,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "409":
-          description: "`push.off` (the account switch is off) or `push.noDevice` (this device has no subscription)"
+          description: "`push.off` (the account switch is off), `push.noDevice` (this device has no subscription) or `push.disabled` (the notification feature is off)"
           content:
             application/json:
               schema: { $ref: "#/components/schemas/CodedError" }
@@ -4377,6 +4456,16 @@ components:
           description: |
             (v0.8, round 2) Signed in only. True while AI+ is available: ai-service's last report is younger than 60 s, is not a
             stopping report, and says the AI+ feature is on. The same for every signed-in user.
+        push:
+          type: object
+          description: |
+            (v3.1) Signed in only, right after `logVisits` (key order: user, library, categories, aiAvailable, session, logVisits, push,
+            then `aiService` for administrators). The notification switches: `enabled` is the system setting `push.enabled`;
+            `required` is `push.required` for plain users and always false for administrators.
+          required: [enabled, required]
+          properties:
+            enabled: { type: boolean }
+            required: { type: boolean }
         aiService: { $ref: "#/components/schemas/AiServiceState" }
     AiServiceState:
       type: object

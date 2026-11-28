@@ -197,8 +197,8 @@
         res.covered.push(sel(e) + ' "' + label(e) + '" covered by ' + sel(hit));
       }
       // v3.1 (owner): the icons of a User management row stay on one line on phones and share it evenly (44 px tall, at
-      // least 32 px wide; a locked user's eight icons are 39 px wide at 360 px, 34 px at 320 px)
-      const minW = e.closest('.us-icons') ? 31.5 : 43.5;
+      // least 34 px wide; a locked user's nine icons with the notification plane are 34.5 px wide at 360 px; narrower, two even lines)
+      const minW = e.closest('.us-icons') ? 33.5 : 43.5;
       if (touch && hs && (hs.w < minW || hs.h < 43.5)) {
         res.small.push(sel(e) + ' "' + label(e) + '" hit ' + Math.round(hs.w) + 'x' + Math.round(hs.h) + ' box ' + Math.round(r.width) + 'x' + Math.round(r.height) + ' [' + hs.by + ']');
       }

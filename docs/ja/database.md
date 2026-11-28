@@ -207,7 +207,7 @@ erDiagram
 | `attempts` | PK `id` | `user_id` → `users(id)` | `idx_attempts_session (user_id, session_key) WHERE session_key IS NOT NULL`<br>`idx_attempts_user (user_id)` |
 | `attempt_items` | PK `(attempt_id, seq)` | `attempt_id` → `attempts(id)` | `idx_attempt_items_question (question_id)` |
 | `user_stats` | PK `(user_id, question_id)` | `user_id` → `users(id)` | `idx_user_stats_question (question_id)` |
-| `saved_sessions` | PK `(user_id, session_key)` | `device_id` → `devices(id)`; `user_id` → `users(id)` | `idx_saved_sessions_device (device_id)` |
+| `saved_sessions` | PK `(user_id, session_key)` | `device_id` → `devices(id)`; `user_id` → `users(id)` | `idx_saved_sessions_device (device_id)`<br>`idx_saved_sessions_remind (remind_at) WHERE remind_at IS NOT NULL` |
 
 ### 3.3 ユーザーとアクセス
 
@@ -390,7 +390,7 @@ erDiagram
 |---|---|---|---|
 | `meta` | PK `key` | — | — |
 | `system_settings` | PK `key` | — | — |
-| `activity_log` | PK `id` | — | 一意 `idx_activity_src (src_id) WHERE src_id IS NOT NULL`<br>`idx_activity_prune (ts) WHERE action <> 'auth.signin'`<br>`idx_activity_action (action, id)`<br>`idx_activity_user (user_id, id)`<br>`idx_activity_ts (ts)` |
+| `activity_log` | PK `id` | — | 一意 `idx_activity_src (src_id) WHERE src_id IS NOT NULL`<br>`idx_activity_prune (ts) WHERE action <> 'auth.signin'`<br>`idx_activity_action (action, id)`<br>`idx_activity_user (user_id, id)`<br>`idx_activity_ts (ts)`<br>`idx_activity_refused (result, last_ts) WHERE action = 'auth.signin'`<br>`idx_activity_action_ts (action, ts)` |
 
 ### 3.6 外部キーと、各スキーマで加わったもの
 
@@ -406,7 +406,7 @@ erDiagram
 - **v6**（v0.9）：列 `attempts.session_key TEXT`（その記録を保存した練習または試験のセッションのランダムなキー。小文字の 16 進数 32 桁。AI サービスはこれでそのセッションのチャットに名前を付けます。8.2 節）と `attempts.started_at INTEGER`（そのセッションが始まった時刻。ブラウザーの時計での unix 秒）。v0.9 より前に保存したすべての記録と、ブラウザーが有効な値を送らなかった保存では、どちらも NULL です。2 つはそれぞれ別に判定され、無効なほうは NULL として保存し、そのために保存を拒否することはありません。インデックスも制約もありません。この列で記録を探すことはなく（記録は常に `attempts.id` で見つかります）、キーが一意であることも保証しません：それに頼る処理はありません。メインのデータベースで変わったのはそれだけです：AI のチャットとその文、タイトルは AI のデータベースにあります。
 - **v11**（v2.0）：新しい列はありません。上の外部キー付きで 9 つのテーブルを作り直し、新しいインデックス `idx_user_stats_question (question_id)`、`idx_imports_bank (bank_id)`、ユニークな `idx_users_uid ON users(uid) WHERE uid <> ''` を加え、`stats` と `settings` を削除します（6.17）。
 - **v12**（v2.6）：列 `users.display_name TEXT` と一意インデックス `idx_users_display_name`（6.19 節）。
-- **v13**（v3.1）：テーブル `bank_categories`、`devices`、`push_subscriptions`、`saved_sessions`、`push_outbox`。列 `banks.category_id`、`banks.sort`、`sessions.device_id`。インデックス `idx_banks_category`、`idx_sessions_device`、`idx_saved_sessions_device`、`idx_push_outbox_sub`、`idx_push_outbox_due`。そして `idx_questions_sheet` を削除します（6.21 節）。
+- **v13**（v3.1）：テーブル `bank_categories`、`devices`、`push_subscriptions`、`saved_sessions`、`push_outbox`。列 `banks.category_id`、`banks.sort`、`sessions.device_id`。インデックス `idx_banks_category`、`idx_sessions_device`、`idx_saved_sessions_device`、`idx_push_outbox_sub`、`idx_push_outbox_due`。インデックス `idx_activity_refused`、`idx_saved_sessions_remind`、`idx_activity_action_ts` も加わります（6.21 節）。そして `idx_questions_sheet` を削除します（6.21 節）。
 
 v1 のテーブル作成文は `backend/src/database/schema.rs`（`SCHEMA`）に履歴として残してあり、その後の追加分はそのすぐ隣にあります（`MIGRATE_V2_TABLES`、`V2_COLUMNS`、…、`MIGRATE_V4_INDEXES`、`V5_COLUMNS`、`V6_COLUMNS`。v2.0 からは `V11_REBUILDS`：9 つのテーブルの定義とそのインデックス）。`SCHEMA` は、ファイルが新しいか、スキーマ 11 より古いときだけ起動時に実行されます（そのため、開くたびに `stats` を作り直すことはありません）。そのあとアップグレードの手順が走ります。どれも `IF NOT EXISTS` を使うか、先に確認してから実行するため、最新のデータベースを開いても**何も書き込みません**（テスト済み：データベースファイルとその `-wal` ファイルは、どちらも 1 バイトも変わりません）。SQLite は `ALTER TABLE … ADD COLUMN` を、保存済みの `CREATE TABLE` の文の末尾に列を書き足す形で記録します。そのため `users` の保存された文は v3 の文に追加した列が付いたものになり、作り直した 9 つのテーブルは `V11_REBUILDS` の定数から、列の順を整えて作られます。新しく作ったデータベースとアップグレードしたデータベースのスキーマは完全に同じです（`db_golden.rs` と、古い各スキーマからの `v20_db.rs` でテスト済み）。 v13 の文は `MIGRATE_V13_CATEGORIES`、`V13_BANK_COLUMNS`、`V13_BANK_INDEX`、`MIGRATE_V13_DEVICES`、`V13_SESSION_COLUMNS`、`V13_SESSION_INDEX`、`MIGRATE_V13_PUSH`、`V13_DROP_INDEXES` です。
 
@@ -513,7 +513,7 @@ sha1( ワークシート名 + "\n" + 空白除去(問題文)[:300] + "|" + 空�
 
 ### 4.15 `meta` と `system_settings` のキー
 - **`meta`** にはデータベース全体の印が入り、値が変わるときだけ書き込まれるので、何もないファイルはバイト単位で同じままです。`schema`（スキーマ番号）、`legacy_migrated`、`users_known`、`banks_known`（6.6 節）、v3.1 からは `app_version`（プッシュですでに知らせた最高のバージョン）、`push_imports_seen` と `push_banks_seen`（すでに知らせた最大の `imports.id` と `banks.id`）です。
-- **`system_settings`** にはサイト全体のスイッチが入ります。`activity.retention_days`（既定 90、7～3650）、`activity.user_visits`（`0` または `1`、既定 `0`）、`users.signin_info`（`0` または `1`、既定 `0`：目）、`geo.source`（`cloudflare`（既定）または `api`）です。`updated_by` は監査用だけのユーザー id で、外部キーはありません。
+- **`system_settings`** にはサイト全体のスイッチが入ります。`activity.retention_days`（既定 90、7～3650）、`activity.user_visits`（`0` または `1`、既定 `0`）、`users.signin_info`（`0` または `1`、既定 `0`：目）、`push.enabled`（`0` または `1`、既定 `1`：通知機能。v3.1）、`push.required`（`0` または `1`、既定 `0`：一般ユーザーに通知を必須にする。`push.enabled` がオンの間だけ、同時にオフになる。v3.1。スキーマ変更なし）、`geo.source`（`cloudflare`（既定）または `api`）です。`updated_by` は監査用だけのユーザー id で、外部キーはありません。
 
 ### 4.16 削除の順序（子の行から先に）
 すべての外部キーは `ON DELETE NO ACTION` なので、各削除は 1 つのトランザクションの中で、子から先に親を消します。
@@ -678,7 +678,7 @@ v0.7.5 はスキーマ 5 のファイルそのものも開けます（スキー�
 
 - `users`：`last_active_at`（TEXT、`YYYY-MM-DD HH:MM:SS`。アップグレード時に `last_login_at` から設定）、`last_login_ip`、`last_login_country`、`last_login_region`、`last_login_city`（TEXT）。後ろの 4 つは、目が開いている間のログインでだけ書かれ（閉じている間はそのままで、応答には出ません）、**記録を消去**で NULL になります。
 - `sessions`：`started_at`（INTEGER、UNIX 秒。既存のセッションはアップグレード時刻）、`remember`（INTEGER、既定 1）、`ip`（TEXT、目が開いている間だけ書かれる。閉じている間は非表示）、`ua`（TEXT、ブラウザ、256 文字まで）。
-- `activity_log`（新規）：操作履歴の項目ごとに 1 行：`ts`、`last_ts`、`count`（まとめたページ閲覧と拒否されたログイン）、`actor`（`user`、`anon`、`system`）、`user_id`（外部キーなし：項目はアカウントより長く残る）、`username` と `role`（その時点のコピー）、`action`、`object`、`detail`（許可されたキーだけの小さな JSON オブジェクト）、`result`（`ok` か `fail`）、`reason`、`ip`、`country`、`region`、`city`（ログイン情報の目が開いている間だけ書かれる。目が閉じている間は応答に出ない）、`ua`、`source`（`backend` か `ai`）、`src_id`（AI サービスのイベント id。一意なので、重複して届いても無視される）。時刻、ユーザー、操作、`src_id` にインデックスがあります。保存期間は既定 90 日、最大 50 万行ですが、ログインの行（`action = 'auth.signin'`）は削除されず、上限にも数えません（保存期間のクエリは `ts` の部分インデックス `idx_activity_prune` を使います）。
+- `activity_log`（新規）：操作履歴の項目ごとに 1 行：`ts`、`last_ts`、`count`（まとめたページ閲覧と拒否されたログイン）、`actor`（`user`、`anon`、`system`）、`user_id`（外部キーなし：項目はアカウントより長く残る）、`username` と `role`（その時点のコピー）、`action`、`object`、`detail`（許可されたキーだけの小さな JSON オブジェクト）、`result`（`ok` か `fail`）、`reason`、`ip`、`country`、`region`、`city`（ログイン情報の目が開いている間だけ書かれる。目が閉じている間は応答に出ない）、`ua`、`source`（`backend` か `ai`）、`src_id`（AI サービスのイベント id。一意なので、重複して届いても無視される）。時刻、ユーザー、操作、`src_id` にインデックスがあります。保存期間は既定 90 日、最大 50 万行ですが、ログインの行（`action = 'auth.signin'`）は上限には数えません。成功したログインは残り、拒否されたもの（`result = 'fail'`）は最後の試行（`last_ts`）の 90 日後に 1 時間ごとの掃除で削除されます（保存期間のクエリは `ts` の部分インデックス `idx_activity_prune` と `(result, last_ts)` の部分インデックス `idx_activity_refused` を使います）。
 - `system_settings`（新規）：`key`、`value`、`updated_at`、`updated_by`。キー：`activity.retention_days`（90）、`activity.user_visits`（0）、`users.signin_info`（0。0 の間は新しい記録を作らず、保存済みの IP と所在地は非表示。何も削除しません）。
 - 結果の再保存のために `attempts(user_id, session_key)` にインデックス `idx_attempts_session`。
 
@@ -770,6 +770,7 @@ v2.5 のバックエンドはスキーマ 12 のファイルをそのまま開�
 4. テーブル `push_subscriptions`、`saved_sessions`、`push_outbox` とそのインデックス（`idx_saved_sessions_device`、`idx_push_outbox_sub`、部分インデックス `idx_push_outbox_due ON push_outbox(next_at) WHERE state IN ('queued', 'leased')`）。
 5. インデックス `idx_questions_sheet` を削除します。`bank_id` なしで `sheet` を絞り込むクエリはなく、`idx_questions_layout (bank_id, sheet, active, seq)` がシートの絞り込みをすべて受け持つからです。
 6. `meta.schema` が `13` になります。
+7. インデックスが 3 つ加わります：`idx_activity_refused ON activity_log(result, last_ts) WHERE action = 'auth.signin'`（拒否されたログインを 90 日後に 1 時間ごとに削除）、`idx_saved_sessions_remind ON saved_sessions(remind_at) WHERE remind_at IS NOT NULL`（練習のリマインダーの確認）、`idx_activity_action_ts ON activity_log(action, ts)`（操作履歴のまとめの検索）。すでにスキーマ 13 のデータベースは、足りないものを次の起動で受け取ります（スキーマの変更はありません）。
 
 行は変わりません。どの問題集も `category_id` は NULL、`sort` は 0、どのセッションも `device_id` は NULL になります。スキーマ 13 のファイルを開くたびに、起動時の確認が、v1.9 のバイナリが作り直していた `idx_questions_sheet` を再び削除します。最新のファイルはバイト単位で同じままです（テスト済み）。ログの行は `system.migrate` で `{"from": 12, "to": 13}` です（1 行。ストアの時計の時刻で書かれ、ファイルにデータがあったときだけ。古いスキーマからの場合も `"to": 13`）。ログには `Upgraded the database to schema 13. A copy of the previous version was saved first: <パス> …` と出ます。ほかのアップグレードと同じく 1 つのトランザクションで実行され、想定外のことがあればファイルはスキーマ 12 のままバックアップだけが残ります。新しい設定のキー `push` と `tz`、`meta` の印には移行は要りません（4.14 節、4.15 節）。
 
@@ -1376,7 +1377,7 @@ erDiagram
 | `user_settings` | ユーザーごとの画面設定（値は JSON） | PK `(user_id, key)` | |
 | `push_subscriptions` | 端末の Web プッシュの購読：アドレス、ブラウザーの鍵、作ったときのサーバーの鍵、状態のカウンター（v3.1） | PK `id`。`device_id` は一意で `devices` へ。`endpoint` は一意 | 端末ごとに最大 1 つ。endpoint は最後に確認した端末に移ります |
 | `push_outbox` | プッシュのキューと 7 日間の配信ログ（v3.1） | PK `id`。`subscription_id` から `push_subscriptions` | `idx_push_outbox_due` は部分インデックス（`queued` と `leased` の行）。payload は言語に依存しない JSON |
-| `system_settings` | サイト全体のスイッチ（アクティビティの保持、閲覧、サインイン情報、所在地の取得元） | PK `key`、`updated_by` はユーザー ID（**外部キーなし**） | 書き込むだけの監査用の項目。つなぐと、サイトのスイッチを一度でも変更した管理者を削除できなくなる |
+| `system_settings` | サイト全体のスイッチ（アクティビティの保持、閲覧、サインイン情報、所在地の取得元、通知の 2 つのスイッチ `push.enabled` と `push.required`） | PK `key`、`updated_by` はユーザー ID（**外部キーなし**） | 書き込むだけの監査用の項目。つなぐと、サイトのスイッチを一度でも変更した管理者を削除できなくなる |
 | `activity_log` | アクティビティ履歴。ai-service から転送された行も含む | PK `id`、`src_id` は部分ユニーク（重複排除） | `username` と `role` は当時の写しなので、ユーザーを削除しても履歴を読める |
 
 ### 9.2 AI データベース `xexam-ai.db`（ai-service）

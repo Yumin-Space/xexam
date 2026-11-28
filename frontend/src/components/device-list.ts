@@ -4,6 +4,7 @@
 // The row asks first; `onSignOut` runs only after the confirmation. Administrators see the notification state read-only.
 import '../styles/devices.css';
 import { iconButton } from './icon-button.ts';
+import { miniIcon } from './mini-icons.ts';
 import { deviceAction, deviceName, deviceStateKey, sortDevices } from '../domain/devices.ts';
 import { countryNameIn, placeText } from '../domain/geo.ts';
 import { fullAt } from '../domain/user-admin.ts';
@@ -101,7 +102,8 @@ function row(d: Device, o: DeviceListOptions): HTMLElement {
         h('span', { class: 'dv-tags' },
           d.current ? h('span', { class: 'tag k' }, t('devices.thisDevice')) : null,
           h('span', { class: 'tag' + (d.state === 'expired' ? ' r' : '') }, t(deviceStateKey(d))),
-          h('span', { class: 'tag' + (d.push ? ' g' : '') }, t(d.push ? 'devices.push.on' : 'devices.push.off')))),
+          // v3.1: a paper plane (slashed when off) before the words, so the device that has notifications stands out
+          h('span', { class: 'tag dv-push' + (d.push ? ' g' : '') }, miniIcon(d.push ? 'plane' : 'planeOff', 'dv-push-ico'), t(d.push ? 'devices.push.on' : 'devices.push.off')))),
       facts(d, o.signinInfo),
       uaToggle(d)),
     out ? h('div', { class: 'dv-act' }, out) : null);

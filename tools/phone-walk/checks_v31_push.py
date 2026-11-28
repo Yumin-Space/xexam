@@ -25,13 +25,18 @@ device sends an iPhone user agent under 400 px, an Android one from 400 px up, a
                                button on it; IP lines only while the sign-in info eye is open; "Sign out all other devices" is
                                there while another device is signed in (the walk signs sam in a second time with another
                                device cookie first) and signs it out
-  W-V31-DV-2  users (admin)    `#us-devices-<id>` in each row's `.us-icons`, 44 px tall (>= 32 wide) on phones, opens the device dialog with no
+  W-V31-DV-2  users (admin)    `#us-devices-<id>` in each row's `.us-icons`, 44 px tall (>= 34 wide) on phones, opens the device dialog with no
                                notification control; signing one device of a second session out works; the per-user facts
                                lines are still there
   W-V31-TZ-1  profile (sam)    `#pf-tz`: the first option is Automatic, `UTC` is in the list; choosing `UTC` saves it (server
                                value `UTC`), choosing Automatic again saves `auto`
   W-V31-SW-1  home (sam)       desktop: `link[rel=manifest]` with `crossorigin="use-credentials"`, the service worker registers
                                with scope `/`, `/manifest.webmanifest` parses and lists the four icons
+
+  W-V31-PR-1  users (admin)    the push tab (third): exactly two `.us-eye` switches, switch 2 greyed while 1 is off, toggles persist;
+                               plane icons on rows only while the feature is on
+  W-V31-PR-2  settings (sam)   required: account switch ON + disabled + neutral note; feature off: no Notifications section
+  W-V31-PR-3  settings (sam)   server rule: push:false -> 409 push.required for a plain user while required, 200 for an admin
 
 The walk's devices keep `xexam.guide.v1 = dismissed` (device.py), so the guide never covers another check; the GD / IN checks
 clear it for their own page loads and put it back. Registered in checks.py (GROUPS_V31_PUSH); run alone with --only 'W-V31-*'.
@@ -487,9 +492,9 @@ def dv2_case(rc, lang, theme, size):
         return
     if not r['inIcons']:
         p.append('the devices icon is not inside .us-icons')
-    # v3.1 (owner): a row's icons share one line on phones: 44 px tall, at least 32 px wide (styles/users.css)
-    if phone(size) and (r['h'] < 43.5 or r['w'] < 31.5):
-        p.append('the devices icon is %dx%d px (< 32 wide or < 44 tall)' % (round(r['w']), round(r['h'])))
+    # v3.1 (owner): a row's icons share one line on phones: 44 px tall, at least 34 px wide (styles/users.css)
+    if phone(size) and (r['h'] < 43.5 or r['w'] < 33.5):
+        p.append('the devices icon is %dx%d px (< 34 wide or < 44 tall)' % (round(r['w']), round(r['h'])))
     if not r['facts']:
         p.append('the per-user facts lines of the row are gone')
     d.tap_sel('#us-devices-%d' % riley, 0, 0.9)
@@ -618,6 +623,192 @@ def sw1_case(rc, lang, theme, size):
             'manifest link with credentials, service worker scope /, manifest with the four icons')
 
 
+# ------------------------------------------------------------------------------------------------ W-V31-PR-1 / 2 / 3
+# The push switches (v3.1 final layout): two `.us-eye` switches on the User notifications tab, the plane icon on user rows,
+# the Settings account switch and the server rule. The defaults are on (feature) / off (required); both are restored.
+
+PUSH_API = ("(async (b) => { const r = await fetch('/api/users/push-settings', {method: 'POST', headers: {'Content-Type': 'application/json'}, "
+            "body: JSON.stringify(b)}); return {status: r.status, body: await r.json().catch(() => null)} })(%s)")
+PUSH_GET = "(async () => { const r = await fetch('/api/users/push'); return await r.json() })()"
+
+
+def set_push(d, enabled=None, required=None):
+    """Writes the two system switches as the signed-in admin of `d`."""
+    body = {}
+    if enabled is not None:
+        body['enabled'] = enabled
+    if required is not None:
+        body['required'] = required
+    return d.js(PUSH_API % json.dumps(body))
+
+
+def restore_push(d):
+    set_push(d, required=False)
+    set_push(d, enabled=True)
+
+
+PR1_JS = """
+const sw = [...document.querySelectorAll('.us-eye')];
+const one = document.getElementById('us-push-enabled'), two = document.getElementById('us-push-required');
+const b = (e) => { const r = e.getBoundingClientRect(); return {l: r.left, r: r.right, h: r.height}; };
+return {n: sw.length, one: one ? one.getAttribute('aria-pressed') : null, two: two ? two.getAttribute('aria-pressed') : null,
+  twoDisabled: two ? two.getAttribute('aria-disabled') : null, note: !!document.getElementById('us-push-required-n'),
+  boxes: sw.map(b), vw: innerWidth, sideways: document.documentElement.scrollWidth - innerWidth,
+  tabs: [...document.querySelectorAll('.us-tabs button')].map((x) => x.id)};"""
+
+PR1_ROWS_JS = """
+const rows = [...document.querySelectorAll('.us-row')];
+const planes = rows.filter((r) => r.querySelector('.us-plane'));
+const bad = planes.filter((r) => { const x = r.querySelector('.us-plane').getBoundingClientRect(); return x.height < 43.5 || x.width < 29.5; }).length;
+return {rows: rows.length, planes: planes.length, bad};"""
+
+
+def pr1_case(rc, lang, theme, size):
+    d = rc.dev('admin', lang, theme, size)
+    p = []
+    try:
+        restore_push(d)
+        goto(d, '#/users?tab=push', 2.0)
+        until(d, "document.getElementById('us-push-enabled')", 15.0)
+        r = js(d, PR1_JS)
+        if len(r['tabs']) != 3 or r['tabs'][2] != 'us-tab-push':
+            p.append('the tabs are %s, expected three ending with us-tab-push' % r['tabs'])
+        if r['n'] != 2:
+            p.append('%d .us-eye switches on the push tab, expected exactly 2' % r['n'])
+        if r['one'] != 'true' or r['two'] != 'false':
+            p.append('defaults are %s / %s, expected true / false' % (r['one'], r['two']))
+        for i, bx in enumerate(r['boxes']):
+            if phone(size) and bx['h'] < 43.5:
+                p.append('switch %d is %d px high (< 44)' % (i + 1, round(bx['h'])))
+            if bx['l'] < -0.5 or bx['r'] > r['vw'] + 0.5:
+                p.append('switch %d sticks out sideways' % (i + 1))
+        if r['sideways'] > 1:
+            p.append('the page is %d px wider than the viewport' % r['sideways'])
+        # switch 1 off: switch 2 greyed with its note; a tap on the greyed one changes nothing
+        d.tap_sel('#us-push-enabled', 0, 1.0)
+        if d.js(PUSH_GET).get('enabled') is not False:
+            p.append('tapping switch 1 did not turn the server value off')
+        r = js(d, PR1_JS)
+        if r['one'] != 'false':
+            p.append('switch 1 shows %r after turning it off' % r['one'])
+        if r['twoDisabled'] != 'true' or not r['note']:
+            p.append('switch 2 is not greyed with its note while switch 1 is off (aria-disabled %r, note %s)' % (r['twoDisabled'], r['note']))
+        d.tap_sel('#us-push-required', 0, 0.8)
+        if d.js(PUSH_GET).get('required') is not False:
+            p.append('the greyed switch 2 changed the server value')
+        # row icons: none while the feature is off
+        goto(d, '#/users?tab=users', 2.0)
+        until(d, "document.querySelector('.us-row')", 15.0)
+        time.sleep(0.5)
+        off = js(d, PR1_ROWS_JS)
+        if off['planes']:
+            p.append('%d plane icons on rows while the feature is off' % off['planes'])
+        # back on: switch 1 persists, then switch 2 persists
+        goto(d, '#/users?tab=push', 2.0)
+        until(d, "document.getElementById('us-push-enabled')", 15.0)
+        d.tap_sel('#us-push-enabled', 0, 1.0)
+        if d.js(PUSH_GET).get('enabled') is not True:
+            p.append('tapping switch 1 again did not turn the server value on')
+        if js(d, PR1_JS)['twoDisabled'] == 'true':
+            p.append('switch 2 stays greyed with the feature on')
+        d.tap_sel('#us-push-required', 0, 1.0)
+        if d.js(PUSH_GET).get('required') is not True:
+            p.append('tapping switch 2 did not turn the server value on')
+        d.js('location.reload()')
+        until(d, "document.getElementById('us-push-required')", 15.0)
+        time.sleep(0.5)
+        if js(d, PR1_JS)['two'] != 'true':
+            p.append('switch 2 is not ON after a reload')
+        d.tap_sel('#us-push-required', 0, 1.0)
+        if d.js(PUSH_GET).get('required') is not False:
+            p.append('tapping switch 2 again did not turn the server value off')
+        # row icons: one plane on every plain user's row while the feature is on (administrators' rows have none)
+        goto(d, '#/users?tab=users', 2.0)
+        until(d, "document.querySelector('.us-row')", 15.0)
+        time.sleep(0.6)
+        on = js(d, PR1_ROWS_JS)
+        if not on['planes']:
+            p.append('no plane icon on any user row while the feature is on')
+        if on['bad'] and phone(size):
+            p.append('%d plane icons are under 44 px tall or 30 px wide' % on['bad'])
+    finally:
+        restore_push(d)
+    verdict(rc, 'W-V31-PR-1', 'users', 'push-tab', 'admin', lang, theme, size, d, p,
+            'three tabs; two .us-eye switches, switch 2 greyed while 1 is off, both persist; plane icons only while the feature is on')
+
+
+PR2_JS = """
+const sw = document.getElementById('set-push');
+const note = document.getElementById('set-push-req');
+const sec = document.getElementById('set-notify');
+const b = sw ? sw.getBoundingClientRect() : null;
+return {section: !!sec, sw: !!sw, checked: sw ? sw.getAttribute('aria-checked') : null,
+  disabled: sw ? (sw.disabled || sw.getAttribute('aria-disabled') === 'true') : null,
+  note: note ? note.textContent.trim() : null, h: b ? b.height : null, sideways: document.documentElement.scrollWidth - innerWidth};"""
+
+
+def pr2_case(rc, lang, theme, size):
+    d = rc.dev('sam', lang, theme, size)
+    a = rc.dev('admin', lang, theme, size)
+    p = []
+    try:
+        set_push(a, enabled=True)
+        set_push(a, required=True)
+        goto(d, '#/settings', 1.8)
+        until(d, "document.querySelector('#set-notify')", 12.0)
+        r = js(d, PR2_JS)
+        if not r['sw'] or r['checked'] != 'true' or not r['disabled']:
+            p.append('the account switch is not ON and disabled while required (%s)' % r)
+        if not r['note']:
+            p.append('no note under the disabled switch')
+        elif re.search(r'administrator|管理员|管理者', r['note'], re.I):
+            p.append('the note names the administrator: %r' % r['note'])
+        if phone(size) and r['h'] is not None and r['h'] < 43.5:
+            p.append('the disabled switch is %d px high (< 44)' % round(r['h']))
+        if r['sideways'] > 1:
+            p.append('the page is %d px wider than the viewport' % r['sideways'])
+        set_push(a, required=False)
+        set_push(a, enabled=False)
+        goto(d, '#/settings', 1.8)
+        until(d, "document.querySelector('.set-sec')", 12.0)
+        time.sleep(0.5)
+        r = js(d, PR2_JS)
+        if r['section'] or r['sw']:
+            p.append('the Notifications section is still shown while the feature is off')
+    finally:
+        restore_push(a)
+    verdict(rc, 'W-V31-PR-2', 'settings', 'push-required', 'sam', lang, theme, size, d, p,
+            'required: the account switch is ON, disabled, neutral note; feature off: no Notifications section')
+
+
+PR3_POST = ("(async () => { const r = await fetch('/api/settings', {method: 'POST', headers: {'Content-Type': 'application/json'}, "
+            "body: JSON.stringify({push: false})}); return {status: r.status, body: await r.json().catch(() => null)} })()")
+
+
+def pr3_case(rc, lang, theme, size):
+    d = rc.dev('sam', lang, theme, size)
+    a = rc.dev('admin', lang, theme, size)
+    p = []
+    try:
+        set_push(a, enabled=True)
+        set_push(a, required=True)
+        got = d.js(PR3_POST)
+        code = json.dumps(got.get('body'))
+        if got['status'] != 409 or 'push.required' not in code:
+            p.append('plain user: push:false answered %s %s, expected 409 push.required' % (got['status'], code[:120]))
+        if d.js("(async () => (await (await fetch('/api/settings')).json()).push)()") is not True:
+            p.append('the plain user reads push != true while required')
+        got = a.js(PR3_POST)
+        if got['status'] != 200:
+            p.append('administrator: push:false answered %s, expected 200' % got['status'])
+    finally:
+        restore_push(a)
+        a.js(PUSH_ON)
+        d.js(PUSH_ON)
+    verdict(rc, 'W-V31-PR-3', 'settings', 'server-rule', 'sam', lang, theme, size, d, p,
+            'POST /api/settings push:false -> 409 push.required for a plain user while required, 200 for an administrator')
+
+
 def g_v31_push(rc):
     cases(rc, 'W-V31-NT-1', 'settings', nt1_case, [IPHONE, SMALL_IPHONE, DESKTOP])
     cases(rc, 'W-V31-NT-2', 'settings', nt2_case, [IPHONE, ANDROID, DESKTOP])
@@ -628,6 +819,9 @@ def g_v31_push(rc):
     cases(rc, 'W-V31-DV-2', 'users', dv2_case, [IPHONE, DESKTOP])
     cases(rc, 'W-V31-TZ-1', 'profile', tz1_case, [IPHONE, DESKTOP])
     cases(rc, 'W-V31-SW-1', 'home', sw1_case, [DESKTOP])
+    cases(rc, 'W-V31-PR-1', 'users', pr1_case, [IPHONE, SMALL_IPHONE, DESKTOP])
+    cases(rc, 'W-V31-PR-2', 'settings', pr2_case, [IPHONE, SMALL_IPHONE, DESKTOP])
+    cases(rc, 'W-V31-PR-3', 'settings', pr3_case, [DESKTOP])
 
 
 GROUPS_V31_PUSH = [g_v31_push]

@@ -36,13 +36,14 @@ import { fetchBanks } from '../api/bank.ts';
 import { ApiError } from '../api/client.ts';
 import { deleteGeo, enableGeo, fetchGeo, saveGeo, testGeo } from '../api/geo.ts';
 import { fetchUserDevices, signOutUserDevice } from '../api/devices.ts';
-import { clearSigninInfo, createUser, deleteUser, fetchUsers, resetUserPassword, setGeoSource, setSigninInfo, unlockUser, updateUser, type UsersList } from '../api/users.ts';
+import { clearSigninInfo, createUser, deleteUser, fetchPushUsers, fetchUsers, resetUserPassword, setGeoSource, setPushSettings, setSigninInfo, unlockUser, updateUser, type UsersList } from '../api/users.ts';
 import { aiBadge, aiSetBadge } from '../components/ai-badge.ts';
 import { pageHead } from '../components/common.ts';
 import { deviceList } from '../components/device-list.ts';
 import { groupBanks, triState } from '../domain/categories.ts';
 import { signOutTargets } from '../domain/devices.ts';
 import { pager } from '../components/pager.ts';
+import { planeState } from '../domain/push-plane.ts';
 import { field, passwordLengthOk, usernameOk } from '../components/fields.ts';
 import { looksLikeEmail } from '../domain/user-name.ts';
 import { iconButton, shortLabel, withReason } from '../components/icon-button.ts';
@@ -71,7 +72,8 @@ import {
 } from '../state/bank-access.ts';
 import { aiStatus } from '../state/ai.ts';
 import { S } from '../state/store.ts';
-import type { BankSummary, Device, GeoPlace, GeoPresetId, GeoSource, GeoState, Role, UserDevicesResponse, UserRow } from '../types/api.ts';
+import { notePushSwitches, pushFeatureOn } from '../state/push.ts';
+import type { BankSummary, Device, GeoPlace, GeoPresetId, GeoSource, GeoState, PushUsersResponse, Role, UserDevicesResponse, UserRow } from '../types/api.ts';
 import { ask, dialogTitleId, formDialog } from '../utils/dialog.ts';
 import { h, scrollToY, type Child } from '../utils/dom.ts';
 import { PHONE_MQ, TOUCH_MQ, matches } from '../utils/media.ts';
@@ -99,6 +101,15 @@ let sortBy: UserSort = 'name';
 let signinBusy = false;
 let loading = false;
 let loadError: unknown = null;
+/** v3.1: the notification tab: the two switches; the same answer (`GET /api/users/push`) feeds the plane icon of every row */
+let pushData: PushUsersResponse | null = null;
+let pushLoading = false;
+let pushError: unknown = null;
+/** A switch request runs */
+let pushBusy = false;
+/** Read the answer again on the next render of the list or the tab (set whenever the page is opened or a switch changed) */
+let pushWanted = true;
+let pushSeq = 0;
 /** Read the list again on the next render (set whenever the page is opened) */
 let wanted = true;
 let seq = 0;
@@ -145,7 +156,10 @@ function resetAdd(): void {
 }
 
 onRouteChange((from, to) => {
-  if (to.name === 'users') wanted = true;
+  if (to.name === 'users') {
+    wanted = true;
+    pushWanted = true;
+  }
   // v2.7: the list page, search and sort stay while an administrator looks into a user's study records and comes back
   if (!inUsersArea(to.name)) {
     searchText = '';
@@ -162,6 +176,9 @@ onRouteChange((from, to) => {
 // Signed in again (the session had ended): read the list afresh instead of showing the failure of the lost session
 onSignedIn(() => {
   wanted = true;
+  pushWanted = true;
+  pushData = null;
+  pushError = null;
   loadError = null;
   actionError = null;
 });
@@ -250,6 +267,7 @@ window.addEventListener('focus', quietRefresh);
 
 async function load(): Promise<void> {
   wanted = false;
+  pushWanted = true;
   loading = true;
   const mine = ++seq;
   try {
@@ -900,14 +918,17 @@ function devicesDialog(u: UserRow, changed: () => void): Promise<void> {
   });
 }
 
-/** The devices icon of a row: opens the dialog, refreshes the list quietly afterwards when something changed */
-async function openDevices(u: UserRow): Promise<void> {
+/**
+ * The devices icon (or, v3.1, the paper plane) of a row: opens the dialog, refreshes the list quietly afterwards when something
+ * changed, and gives the focus back to the icon that opened it
+ */
+async function openDevices(u: UserRow, from: 'devices' | 'push' = 'devices'): Promise<void> {
   let changed = false;
   await guarded(() => devicesDialog(u, () => {
     changed = true;
   }));
   if (changed) {
-    focusNext = `us-devices-${u.id}`;
+    focusNext = `us-${from}-${u.id}`;
     quietRefresh();
   }
 }
@@ -1660,6 +1681,22 @@ function markManager(el: HTMLElement): void {
   btn.append(h('span', { class: 'us-mgr-check', 'aria-hidden': 'true' }, miniIcon('check')));
 }
 
+/**
+ * v3.1 (owner): the paper plane of a row, shown only while the notification feature is on and its data arrived. A small green
+ * check in its corner (like the bank manager's bank icon) when the user has notifications working on at least one device; its tip says how many devices. It opens the device dialog.
+ * A failed read of the data leaves the icon out and never breaks the list.
+ */
+function planeIcon(u: UserRow, blocked: boolean): HTMLElement[] {
+  if (!pushData || !pushData.enabled || !pushFeatureOn()) return [];
+  const st = planeState(pushData.users.find((r) => r.id === u.id));
+  const label = tn(st.key, st.count, { k: st.k, n: st.n, name: u.username });
+  const el = act(`us-push-${u.id}`, 'plane', label, blocked, null, () => void openDevices(u, 'push'));
+  el.classList.add('us-plane', st.tone === 'on' ? 'on' : 'off');
+  // (owner) "on" is the plain plane with the small green check in its corner, exactly like a bank manager's bank icon
+  if (st.tone === 'on') markManager(el);
+  return [el];
+}
+
 function bankIcon(u: UserRow, blocked: boolean): HTMLElement[] {
   if (u.role !== 'user') {
     const el = act(`us-banks-${u.id}`, 'database', t('users.act.banksAria', { name: u.username }), blocked, t('users.tip.adminBanks'), () => undefined);
@@ -1828,6 +1865,7 @@ function userRow(u: UserRow, list: readonly UserRow[]): HTMLElement {
         () => navigate({ name: 'userRecords', user: u.id })),
       ...bankIcon(u, blocked),
       act(`us-devices-${u.id}`, 'devices', t('users.act.devicesAria', { name: u.username, n: u.devices ?? 0 }), blocked, null, () => void openDevices(u)),
+      ...planeIcon(u, blocked),
       act(`us-edit-${u.id}`, 'pencil', t('users.act.editAria', { name: u.username }), blocked, null, () => void editUser(u, lim)),
       act(`us-reset-${u.id}`, 'keyRound', t('users.act.resetAria', { name: u.username }), blocked, lim.self ? lim.why : null, () => void resetPassword(u)),
       u.disabled
@@ -1852,6 +1890,8 @@ function addButton(list: UsersList['users'] | null): HTMLElement {
 
 function listPanel(): HTMLElement {
   const list = users;
+  // the plane icons' data; skipped while the feature is off, and a failure is silent (pushData stays as it was)
+  if (pushWanted && !pushLoading && pushFeatureOn()) void loadPush();
   const lead = infoTip('us-lead-tip', t('users.lead.aria'), t('users.lead'), 'us-tip');
   const head = h('div', { class: 'us-head' },
     h('h2', { id: 'us-list-h', tabindex: '-1' }, t('users.list.title'), list ? h('span', { class: 'us-count' }, tn('users.count', list.length)) : null, lead.el),
@@ -1936,10 +1976,113 @@ function showNewRow(root: HTMLElement): void {
   });
 }
 
+// ---------------------------------------------------------------- v3.1: the notification tab
+
+async function loadPush(): Promise<void> {
+  pushWanted = false;
+  pushLoading = true;
+  const mine = ++pushSeq;
+  try {
+    const answer = await fetchPushUsers();
+    if (mine !== pushSeq) return;
+    pushData = answer;
+    pushError = null;
+  } catch (e) {
+    if (mine !== pushSeq) return;
+    pushError = e;
+  } finally {
+    if (mine === pushSeq) pushLoading = false;
+  }
+  if (onUsersPage()) render();
+}
+
+/**
+ * One of the two switches. The server enforces the rules (the "require" switch needs the feature; turning the feature off turns
+ * "require" off too); its answer carries both values, and the users' data (the row planes) is read again because the effective
+ * account setting of every user changed with them.
+ */
+async function savePush(change: { enabled?: boolean; required?: boolean }, focusId: string): Promise<void> {
+  if (pushBusy || !pushData) return;
+  pushBusy = true;
+  render();
+  try {
+    const r = await setPushSettings(change);
+    // a read still running is older than this answer: drop it (and free the next read, which would otherwise wait forever)
+    pushSeq += 1;
+    pushLoading = false;
+    pushData = { ...pushData, enabled: r.enabled, required: r.required };
+    pushWanted = true;
+    // This administrator's own pages (Settings, the Home guide) follow at once, not only at the next session check
+    notePushSwitches(r);
+  } catch (e) {
+    toast(t('users.push.failed', { reason: errorText(e) }), 6000);
+  } finally {
+    pushBusy = false;
+  }
+  if (onUsersPage()) render();
+  document.getElementById(focusId)?.focus({ preventScroll: true });
+}
+
+/**
+ * One of the two switches, built like the sign-in tab's eye (owner: "like Sign-in IP and location"): a pressable icon button
+ * (aria-pressed) whose disc is green with a white glyph when on and grey when off, with "Status / On" beside it. `blocked`
+ * greys it (aria-disabled, still focusable so the note is read) and a tap does nothing.
+ */
+function pushSwitch(o: {
+  id: string; label: MsgKey; desc: MsgKey; on: boolean; icon: MiniIcon; blocked: boolean; note: MsgKey | null; next: (v: boolean) => void;
+}): HTMLElement {
+  const described = o.note ? `${o.id}-d ${o.id}-n` : `${o.id}-d`;
+  return h('div', { class: 'us-push-sw' },
+    h('h3', { class: 'us-push-l', id: `${o.id}-l` }, t(o.label)),
+    h('button', {
+      class: 'us-eye' + (o.on ? ' on' : ''), id: o.id, type: 'button', 'aria-pressed': String(o.on), 'aria-labelledby': `${o.id}-l`,
+      'aria-describedby': described, 'aria-disabled': o.blocked ? 'true' : null, disabled: pushBusy,
+      title: o.blocked && o.note ? t(o.note) : null,
+      onclick: () => {
+        if (!o.blocked) o.next(!o.on);
+      },
+    },
+    h('span', { class: 'us-eye-ico' }, miniIcon(o.icon, 'us-eye-svg')),
+    // Visible status text (hidden from assistive tech: the name is the label, the state is aria-pressed)
+    h('span', { class: 'us-eye-txt', 'aria-hidden': 'true' },
+      h('span', { class: 'us-eye-lbl' }, t('users.push.state')),
+      h('span', { class: 'us-eye-val' }, t(o.on ? 'users.push.on' : 'users.push.off')))),
+    h('p', { class: 'us-push-d', id: `${o.id}-d` }, t(o.desc)),
+    o.note ? h('p', { class: 'us-push-note', id: `${o.id}-n` }, t(o.note)) : null);
+}
+
+function pushPanel(d: PushUsersResponse): HTMLElement {
+  const featureOff = !d.enabled;
+  const required = d.required && d.enabled;
+  return h('section', { class: 'panel us-signin-box us-push-box', 'aria-labelledby': 'us-push-t' },
+    h('h2', { id: 'us-push-t' }, t('users.push.title')),
+    pushSwitch({
+      id: 'us-push-enabled', label: 'users.push.enabled.label', desc: 'users.push.enabled.desc', on: d.enabled,
+      icon: d.enabled ? 'plane' : 'planeOff', blocked: false, note: null, next: (v) => void savePush({ enabled: v }, 'us-push-enabled'),
+    }),
+    pushSwitch({
+      id: 'us-push-required', label: 'users.push.required.label', desc: 'users.push.required.desc', on: required,
+      icon: required ? 'lock' : 'unlock', blocked: featureOff, note: featureOff ? 'users.push.required.needFeature' : null,
+      next: (v) => void savePush({ required: v }, 'us-push-required'),
+    }));
+}
+
+/** The notification tab: the card, or (until its data is read, or when that failed) the same loading / error line as the list */
+function pushTab(): Child {
+  if (pushWanted && !pushLoading) void loadPush();
+  if (pushData) return pushPanel(pushData);
+  return pushError
+    ? h('div', { class: 'err', role: 'alert' },
+      h('p', null, t('users.err.load', { reason: errorText(pushError) })),
+      h('div', { class: 'acts' }, h('button', { class: 'btn', type: 'button', onclick: () => void loadPush() }, t('common.retry'))))
+    : h('p', { class: 'dim', role: 'status' }, t('common.loading'));
+}
+
 /** v1.4: the tabs, icon + full label, short label under PHONE (like the AI settings tabs) */
 const TABS: Record<UserTab, { icon: MiniIcon; full: MsgKey; short: MsgKey }> = {
   users: { icon: 'users', full: 'users.tab.users', short: 'users.tab.usersShort' },
   signin: { icon: 'eye', full: 'users.tab.signin', short: 'users.tab.signinShort' },
+  push: { icon: 'plane', full: 'users.tab.push', short: 'users.tab.pushShort' },
 };
 
 function tabsRow(tab: UserTab): HTMLElement {
@@ -1989,7 +2132,7 @@ export function renderUsers(): HTMLElement {
     pageHead(t('users.title')),
     aiHiddenNote(),
     tabsRow(tab),
-    h('div', { class: 'us-card', id: 'us-card', role: 'region', 'aria-labelledby': `us-tab-${tab}` }, tab === 'signin' ? signinTab() : listPanel()));
+    h('div', { class: 'us-card', id: 'us-card', role: 'region', 'aria-labelledby': `us-tab-${tab}` }, tab === 'signin' ? signinTab() : tab === 'push' ? pushTab() : listPanel()));
   focusAfter(root);
   geoRestoreFocus(root, keepFocus);
   showNewRow(root);

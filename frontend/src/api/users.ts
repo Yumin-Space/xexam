@@ -1,6 +1,6 @@
 // User management (administrators only). Every change answers with the whole, current list and (v0.8 round 2) whether
 // AI+ is available, so the page always draws the AI+ switches from the newest answer.
-import type { GeoSource, UserCreate, UserRecordDetail, UserRecordsResponse, UserRow, UsersResponse, UserUpdate } from '../types/api.ts';
+import type { GeoSource, PushSettingsBody, PushSwitches, PushUsersResponse, UserCreate, UserRecordDetail, UserRecordsResponse, UserRow, UsersResponse, UserUpdate } from '../types/api.ts';
 import { getJson, postJson } from './client.ts';
 
 /** The list and whether AI+ is available, from one answer of `GET /api/users` or `POST /api/users/*` */
@@ -71,3 +71,8 @@ export const fetchUserRecords = (uid: number): Promise<UserRecordsResponse> =>
 /** v2.7: one record of that user (404 when it is not theirs) */
 export const fetchUserRecord = (uid: number, rid: number): Promise<UserRecordDetail> =>
   getJson<UserRecordDetail>(`/api/users/record?user=${encodeURIComponent(String(uid))}&id=${encodeURIComponent(String(rid))}`);
+
+/** v3.1 (administrators): the two notification switches and the per-user overview */
+export const fetchPushUsers = (): Promise<PushUsersResponse> => getJson<PushUsersResponse>('/api/users/push');
+/** v3.1: sets the notification feature and / or "require notifications"; answers with both. 409 `push.requiresFeature` when turning "require" on while the feature is off */
+export const setPushSettings = (b: PushSettingsBody): Promise<PushSwitches> => postJson<PushSwitches>('/api/users/push-settings', b);

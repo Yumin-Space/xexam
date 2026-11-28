@@ -98,6 +98,7 @@ export default defineCatalog({
     'settings.devices.othersOut.done': 'Signed out {n} devices.',
     'settings.devices.othersOut.done_one': 'Signed out 1 device.',
     'settings.devices.loadFailed': 'Could not load the devices: {reason}',
+    'settings.notify.required': 'Notifications stay on',
   },
   zh: {
     'settings.title': '设置',
@@ -192,6 +193,7 @@ export default defineCatalog({
     'settings.devices.othersOut.confirmBody': '其他每台设备都会退出登录并停止接收通知。这台设备保持登录。',
     'settings.devices.othersOut.done': '已让 {n} 台设备退出登录。',
     'settings.devices.loadFailed': '无法读取设备：{reason}',
+    'settings.notify.required': '通知保持开启',
   },
   ja: {
     'settings.title': '設定',
@@ -286,5 +288,6 @@ export default defineCatalog({
     'settings.devices.othersOut.confirmBody': 'ほかのすべての端末がログアウトされ、通知も止まります。この端末はログインしたままです。',
     'settings.devices.othersOut.done': '{n} 台の端末をログアウトしました。',
     'settings.devices.loadFailed': '端末を読み込めませんでした：{reason}',
+    'settings.notify.required': '通知は常にオンです',
   },
 });

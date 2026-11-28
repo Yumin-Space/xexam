@@ -34,3 +34,7 @@
   .dv-row { padding: 10px; }
   .dv-act { margin: -4px -4px 0 0; }
 }
+
+/* v3.1: the notification tag carries a small paper plane (slashed when off) */
+.tag.dv-push { display: inline-flex; align-items: center; gap: 4px; }
+.dv-push-ico { width: 13px; height: 13px; flex: none; }

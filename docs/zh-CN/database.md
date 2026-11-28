@@ -207,7 +207,7 @@ erDiagram
 | `attempts` | PK `id` | `user_id` → `users(id)` | `idx_attempts_session (user_id, session_key) WHERE session_key IS NOT NULL`<br>`idx_attempts_user (user_id)` |
 | `attempt_items` | PK `(attempt_id, seq)` | `attempt_id` → `attempts(id)` | `idx_attempt_items_question (question_id)` |
 | `user_stats` | PK `(user_id, question_id)` | `user_id` → `users(id)` | `idx_user_stats_question (question_id)` |
-| `saved_sessions` | PK `(user_id, session_key)` | `device_id` → `devices(id)`; `user_id` → `users(id)` | `idx_saved_sessions_device (device_id)` |
+| `saved_sessions` | PK `(user_id, session_key)` | `device_id` → `devices(id)`; `user_id` → `users(id)` | `idx_saved_sessions_device (device_id)`<br>`idx_saved_sessions_remind (remind_at) WHERE remind_at IS NOT NULL` |
 
 ### 3.3 用户与权限
 
@@ -390,7 +390,7 @@ erDiagram
 |---|---|---|---|
 | `meta` | PK `key` | — | — |
 | `system_settings` | PK `key` | — | — |
-| `activity_log` | PK `id` | — | 唯一 `idx_activity_src (src_id) WHERE src_id IS NOT NULL`<br>`idx_activity_prune (ts) WHERE action <> 'auth.signin'`<br>`idx_activity_action (action, id)`<br>`idx_activity_user (user_id, id)`<br>`idx_activity_ts (ts)` |
+| `activity_log` | PK `id` | — | 唯一 `idx_activity_src (src_id) WHERE src_id IS NOT NULL`<br>`idx_activity_prune (ts) WHERE action <> 'auth.signin'`<br>`idx_activity_action (action, id)`<br>`idx_activity_user (user_id, id)`<br>`idx_activity_ts (ts)`<br>`idx_activity_refused (result, last_ts) WHERE action = 'auth.signin'`<br>`idx_activity_action_ts (action, ts)` |
 
 ### 3.6 外键，以及每个 schema 新增了什么
 
@@ -406,7 +406,7 @@ erDiagram
 - **v6**（v0.9）：列 `attempts.session_key TEXT`（保存这条记录的那次练习或考试会话的随机 key：32 位小写十六进制数字；AI 服务用它给那次会话的对话命名，第 8.2 节）和 `attempts.started_at INTEGER`（那次会话的开始时间，Unix 秒，按浏览器的时钟）。v0.9 之前保存的每条记录，以及浏览器没有发来有效值的那次保存，这两列都是 NULL：两个值各自单独判断，无效的存为 NULL，保存从不因此被拒绝。没有索引，也没有约束。这两列从不用来查找记录（记录始终按 `attempts.id` 找），也不保证 key 唯一：没有任何东西依赖这一点。主数据库里别的都没有变：AI 对话、它们的文字和标题都在 AI 数据库里。
 - **v11**（v2.0）：没有新列。九张表带上面的外键重建；新索引 `idx_user_stats_question (question_id)`、`idx_imports_bank (bank_id)` 和唯一的 `idx_users_uid ON users(uid) WHERE uid <> ''`；删除 `stats` 和 `settings`（6.17）。
 - **v12**（v2.6）：列 `users.display_name TEXT` 和唯一索引 `idx_users_display_name`（第 6.19 节）。
-- **v13**（v3.1）：表 `bank_categories`、`devices`、`push_subscriptions`、`saved_sessions` 和 `push_outbox`；列 `banks.category_id`、`banks.sort` 和 `sessions.device_id`；索引 `idx_banks_category`、`idx_sessions_device`、`idx_saved_sessions_device`、`idx_push_outbox_sub` 和 `idx_push_outbox_due`；并删除 `idx_questions_sheet`（第 6.21 节）。
+- **v13**（v3.1）：表 `bank_categories`、`devices`、`push_subscriptions`、`saved_sessions` 和 `push_outbox`；列 `banks.category_id`、`banks.sort` 和 `sessions.device_id`；索引 `idx_banks_category`、`idx_sessions_device`、`idx_saved_sessions_device`、`idx_push_outbox_sub` 和 `idx_push_outbox_due`；三个索引 `idx_activity_refused`、`idx_saved_sessions_remind` 和 `idx_activity_action_ts`（第 6.21 节）；并删除 `idx_questions_sheet`（第 6.21 节）。
 
 v1 的建表语句作为历史保存在 `backend/src/database/schema.rs`（`SCHEMA`）里，后来新增的部分放在它旁边（`MIGRATE_V2_TABLES`、`V2_COLUMNS`、……、`MIGRATE_V4_INDEXES`、`V5_COLUMNS`、`V6_COLUMNS`，v2.0 起还有 `V11_REBUILDS`：九张表的定义和它们的索引）。`SCHEMA` 只在文件是新的或比 schema 11 旧时才在启动时执行（所以不会再在每次打开时重新建出 `stats`），然后执行升级的各步。全部用 `IF NOT EXISTS` 或先检查，所以打开一个已经是最新的数据库**什么都不写**（有测试：数据库文件连同它的 `-wal` 文件一字节都不变）。因为 SQLite 记录 `ALTER TABLE … ADD COLUMN` 的方式是把新列追加到已存的 `CREATE TABLE` 文本末尾，所以 `users` 存的文本是 v3 的文本加上后来加的列，而重建的九张表来自 `V11_REBUILDS` 里的常量，列顺序已规整；全新的数据库和升级来的数据库 schema 完全相同（在 `db_golden.rs` 里测试，从每个更老的 schema 升级的情形在 `v20_db.rs` 里测试）。 v13 的语句是 `MIGRATE_V13_CATEGORIES`、`V13_BANK_COLUMNS`、`V13_BANK_INDEX`、`MIGRATE_V13_DEVICES`、`V13_SESSION_COLUMNS`、`V13_SESSION_INDEX`、`MIGRATE_V13_PUSH` 和 `V13_DROP_INDEXES`。
 
@@ -513,7 +513,7 @@ sha1( 工作表名 + "\n" + 去空白(题干)[:300] + "|" + 去空白(第一个�
 
 ### 4.15 `meta` 和 `system_settings` 的键
 - **`meta`** 里是数据库层面的标记，只在值变化时才写，所以闲置的文件保持字节不变：`schema`（schema 编号）、`legacy_migrated`、`users_known` 和 `banks_known`（第 6.6 节），以及从 v3.1 起的 `app_version`（推送已经通知过的最高版本）、`push_imports_seen` 和 `push_banks_seen`（已经通知过的最大 `imports.id` 和 `banks.id`）。
-- **`system_settings`** 里是全站开关：`activity.retention_days`（默认 90，7 到 3650）、`activity.user_visits`（`0` 或 `1`，默认 `0`）、`users.signin_info`（`0` 或 `1`，默认 `0`：那只眼睛）和 `geo.source`（`cloudflare`，默认；或 `api`）。`updated_by` 是只用于审计的用户 id，没有外键。
+- **`system_settings`** 里是全站开关：`activity.retention_days`（默认 90，7 到 3650）、`activity.user_visits`（`0` 或 `1`，默认 `0`）、`users.signin_info`（`0` 或 `1`，默认 `0`：那只眼睛）、`push.enabled`（`0` 或 `1`，默认 `1`：通知功能；v3.1）、`push.required`（`0` 或 `1`，默认 `0`：对普通用户强制开启通知，只在 `push.enabled` 开启时有效，随它一起关闭；v3.1；不改表结构）和 `geo.source`（`cloudflare`，默认；或 `api`）。`updated_by` 是只用于审计的用户 id，没有外键。
 
 ### 4.16 删除的顺序（先删子行）
 每个外键都是 `ON DELETE NO ACTION`，所以每次删除都在一个事务里，先删子行再删父行：
@@ -678,7 +678,7 @@ v0.7.5 也能直接打开 schema 5 的文件（它把 schema `5` 当作更新的
 
 - `users`：`last_active_at`（TEXT，`YYYY-MM-DD HH:MM:SS`；升级时由 `last_login_at` 填入），以及 `last_login_ip`、`last_login_country`、`last_login_region`、`last_login_city`（TEXT）。后四个只在眼睛打开时的登录才会写入（关闭时保持原样，响应里不显示），由**清除记录**置为 NULL。
 - `sessions`：`started_at`（INTEGER，Unix 秒；已有会话为升级时刻）、`remember`（INTEGER，默认 1）、`ip`（TEXT，只在眼睛打开时写入；关闭时不显示）和 `ua`（TEXT，浏览器，最多 256 个字符）。
-- `activity_log`（新）：每条活动记录一行：`ts`、`last_ts`、`count`（合并的页面访问和被拒绝的登录）、`actor`（`user`、`anon` 或 `system`）、`user_id`（没有外键：记录比账号活得久）、`username` 和 `role`（当时的快照）、`action`、`object`、`detail`（只含允许的键的小 JSON 对象）、`result`（`ok` 或 `fail`）、`reason`、`ip`、`country`、`region`、`city`（只在登录信息的眼睛打开时写入；眼睛关闭时响应里不显示）、`ua`、`source`（`backend` 或 `ai`）和 `src_id`（AI 服务的事件 id，唯一，所以重复投递会被忽略）。时间、用户、操作和 `src_id` 上有索引。保留期默认 90 天，最多 50 万行，但登录行（`action = 'auth.signin'`）永不删除，也不计入上限（保留期的查询使用 `ts` 上的部分索引 `idx_activity_prune`）。
+- `activity_log`（新）：每条活动记录一行：`ts`、`last_ts`、`count`（合并的页面访问和被拒绝的登录）、`actor`（`user`、`anon` 或 `system`）、`user_id`（没有外键：记录比账号活得久）、`username` 和 `role`（当时的快照）、`action`、`object`、`detail`（只含允许的键的小 JSON 对象）、`result`（`ok` 或 `fail`）、`reason`、`ip`、`country`、`region`、`city`（只在登录信息的眼睛打开时写入；眼睛关闭时响应里不显示）、`ua`、`source`（`backend` 或 `ai`）和 `src_id`（AI 服务的事件 id，唯一，所以重复投递会被忽略）。时间、用户、操作和 `src_id` 上有索引。保留期默认 90 天，最多 50 万行，但登录行（`action = 'auth.signin'`）不计入上限：成功的登录会保留，被拒绝的（`result = 'fail'`）在最后一次尝试（`last_ts`）90 天后由每小时一次的清理删除（保留期的查询使用 `ts` 上的部分索引 `idx_activity_prune` 和 `(result, last_ts)` 上的部分索引 `idx_activity_refused`）。
 - `system_settings`（新）：`key`、`value`、`updated_at`、`updated_by`。键：`activity.retention_days`（90）、`activity.user_visits`（0）和 `users.signin_info`（0：为 0 时不再记录新的内容，已存的 IP 和所在地不显示；不删除任何东西）。
 - 为重复保存成绩，在 `attempts(user_id, session_key)` 上有索引 `idx_attempts_session`。
 
@@ -771,6 +771,7 @@ v2.5 的后端能原样打开 schema 12 的文件：它把更新的 schema 当�
 4. 表 `push_subscriptions`、`saved_sessions` 和 `push_outbox` 及它们的索引（`idx_saved_sessions_device`、`idx_push_outbox_sub`，以及部分索引 `idx_push_outbox_due ON push_outbox(next_at) WHERE state IN ('queued', 'leased')`）；
 5. 删除索引 `idx_questions_sheet`：没有任何查询在不带 `bank_id` 的情况下按 `sheet` 过滤，而 `idx_questions_layout (bank_id, sheet, active, seq)` 已经服务所有按 sheet 的过滤；
 6. `meta.schema` 变成 `13`。
+7. 新增三个索引：`idx_activity_refused ON activity_log(result, last_ts) WHERE action = 'auth.signin'`（每小时删除 90 天前被拒绝的登录）、`idx_saved_sessions_remind ON saved_sessions(remind_at) WHERE remind_at IS NOT NULL`（练习提醒的检查）和 `idx_activity_action_ts ON activity_log(action, ts)`（活动记录合并时的查找）。已经是 schema 13 的数据库会在下次启动时补上缺少的索引（schema 不变）。
 
 不改动任何一行：每个题库的 `category_id` 是 NULL、`sort` 是 0，每个会话的 `device_id` 是 NULL。以后每次打开 schema 13 的文件，启动检查都会把被 v1.9 程序重新建出来的 `idx_questions_sheet` 再删掉一次；已经是最新的文件保持字节不变（有测试）。日志行是 `system.migrate`，内容 `{"from": 12, "to": 13}`（一行，用存储层时钟的时间写入，只在文件里有数据时才写；从更旧的 schema 升级时也是 `"to": 13`），日志里会写 `Upgraded the database to schema 13. A copy of the previous version was saved first: <路径> …`。和每次升级一样，它在一个事务里执行；出了意外，文件会停在 schema 12，备份已经写好。新的设置键 `push` 和 `tz` 以及 `meta` 的标记不需要迁移（第 4.14、4.15 节）。
 
@@ -1373,7 +1374,7 @@ erDiagram
 | `user_settings` | 每个用户的界面设置（值是 JSON） | PK `(user_id, key)` | |
 | `push_subscriptions` | 一台设备的 Web 推送订阅：地址、浏览器密钥、订阅时对应的服务器密钥、健康计数（v3.1） | PK `id`；`device_id` 唯一，指向 `devices`；`endpoint` 唯一 | 每台设备最多一个；endpoint 归最后确认它的设备 |
 | `push_outbox` | 推送队列和保留 7 天的投递日志（v3.1） | PK `id`；`subscription_id` 指向 `push_subscriptions` | `idx_push_outbox_due` 是部分索引（`queued` 和 `leased` 的行）；payload 是与语言无关的 JSON |
-| `system_settings` | 全站开关（活动日志保留期、访问记录、登录信息、定位来源） | PK `key`；`updated_by` 是用户 id，**没有外键** | 只写不读的审计字段；加了外键，就删不掉曾经改过站点开关的管理员 |
+| `system_settings` | 全站开关（活动日志保留期、访问记录、登录信息、定位来源、两个通知开关 `push.enabled` 和 `push.required`） | PK `key`；`updated_by` 是用户 id，**没有外键** | 只写不读的审计字段；加了外键，就删不掉曾经改过站点开关的管理员 |
 | `activity_log` | 活动历史，包括 ai-service 转来的行 | PK `id`；`src_id` 部分唯一（去重） | `username` 和 `role` 是快照，所以用户删除后日志仍然可读 |
 
 ### 9.2 AI 数据库 `xexam-ai.db`（ai-service）

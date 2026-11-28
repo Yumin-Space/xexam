@@ -255,19 +255,20 @@ fn device_rows(
     current: Option<i64>,
 ) -> Result<Vec<Entry>, DbError> {
     // The user: the role decides the session deadlines, `disabled` and the push switch decide the "push" flag
+    // v3.1: required notifications count as on for a plain user whatever the stored value is
+    let user_sql = format!(
+        "SELECT role, disabled, (NOT EXISTS(SELECT 1 FROM user_settings s WHERE s.user_id = users.id \
+         AND s.key = 'push' AND s.value = 'false') OR {}) FROM users WHERE id=?1",
+        super::system_settings::push_forced_sql("users")
+    );
     let Some((role, disabled, push_on)): Option<(Role, bool, bool)> = c
-        .query_row(
-            "SELECT role, disabled, NOT EXISTS(SELECT 1 FROM user_settings s WHERE s.user_id = users.id \
-             AND s.key = 'push' AND s.value = 'false') FROM users WHERE id=?1",
-            params![user_id],
-            |r| {
-                Ok((
-                    Role::parse(&r.get::<_, String>(0)?).unwrap_or(Role::User),
-                    r.get::<_, i64>(1)? != 0,
-                    r.get::<_, i64>(2)? != 0,
-                ))
-            },
-        )
+        .query_row(&user_sql, params![user_id], |r| {
+            Ok((
+                Role::parse(&r.get::<_, String>(0)?).unwrap_or(Role::User),
+                r.get::<_, i64>(1)? != 0,
+                r.get::<_, i64>(2)? != 0,
+            ))
+        })
         .optional()?
     else {
         return Ok(Vec::new());
@@ -388,6 +389,49 @@ impl Store {
         });
         let list: Vec<Value> = rows.into_iter().map(|(v, ..)| v).collect();
         Ok(json!({ "devices": list, "signinInfo": eye }))
+    }
+
+    /// v3.1: per user, `(signed-in devices, devices with a push subscription)` for `GET /api/users/push` (devices that were
+    /// signed out are not counted).
+    pub fn push_device_counts(&self) -> Result<HashMap<i64, (i64, i64)>, DbError> {
+        let g = self.lock();
+        let mut st = g.prepare(
+            "SELECT d.user_id, COUNT(*), SUM(EXISTS(SELECT 1 FROM push_subscriptions p WHERE p.device_id = d.id)) \
+             FROM devices d WHERE d.signed_out_at IS NULL GROUP BY d.user_id",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                (r.get::<_, i64>(1)?, r.get::<_, i64>(2)?),
+            ))
+        })?;
+        Ok(rows.collect::<Result<HashMap<_, _>, _>>()?)
+    }
+
+    /// v3.1: `(id, username, display name, role, effective account notification switch)` of every user, ordered by id. The
+    /// switch is the stored one (a missing row = on), forced on for a plain user while notifications are required.
+    #[allow(clippy::type_complexity)]
+    pub fn push_user_rows(
+        &self,
+    ) -> Result<Vec<(i64, String, Option<String>, String, bool)>, DbError> {
+        let g = self.lock();
+        let sql = format!(
+            "SELECT u.id, u.username, u.display_name, u.role, \
+             (NOT EXISTS(SELECT 1 FROM user_settings s WHERE s.user_id = u.id AND s.key = 'push' AND s.value = 'false') OR {}) \
+             FROM users u ORDER BY u.id",
+            super::system_settings::push_forced_sql("u")
+        );
+        let mut st = g.prepare(&sql)?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)? != 0,
+            ))
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     /// The number of device rows of every user that has any (`"devices"` of `GET /api/users`).

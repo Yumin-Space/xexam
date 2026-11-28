@@ -30,7 +30,7 @@ import { dropAiSummary } from '../components/ai-summary.ts';
 import { ask, closeAllDialogs } from '../utils/dialog.ts';
 import { toast } from '../utils/toast.ts';
 import { refreshAiStatus } from './ai.ts';
-import { initDevice, onPushChange, resetPushState } from './push.ts';
+import { gateIsShown, initDevice, notePushSwitches, onPushChange, resetPushState } from './push.ts';
 import { flushSaved, noteDiscarded, noteFinished, noteSaved, pauseSaved, resumeSaved } from './saved-marker.ts';
 import { loadSettings, migrateBrowserQuestionLang, showCachedSettings, updateSettings } from './preferences.ts';
 import { adoptLegacySession, clearSaved, loadSaved, newSessionKey, saveSession as persist, type SavedSession } from './session-storage.ts';
@@ -354,6 +354,8 @@ async function enterApp(): Promise<void> {
     libraryStamp = st.library ?? null;
     categoriesStamp = st.categories ?? null;
     logVisits = st.logVisits === true;
+    // v3.1: the notification switches (the gate and Settings follow them)
+    notePushSwitches(st.push);
     noteSession(st.session);
     noteAiService(st);
     resumeSaved();
@@ -402,6 +404,7 @@ function checkSession(): void {
     const me = S.user;
     if (!me || S.authView) return;
     logVisits = st.logVisits === true;
+    notePushSwitches(st.push);
     noteSession(st.session);
     if (!st.user) onAuthProblem('signin');
     else if (st.user.id !== me.id) window.location.reload();
@@ -479,7 +482,8 @@ export async function boot(): Promise<void> {
   installSessionGuards();
   // v3.1: the permission, the subscription or the install prompt changed: the guide card and Settings redraw (never the quiz)
   onPushChange(() => {
-    if (S.phase === 'ready' && !S.authView && S.route.name !== 'quiz') render();
+    // (the quiz is redrawn only when the notification gate is up, so a device that gets set up lets the person back in)
+    if (S.phase === 'ready' && !S.authView && (S.route.name !== 'quiz' || gateIsShown())) render();
   });
   watchOtherTabs();
   S.phase = 'loading';

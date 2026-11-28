@@ -8,6 +8,12 @@ export const MINI = {
   devices: [{ x: 9.5, y: 5.5, w: 5, h: 8.5, rx: 1.2 }, { d: 'M11.5 3.5V3a1 1 0 0 0-1-1H2.5a1 1 0 0 0-1 1v6.5a1 1 0 0 0 1 1H7.5' }, { d: 'M4.5 13.5h3' }, { d: 'M6 10.5v3' }],
   /** A bell: notifications */
   bell: [{ d: 'M4 11.5V7.2a4 4 0 0 1 8 0v4.3l1.2 1.2H2.8z' }, { d: 'M6.6 14.2h2.8' }],
+  /** v3.1, a paper plane: push / send (the User notifications tab, the notification feature switch when on) */
+  plane: [{ d: 'M14.2 1.8 1.8 7l4.8 2.4 2.4 4.8Z' }, { d: 'M14.2 1.8 6.6 9.4' }],
+  /** v3.1, a paper plane with a slash: the notification feature switch when off */
+  planeOff: [{ d: 'M14.2 1.8 1.8 7l4.8 2.4 2.4 4.8Z' }, { d: 'M14.2 1.8 6.6 9.4' }, { d: 'M2.2 2.2l11.6 11.6' }],
+  /** v3.1, a closed padlock: "Require notifications" when on (the open one is `unlock`) */
+  lock: [{ x: 3, y: 7.2, w: 10, h: 6.6, rx: 1.6 }, { d: 'M5.5 7.2V5a2.5 2.5 0 0 1 5 0v2.2' }],
   /** A folder: bank categories */
   folder: [{ d: 'M2 4.5a1 1 0 0 1 1-1h3.2l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z' }],
   /** A phone with a down arrow: install as an app */

@@ -545,7 +545,11 @@ v0.5 からは、どの問題にも最後にキーが 1 つ追加されます。
 
 **`POST /api/push/subscribe`**（ログイン）`{"endpoint": "https://…", "keys": {"p256dh": "…", "auth": "…"}, "expirationTime": <数値>|null, "keyId": "<16 桁の 16 進>"}` → `{"device": DeviceJson}`。次の順に確認します。形（**400** `请求的格式不对。`）。`keyId` がサーバーの現在の鍵 id と同じ（**409** `推送密钥已更换，请重新开启通知。`、`push.staleKey`）。endpoint が許可されたプッシュサービス（**400** `这个浏览器的推送地址不受支持。`、`push.badEndpoint`：`https`、ポートは 443 のみ、ユーザー情報なし、IP アドレスなし、ホストは `fcm.googleapis.com`、`updates.push.services.mozilla.com`、`web.push.apple.com`、`*.push.apple.com`、`*.notify.windows.com` のいずれか）。鍵がデコードできる（**400** `推送订阅的密钥不对。`、`push.badKeys`：`p256dh` は正しい 65 バイトの点、`auth` は 16 バイト。base64url はパディングの有無どちらでも可）。アカウントのスイッチがオン（**409** `你的账号已关闭通知，请先在设置里打开。`、`push.off`）。端末の購読は 1 つで、新しいものは古いものを置き換え、別の端末（別のユーザー）にあった endpoint はこの端末に移り、1 人のユーザーが持てるのは最大 10 です。同じ endpoint を 1 日以内に再確認しても何も書き込みません。新しい購読は `settings.pushOn` を記録します。セッションに端末が必要です（先に `hello` を呼びます）。なければ **400**。
 
-**`POST /api/push/test`**（ログイン。ボディは `{}`）→ `{"ok": true, "courier": true|false}`：この端末にテスト通知を今すぐキューに入れます（静かな時間帯は適用されません）。**409** `你的账号已关闭通知，请先在设置里打开。`（`push.off`）。**409** `这台设备还没有开启通知。`（`push.noDevice`）。**429** `测试通知发得太频繁了，请稍后再试。`（`push.testBusy`：端末ごとに 10 秒に 1 回）。アクティビティ `settings.pushTest`。
+**`POST /api/push/test`**（ログイン。ボディは `{}`）→ `{"ok": true, "courier": true|false}`：この端末にテスト通知を今すぐキューに入れます（静かな時間帯は適用されません）。**409** `你的账号已关闭通知，请先在设置里打开。`（`push.off`）。**409** `这台设备还没有开启通知。`（`push.noDevice`）。**429** `测试通知发得太频繁了，请稍后再试。`（`push.testBusy`：端末ごとに 10 秒に 1 回）。アクティビティ `settings.pushTest`。 機能がオフの間は **409** `通知功能目前未开启。`（`push.disabled`）。
+
+**`POST /api/users/push-settings`**（管理者、Origin 確認あり）`{"enabled"?: bool, "required"?: bool}`（少なくとも 1 つのキー。各値は真偽値で、そうでなければ **400** `请求的格式不对。`）→ `{"enabled": bool, "required": bool}`。システム設定 `push.enabled`（既定オン）と `push.required`（既定オフ）です。`required` は機能がオンの間だけオンにできます（**409** `需要先开启通知功能。`、`push.requiresFeature`）。`enabled` をオフにすると `required` は false として保存され、`enabled` をオンに戻しても `required` は false のままです。アクティビティ `users.pushSettings` `{"enabled", "required"}`。`enabled` が false の間は、どの種類の通知（リマインダー、問題集のお知らせ、付与、バージョン、テスト）もキューに入りません。すでにキューにあるものは送られず、保存済みの購読とユーザー自身のスイッチは保たれます。`required` が true の間は、一般ユーザーに対して `GET /api/settings` と `POST /api/settings` は `push` を `true` として返し（保存値は書き換えません）、`"push": false` の書き込みは **409** `通知需要保持开启，不能关闭。`（`push.required`）で拒否されます。管理者は影響を受けません。
+
+**`GET /api/users/push`**（管理者）→ `{"enabled": bool, "required": bool, "users": [{"id", "username", "displayName", "role", "accountPush": bool, "devices": <整数>, "pushDevices": <整数>}]}`、id 順。`accountPush` は実際に適用されるアカウントのスイッチ（行がなければオン）、`devices` はログイン中の端末の数、`pushDevices` は有効なプッシュ購読を持つ端末の数です。ユーザータブの紙飛行機アイコンはこれから描かれます。何も記録しません。
 
 ### 保存セッションのマーカー *(v3.1)*
 
@@ -617,6 +621,9 @@ v0.5 からは、どの問題にも最後にキーが 1 つ追加されます。
 | 409 | `不能在这里退出当前这台设备，请用菜单里的「退出登录」。`（`devices.current`） | 使用中の端末はここではログアウトできません。メニューの「ログアウト」を使ってください。 | 端末：ログアウト *(v3.1)* |
 | 409 | `推送密钥已更换，请重新开启通知。`（`push.staleKey`） | サーバーのプッシュ通知キーが変わりました。通知をもう一度有効にしてください。 | `POST /api/push/subscribe` *(v3.1)* |
 | 409 | `你的账号已关闭通知，请先在设置里打开。`（`push.off`） | このアカウントの通知はオフです。先に設定でオンにしてください。 | `POST /api/push/subscribe`、`POST /api/push/test` *(v3.1)* |
+| 409 | `通知需要保持开启，不能关闭。`（`push.required`） | 通知はオンのままで、オフにできません。 | `POST /api/settings` *(v3.1)* |
+| 409 | `需要先开启通知功能。`（`push.requiresFeature`） | 先に通知機能をオンにしてください。 | `POST /api/users/push-settings` *(v3.1)* |
+| 409 | `通知功能目前未开启。`（`push.disabled`） | 今は通知がオンになっていません。 | `POST /api/push/test` *(v3.1)* |
 | 409 | `这台设备还没有开启通知。`（`push.noDevice`） | この端末ではまだ通知が有効になっていません。 | `POST /api/push/test` *(v3.1)* |
 | 429 | `登录失败次数太多，请稍后再试。` | 失敗が多すぎます。しばらくしてからもう一度お試しください。 | ログイン、パスワードの変更（`retryAfter` 付き） |
 | 429 | `测试通知发得太频繁了，请稍后再试。`（`push.testBusy`） | テスト通知の送信が多すぎます。しばらくしてからもう一度お試しください。 | `POST /api/push/test` *(v3.1)* |
@@ -626,7 +633,7 @@ v0.5 からは、どの問題にも最後にキーが 1 つ追加されます。
 ### 公開ルートへの v1.3 の追加 *(v1.3)*
 
 - **`POST /api/auth/login`** は任意の `remember`（真偽値、既定 `true`）を受け取り、`"session": {"rule": "admin" | "remember" | "browser", "idleSecs": 86400, "hardEndsAt": "2026-11-21 07:20:00" | null}` も返します。Cookie は、管理者が `Max-Age=604800`（一度だけ）、`remember` のユーザーが `Max-Age=2592000`（最大 1 時間に 1 回再送）、それ以外はブラウザセッションの Cookie です。
-- **`GET /api/auth/state`**（ログイン中）は上の `session` と `"logVisits": true | false`（ブラウザがページ閲覧を報告するかどうか）も返します。
+- **`GET /api/auth/state`**（ログイン中）は上の `session` と `"logVisits": true | false`（ブラウザがページ閲覧を報告するかどうか）も返します。*(v3.1)* `logVisits` の直後に `"push": {"enabled": bool, "required": bool}` も返します。管理者では `required` は常に `false` です。
 - **終わったセッション**：ログイン中用のどのルートも `401` `{"error": "…", "code": "auth.expired"}` を返します。
 - **`GET /api/users`** と `POST /api/users/*` の応答：各ユーザーに `lastActiveAt`（`null` か `YYYY-MM-DD HH:MM:SS`）、`lastLoginIp`、`lastLoginLocation`（`{"country", "region", "city"}`。`region` と `city` は `null` のことがあります）。`"signinInfo"`（新しいトップレベルのキー）が `false` の間は、この 2 つは `null` です（表示されないだけで削除はされません。目が閉じている間は新しい記録を作らず、開くと保存済みの値が再び表示されます）。
 - **`POST /api/users/signin-info`**（管理者）`{"enabled": true | false}` はユーザーの応答を返します。閉じている間（既定）は新しい記録を一切作らず（ログイン、セッション、操作履歴に IP も場所も入らず、実行ログの行にも出ません。`last_login_ip` などの 4 列も更新されません）、どの応答も保存済みの情報を隠します。開くと保存済みの履歴が再び表示され、記録が再開されます。切り替えで保存済みの情報が変更・削除されることはありません。

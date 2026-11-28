@@ -14,6 +14,7 @@
 //!
 //! Every method takes the time as a parameter (the callers read the store clock), so tests pin it.
 
+use super::system_settings::{push_forced_sql, push_switches};
 use super::users::ensure_active;
 use super::{get_meta, invalid_input, Store};
 use crate::error::DbError;
@@ -88,6 +89,8 @@ pub enum PushSubscribed {
 /// What [`Store::push_test`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PushTestOutcome {
+    /// v3.1: the notification feature is off for the whole installation
+    Disabled,
     Off,
     NoDevice,
     Busy,
@@ -294,13 +297,17 @@ fn ui_lang(c: &Connection, user: i64) -> Result<String, DbError> {
 }
 
 /// The account notification switch (a missing row means on).
+/// v3.1: a plain user's switch counts as on while notifications are required.
 fn push_switch_on(c: &Connection, user: i64) -> Result<bool, DbError> {
-    let off: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM user_settings WHERE user_id=?1 AND key='push' AND value='false')",
-        params![user],
-        |r| r.get(0),
-    )?;
-    Ok(!off)
+    let sql = format!(
+        "SELECT {forced} OR NOT EXISTS(SELECT 1 FROM user_settings s WHERE s.user_id = users.id AND s.key='push' \
+         AND s.value='false') FROM users WHERE id=?1",
+        forced = push_forced_sql("users")
+    );
+    Ok(c.query_row(&sql, params![user], |r| r.get::<_, i64>(0))
+        .optional()?
+        .unwrap_or(0)
+        != 0)
 }
 
 /// A subscription that may receive pushes now (the eligibility rule of C.8, without the key check).
@@ -309,14 +316,22 @@ struct SubRef {
     device_tz: Option<String>,
 }
 
-const ELIGIBLE: &str = "u.disabled = 0 \
-    AND NOT EXISTS (SELECT 1 FROM user_settings us WHERE us.user_id = u.id AND us.key = 'push' AND us.value = 'false') \
-    AND d.signed_out_at IS NULL AND d.active_at >= ?2";
+/// The eligibility rule as SQL over `u` (users) and `d` (devices); v3.1: a forced switch (required notifications, plain
+/// user) counts as on whatever the stored value is.
+fn eligible_sql() -> String {
+    format!(
+        "u.disabled = 0 \
+         AND (NOT EXISTS (SELECT 1 FROM user_settings us WHERE us.user_id = u.id AND us.key = 'push' AND us.value = 'false') OR {forced}) \
+         AND d.signed_out_at IS NULL AND d.active_at >= ?2",
+        forced = push_forced_sql("u")
+    )
+}
 
 fn eligible_subs(c: &Connection, user: i64, now: i64) -> Result<Vec<SubRef>, DbError> {
     let sql = format!(
         "SELECT s.id, d.tz FROM push_subscriptions s JOIN devices d ON d.id = s.device_id \
-         JOIN users u ON u.id = d.user_id WHERE u.id = ?1 AND {ELIGIBLE} ORDER BY s.id"
+         JOIN users u ON u.id = d.user_id WHERE u.id = ?1 AND {eligible} ORDER BY s.id",
+        eligible = eligible_sql()
     );
     let mut st = c.prepare(&sql)?;
     let rows = st.query_map(params![user, now - DEVICE_IDLE_SECS], |r| {
@@ -335,7 +350,8 @@ fn eligible_sub_of_device(
 ) -> Result<Option<SubRef>, DbError> {
     let sql = format!(
         "SELECT s.id, d.tz FROM push_subscriptions s JOIN devices d ON d.id = s.device_id \
-         JOIN users u ON u.id = d.user_id WHERE d.id = ?1 AND {ELIGIBLE}"
+         JOIN users u ON u.id = d.user_id WHERE d.id = ?1 AND {eligible}",
+        eligible = eligible_sql()
     );
     Ok(
         c.query_row(&sql, params![device, now - DEVICE_IDLE_SECS], |r| {
@@ -352,7 +368,8 @@ fn eligible_sub_of_device(
 fn users_with_subscriptions(c: &Connection, now: i64) -> Result<Vec<i64>, DbError> {
     let sql = format!(
         "SELECT DISTINCT u.id FROM push_subscriptions s JOIN devices d ON d.id = s.device_id \
-         JOIN users u ON u.id = d.user_id WHERE ?1 = ?1 AND {ELIGIBLE} ORDER BY u.id"
+         JOIN users u ON u.id = d.user_id WHERE ?1 = ?1 AND {eligible} ORDER BY u.id",
+        eligible = eligible_sql()
     );
     let mut st = c.prepare(&sql)?;
     let rows = st.query_map(params![now, now - DEVICE_IDLE_SECS], |r| r.get(0))?;
@@ -469,6 +486,10 @@ fn merge_payload(old: &Value, new: &Value) -> Value {
 
 /// Queues `m` for one subscription at `next_at` (or merges it into the queued row of the same topic).
 fn enqueue(c: &Connection, sub_id: i64, m: &Msg, now: i64, next_at: i64) -> Result<(), DbError> {
+    // v3.1: with the notification feature off nothing new is queued, whatever the kind
+    if !push_switches(c)?.0 {
+        return Ok(());
+    }
     let expires = now.max(next_at) + m.ttl;
     let queued: Option<(i64, String, i64, i64)> = c
         .query_row(
@@ -782,6 +803,9 @@ impl Store {
     ) -> Result<PushTestOutcome, DbError> {
         self.tx(|c| {
             ensure_active(c, user)?;
+            if !push_switches(c)?.0 {
+                return Ok(PushTestOutcome::Disabled);
+            }
             if !push_switch_on(c, user)? {
                 return Ok(PushTestOutcome::Off);
             }
@@ -1377,6 +1401,7 @@ fn lease_in(
             || ctx.active_at < now - DEVICE_IDLE_SECS
             || ctx.key_id != key_id
             || !push_switch_on(c, ctx.user_id)?
+            || !push_switches(c)?.0
         {
             finish_row(c, cand.id, "expired", now)?;
             continue;

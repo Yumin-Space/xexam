@@ -457,6 +457,39 @@ export interface AuthState {
   session?: SessionInfo;
   /** v1.3, signed in: the page reports its visits (`POST /api/activity/visit`) */
   logVisits?: boolean;
+  /** v3.1, signed in: the two notification switches (`required` is always false for an administrator); an older server omits it */
+  push?: PushSwitches;
+}
+
+/** v3.1: the notification feature (default on) and "require notifications" (default off; needs the feature) */
+export interface PushSwitches {
+  enabled: boolean;
+  required: boolean;
+}
+
+/** v3.1: one row of `GET /api/users/push` */
+export interface PushUserRow {
+  id: number;
+  username: string;
+  displayName: string | null;
+  role: Role;
+  /** the effective account notification setting */
+  accountPush: boolean;
+  /** signed-in devices */
+  devices: number;
+  /** devices with an active push subscription */
+  pushDevices: number;
+}
+
+/** v3.1: `GET /api/users/push` (administrators) */
+export interface PushUsersResponse extends PushSwitches {
+  users: PushUserRow[];
+}
+
+/** v3.1: `POST /api/users/push-settings` body: only the fields that change */
+export interface PushSettingsBody {
+  enabled?: boolean;
+  required?: boolean;
 }
 
 export interface AuthUserResponse {

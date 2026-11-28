@@ -5,12 +5,12 @@
 import { sayHello } from '../api/devices.ts';
 import { ApiError } from '../api/client.ts';
 import { fetchPushConfig, sendPushTest, subscribePush } from '../api/push.ts';
-import { detectEnv, devicePushState, type DevicePushState, type GuideInputs, type PushEnv } from '../domain/push-env.ts';
-import type { Device, PushConfig, PushPermission, PushTestResponse } from '../types/api.ts';
+import { detectEnv, devicePushState, pushGate, type DevicePushState, type GuideInputs, type PushEnv, type PushGate } from '../domain/push-env.ts';
+import type { Device, PushConfig, PushPermission, PushSwitches, PushTestResponse } from '../types/api.ts';
 import { PHONE_MQ, STANDALONE_MQ, TOUCH_MQ, matches } from '../utils/media.ts';
 import { noteDiscarded } from './saved-marker.ts';
 import { loadSaved, storedSessionKey } from './session-storage.ts';
-import { guideTestKey, paths, pushConfirmKey, storageOwner } from './storage-keys.ts';
+import { guideTestKey, paths, pushChoiceKey, pushConfirmKey, storageOwner } from './storage-keys.ts';
 import { S } from './store.ts';
 
 export interface PushView { env: PushEnv; permission: PushPermission; subscribed: boolean; accountOn: boolean;
@@ -49,6 +49,93 @@ let started = false;
 let helloAt = 0;
 let helloPerm: PushPermission | null = null;
 let seenPerm: PushPermission | null = null;
+
+/** v3.1: the two system switches, from the auth state (an older server omits them: feature on, not required) */
+let sys: PushSwitches = { enabled: true, required: false };
+
+/** Keeps the switches of the newest auth state; tells the pages when they changed. Returns whether they did. */
+export function notePushSwitches(p: PushSwitches | null | undefined): boolean {
+  const next: PushSwitches = { enabled: p ? p.enabled !== false : true, required: p ? p.required === true : false };
+  if (next.enabled === sys.enabled && next.required === sys.required) return false;
+  sys = next;
+  emit();
+  return true;
+}
+
+/** v3.1: the administrator's notification feature is on (switch 1) */
+export function pushFeatureOn(): boolean {
+  return sys.enabled;
+}
+
+/** v3.1: notifications are required of this user (switch 2 on, the feature on, and not an administrator) */
+export function pushRequired(): boolean {
+  return sys.enabled && sys.required && S.user?.role !== 'admin';
+}
+
+/** The account notification setting as it applies: forced on while required (the server says so too; this covers a stale copy) */
+function accountOnNow(): boolean {
+  return S.settings.push || pushRequired();
+}
+
+/** In-memory copy of the gate's choice per user (stands in when the browser storage cannot be used) */
+const choiceMem = new Set<number>();
+
+/** v3.1: this user already answered the gate's choice on this browser ("Not now", or the device was set up from it) */
+function choiceMade(): boolean {
+  const uid = storageOwner();
+  if (uid == null) return false;
+  if (choiceMem.has(uid)) return true;
+  try {
+    return localStorage.getItem(pushChoiceKey(uid)) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** v3.1: remembers that this user answered the gate's choice on this browser */
+export function markGateChoice(): void {
+  const uid = storageOwner();
+  if (uid == null) return;
+  choiceMem.add(uid);
+  try {
+    localStorage.setItem(pushChoiceKey(uid), '1');
+  } catch {
+    /* kept in memory for this page load */
+  }
+}
+
+function gateInputs(isReady: boolean): Parameters<typeof pushGate>[0] | null {
+  if (!S.user) return null;
+  const v = pushView();
+  return {
+    env: v.env, admin: S.user.role === 'admin', enabled: sys.enabled, required: sys.required, permission: v.permission,
+    subscribed: v.subscribed, accountOn: v.accountOn, serverKey: v.serverKey, chosen: choiceMade(), ready: isReady,
+  };
+}
+
+/** v3.1: whether the full-screen notification gate shows now (decided by domain/push-env.ts `pushGate`) */
+export function pushGateNow(): PushGate {
+  const g = gateInputs(ready);
+  return g ? pushGate(g) : 'none';
+}
+
+/**
+ * v3.1: the first hello and subscription check of this sign-in are still running on a device the gate could apply to: the page
+ * waits instead of showing for a moment. Judged with the same rule as if the check were done (a device that cannot use
+ * notifications, an administrator or a person who already chose never waits).
+ */
+export function pushGatePending(): boolean {
+  if (ready) return false;
+  const g = gateInputs(true);
+  return g != null && pushGate(g) !== 'none';
+}
+
+/** The gate was drawn instead of the page at the last render (so a push change redraws even the quiz route) */
+let gateShown = false;
+export const gateIsShown = (): boolean => gateShown;
+export function noteGateShown(v: boolean): void {
+  gateShown = v;
+}
 
 function emit(): void {
   for (const fn of [...listeners]) {
@@ -94,7 +181,7 @@ function serverKeyNow(): boolean {
 }
 
 function stateNow(env: PushEnv = currentEnv()): DevicePushState {
-  return devicePushState(env, permission(), browserSub && serverSub, S.settings.push, serverKeyNow());
+  return devicePushState(env, permission(), browserSub && serverSub, accountOnNow(), serverKeyNow());
 }
 
 /** Reads the server's push key. `refresh` forgets what was read before. Never throws: null when it could not be read. */
@@ -131,7 +218,7 @@ export function pushView(): PushView {
     env,
     permission: permission(),
     subscribed: browserSub && serverSub,
-    accountOn: S.settings.push,
+    accountOn: accountOnNow(),
     courier: cfg ? cfg.courier : null,
     serverKey: serverKeyNow(),
     device,
@@ -391,13 +478,15 @@ export async function initDevice(): Promise<void> {
   ready = false;
   installWatchers();
   try {
-    void getConfig(false);
+    // Read alongside the hello; awaited before `ready`, so the gate never shows on a server without a push key
+    const config = getConfig(false);
     await hello();
     if (gen !== generation) return;
     noteOrphanSaved();
     await refreshLocal();
     if (gen !== generation) return;
     await maybeSubscribe(false);
+    await config;
   } finally {
     if (gen === generation) {
       ready = true;
@@ -563,7 +652,7 @@ export function guideInputs(fromSettings: boolean): GuideInputs {
     env,
     permission: permission(),
     subscribed: browserSub && serverSub,
-    accountOn: S.settings.push,
+    accountOn: accountOnNow(),
     installPrompt: deferred != null,
     dismissed: g.dismissed,
     skippedInstall: g.skippedInstall,
@@ -572,6 +661,7 @@ export function guideInputs(fromSettings: boolean): GuideInputs {
     testConfirmed: testState() === '2',
     fromSettings: fromSettings || reopened,
     inFlow,
+    notifyOff: !sys.enabled,
   };
 }
 
@@ -593,5 +683,6 @@ export function resetPushState(): void {
   helloAt = 0;
   helloPerm = null;
   seenPerm = null;
+  sys = { enabled: true, required: false };
   emit();
 }

@@ -120,6 +120,7 @@ pub const ROUTES: &[Route] = &[
     route("GET", "/api/settings", Access::SignedIn),
     route("GET", "/api/devices", Access::SignedIn),
     route("GET", "/api/users/devices", Access::Admin),
+    route("GET", "/api/users/push", Access::Admin),
     quiet("GET", "/api/push/config", Access::SignedIn),
     route("GET", "/api/users", Access::Admin),
     route("GET", "/api/users/records", Access::Admin),
@@ -159,6 +160,7 @@ pub const ROUTES: &[Route] = &[
     route("POST", "/api/users/signin-info", Access::Admin),
     route("POST", "/api/users/signin-info/clear", Access::Admin),
     route("POST", "/api/users/geo-source", Access::Admin),
+    route("POST", "/api/users/push-settings", Access::Admin),
     route("POST", "/api/activity/settings", Access::Admin),
     route("POST", "/api/activity/visit", Access::SignedIn),
     route("POST", "/api/devices/hello", Access::SignedIn),
@@ -860,6 +862,11 @@ pub async fn state(st: &AppState, authed: Option<&Authed>) -> Result<Value, AppE
                 "session": session_json(a.rule, a.hard_ends_at),
                 // Whether the page reports the pages a user opens: always for administrators, else the switch in the log settings
                 "logVisits": a.user.is_admin() || st.0.activity.user_visits(),
+                // v3.1: the notification switches; `required` never applies to administrators
+                "push": {
+                    "enabled": st.0.activity.push_enabled(),
+                    "required": !a.user.is_admin() && st.0.activity.push_required(),
+                },
             });
             if a.user.is_admin() {
                 if let Some(o) = out.as_object_mut() {

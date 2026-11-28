@@ -1,0 +1,18 @@
+/* The notification gate (v3.1): one calm full-screen column that replaces the app. Phones first: full-width buttons, every
+   touch target at least 44 px, safe-area insets respected. Colours come from the theme tokens, so light and dark follow. */
+.solo.pg { padding-top: max(7vh, calc(env(safe-area-inset-top, 0px) + 16px)); padding-bottom: max(28px, calc(env(safe-area-inset-bottom, 0px) + 16px)); }
+.pg-card { padding: 22px 20px 20px; text-align: center; }
+.pg-ico { display: inline-flex; align-items: center; justify-content: center; width: 56px; height: 56px; margin: 0 auto 12px; border-radius: 50%; background: var(--print-soft); color: var(--print); }
+.pg-ico-svg { width: 28px; height: 28px; }
+.pg-card .pg-title { margin: 0 0 8px; font-size: 20px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.pg-title:focus { outline: none; }
+.pg-text { margin: 0 0 16px; font-size: 14.5px; line-height: 1.65; color: var(--ink2); overflow-wrap: anywhere; }
+/* The steps of the denied help read left to right, whatever the card's centring */
+.pg-denied { margin: 0 0 16px; text-align: start; }
+.pg-acts { display: flex; flex-direction: column; gap: 10px; }
+.pg-btn.btn { min-height: 44px; width: 100%; justify-content: center; }
+.pg-err { margin: 12px 0 0; font-size: 13.5px; line-height: 1.5; color: var(--danger); overflow-wrap: anywhere; }
+.pg-out { display: block; margin: 14px auto 0; min-height: 44px; padding: 0 16px; border: 0; background: transparent; color: var(--ink3); font: inherit; font-size: 14px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.pg-out:focus-visible { outline: 2px solid var(--print); outline-offset: 2px; border-radius: 6px; }
+@media (hover: hover) { .pg-out:hover { color: var(--ink); } }
+@media (min-width: 560px) { .pg-acts { flex-direction: row-reverse; justify-content: center; } .pg-btn.btn { width: auto; min-width: 160px; } }

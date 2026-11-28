@@ -116,8 +116,9 @@ use super::super::schema::{
     MIGRATE_V2_TABLES, MIGRATE_V3_INDEXES, MIGRATE_V3_TABLES, MIGRATE_V4_INDEXES,
     MIGRATE_V4_TABLES, MIGRATE_V7_INDEXES, MIGRATE_V8_INDEXES, MIGRATE_V8_TABLES, SCHEMA_VERSION,
     V10_COLUMNS, V11_REBUILDS, V11_USERS_UID_INDEX, V12_COLUMNS, V12_DISPLAY_NAME_INDEX,
-    V13_BANK_COLUMNS, V13_BANK_INDEX, V13_DROP_INDEXES, V13_SESSION_COLUMNS, V13_SESSION_INDEX,
-    V2_COLUMNS, V3_COLUMNS, V4_COLUMNS, V5_COLUMNS, V6_COLUMNS, V7_COLUMNS, V8_COLUMNS, V9_COLUMNS,
+    V13_BANK_COLUMNS, V13_BANK_INDEX, V13_DROP_INDEXES, V13_EXTRA_INDEXES, V13_SESSION_COLUMNS,
+    V13_SESSION_INDEX, V2_COLUMNS, V3_COLUMNS, V4_COLUMNS, V5_COLUMNS, V6_COLUMNS, V7_COLUMNS,
+    V8_COLUMNS, V9_COLUMNS,
 };
 use super::super::timefmt::{local_file_stamp, Clock};
 use super::{banks, get_meta, run_tx, users};
@@ -1111,6 +1112,7 @@ fn migrate_v13(c: &Connection) -> Result<(), DbError> {
     c.execute_batch(V13_SESSION_INDEX)?;
     c.execute_batch(MIGRATE_V13_PUSH)?;
     c.execute_batch(V13_DROP_INDEXES)?;
+    c.execute_batch(V13_EXTRA_INDEXES)?;
     set_schema(c, SCHEMA_VERSION)
 }
 
@@ -1181,6 +1183,16 @@ fn post_checks(c: &Connection, report: &mut MigrationReport) -> Result<(), DbErr
         )?;
         if has_sheet_index {
             run_tx(c, |c| Ok(c.execute_batch(V13_DROP_INDEXES)?))?;
+        }
+        // The three v3.1 review indexes came after some databases were already stamped 13 (development builds): add any
+        // that is missing (`IF NOT EXISTS`, so a complete database is left alone)
+        let missing: i64 = c.query_row(
+            "SELECT 3 - COUNT(*) FROM sqlite_master WHERE type='index' AND name IN              ('idx_activity_refused','idx_saved_sessions_remind','idx_activity_action_ts')",
+            [],
+            |r| r.get(0),
+        )?;
+        if missing > 0 {
+            run_tx(c, |c| Ok(c.execute_batch(V13_EXTRA_INDEXES)?))?;
         }
     }
     if table_exists(c, "users")? && has_column(c, "users", "uid")? {

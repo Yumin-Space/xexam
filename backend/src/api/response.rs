@@ -78,6 +78,9 @@ pub const MSG_PUSH_STALE_KEY: &str = "推送密钥已更换，请重新开启通
 pub const MSG_PUSH_OFF: &str = "你的账号已关闭通知，请先在设置里打开。";
 pub const MSG_PUSH_NO_DEVICE: &str = "这台设备还没有开启通知。";
 pub const MSG_PUSH_TEST_BUSY: &str = "测试通知发得太频繁了，请稍后再试。";
+pub const MSG_PUSH_REQUIRED: &str = "通知需要保持开启，不能关闭。";
+pub const MSG_PUSH_REQUIRES_FEATURE: &str = "需要先开启通知功能。";
+pub const MSG_PUSH_DISABLED: &str = "通知功能目前未开启。";
 
 pub fn make(status: StatusCode, ctype: &'static str, body: Vec<u8>, head_only: bool) -> Response {
     let len = body.len();

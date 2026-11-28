@@ -705,12 +705,17 @@ async fn get_route(
     if path == "/api/banks/download" {
         return download_bank(st, query, head_only, authed).await;
     }
-    if path == "/api/devices" || path == "/api/users/devices" || path == "/api/push/config" {
+    if path == "/api/devices"
+        || path == "/api/users/devices"
+        || path == "/api/users/push"
+        || path == "/api/push/config"
+    {
         // v3.1: signed-in routes (the admin route is checked by `auth::ROUTES`); the handlers need the whole session
         let a = authed.ok_or(AppError::Status(401, response::MSG_SIGN_IN_REQUIRED))?;
         let resp = match path {
             "/api/devices" => devices::list(st, a).await?,
             "/api/users/devices" => devices::admin_list(st, a, query).await?,
+            "/api/users/push" => push::users_list(st).await?,
             _ => push::config(st, a).await?,
         };
         return Ok(resp);
@@ -768,7 +773,11 @@ async fn get_route(
                 .await?
                 .ok_or(AppError::NotFoundMsg(MSG_RECORD_NOT_FOUND))?
         }
-        "/api/settings" => blocking(move || eng.settings(user)).await?,
+        "/api/settings" => {
+            let mut settings = blocking(move || eng.settings(user)).await?;
+            force_push_on(st, authed.is_some_and(|a| a.user.is_admin()), &mut settings);
+            settings
+        }
         "/api/imports" => {
             let v = viewer_of(st, authed).await?;
             let list = blocking(move || eng.import_history_as(&v, 12)).await?;
@@ -913,6 +922,7 @@ async fn post_body(
         "/api/users/signin-info" => activity::signin_info(st, a, &data).await,
         "/api/users/signin-info/clear" => activity::signin_info_clear(st, a).await,
         "/api/users/geo-source" => activity::geo_source(st, a, &data).await,
+        "/api/users/push-settings" => push::settings(st, a, &data).await,
         "/api/activity/settings" => activity::update_settings(st, a, &data).await,
         "/api/activity/visit" => activity::visit(st, a, &data).await,
         "/api/devices/hello" => devices::hello(st, a, &data).await,
@@ -962,10 +972,11 @@ async fn post_body(
         "/api/banks/delete" => delete_bank(st, a, &data).await,
         "/api/banks/sheets/delete" => delete_sheets(st, a, &data).await,
         "/api/records/delete" => delete_records(st, a, &data).await,
-        "/api/settings" => update_settings(st, user, &data).await,
+        "/api/settings" => update_settings(st, a, &data).await,
         "/api/settings/reset" => {
             let eng = st.0.engine.clone();
-            let settings = blocking(move || eng.reset_settings(user)).await?;
+            let mut settings = blocking(move || eng.reset_settings(user)).await?;
+            force_push_on(st, a.user.is_admin(), &mut settings);
             Ok(json_resp(StatusCode::OK, &settings, false))
         }
         "/api/reset" => {
@@ -1236,8 +1247,21 @@ async fn delete_records(st: &AppState, a: &Authed, data: &PyVal) -> Result<Respo
     ))
 }
 
+/// v3.1: while notifications are required, a plain user's `push` setting reads as true (the stored value is not rewritten).
+fn force_push_on(st: &AppState, admin: bool, settings: &mut Value) {
+    if admin || !st.0.activity.push_required() {
+        return;
+    }
+    if let Some(o) = settings.as_object_mut() {
+        if o.contains_key("push") {
+            o.insert("push".to_string(), Value::Bool(true));
+        }
+    }
+}
+
 /// `POST /api/settings`: any subset of the known keys; unknown keys are ignored. One invalid value → 400, nothing written.
-async fn update_settings(st: &AppState, user: i64, data: &PyVal) -> Result<Response, AppError> {
+async fn update_settings(st: &AppState, a: &Authed, data: &PyVal) -> Result<Response, AppError> {
+    let user = a.user.id;
     let mut changes: Vec<(String, Value)> = Vec::new();
     for key in SETTING_KEYS {
         let Some(v) = data.get(key) else { continue };
@@ -1251,10 +1275,24 @@ async fn update_settings(st: &AppState, user: i64, data: &PyVal) -> Result<Respo
         }
         changes.push((key.to_string(), value));
     }
+    // v3.1: while notifications are required, a plain user cannot turn their account switch off
+    if !a.user.is_admin()
+        && st.0.activity.push_required()
+        && changes
+            .iter()
+            .any(|(k, v)| k == "push" && *v == Value::Bool(false))
+    {
+        return Err(AppError::Coded {
+            status: 409,
+            msg: response::MSG_PUSH_REQUIRED,
+            code: "push.required",
+        });
+    }
     let keys: Vec<&str> = changes.iter().map(|(k, _)| k.as_str()).collect();
     let note = json!({ "keys": keys });
     let eng = st.0.engine.clone();
-    let settings = blocking(move || eng.update_settings(user, &changes)).await?;
+    let mut settings = blocking(move || eng.update_settings(user, &changes)).await?;
+    force_push_on(st, a.user.is_admin(), &mut settings);
     Ok(crate::activity::with_note(
         json_resp(StatusCode::OK, &settings, false),
         None,

@@ -192,27 +192,43 @@ dialog .us-banklist { max-height: none; overflow: visible; }
   .us-tool .l-full { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 }
 
-/* Wider than a phone (owner, v3.1): the icon group always holds eight places, icons at the right end, so the AI+ switch of every
-   row stands on one line and the trash icons line up, whether a row has seven icons or eight (a locked user's Unlock) */
+/* Wider than a phone (owner, v3.1): the icon group always holds nine places (the most a row has: a locked user's Unlock plus the
+   notification plane), icons at the right end, so the AI+ switch of every row stands on one line and the trash icons line up.
+   Where the action line is narrower than that (a touch tablet or a small window: nine 44 px icons need 428 px), the icons stay
+   on one line and shrink evenly (never below 34 px) instead of wrapping the last one alone */
 @media (min-width: 481px) {
-  .us-icons { width: calc(8 * var(--ibtn-size) + 7 * 4px); flex: none; justify-content: flex-end; }
-}
-
-/* Phones (owner, v3.1): every icon of a row stays on ONE line. The group takes the whole action line with no gap; each icon is
-   44 px wide while they fit and shrinks evenly when they do not (a locked user has eight: 8 x 44 = 352 px, more than a 360 px
-   phone's 311 px list line, so they become 39 px there and 34 px at 320 px), never below 32 px. They stay 44 px tall, and the
-   boxes only touch, so tap areas never overlap. The greyed icons sit in a tip wrapper (.ibtn-reason) that shrinks the same way */
-@media (max-width: 480px) {
-  .us-icons { display: flex; flex: 1 1 100%; flex-wrap: nowrap; gap: 0; min-width: 0; max-width: 100%; justify-content: flex-end; }
-  .us-icons > .ibtn, .us-icons > .ibtn-reason { flex: 0 1 44px; min-width: 32px; }
+  .us-icons { width: calc(9 * var(--ibtn-size) + 8 * 4px); max-width: 100%; flex: none; flex-wrap: nowrap; justify-content: flex-end; }
+  .us-icons > .ibtn, .us-icons > .ibtn-reason { flex: 0 1 var(--ibtn-size); min-width: 34px; }
   .us-icons > .ibtn-reason > .ibtn { width: 100%; }
 }
-/* Narrower than any phone (a side panel, a split screen): when even 32 px icons would not fit, the group wraps instead of
-   pushing icons out of sight, four 44 px icons a line */
-@media (max-width: 315px) {
-  .us-icons { flex-wrap: wrap; }
-  .us-icons > .ibtn, .us-icons > .ibtn-reason { flex: 0 0 44px; }
+
+/* Phones (owner, v3.1): the icons of a row share ONE line while each keeps at least 34 px. The group takes the whole action
+   line with no gap; each icon is 44 px wide while they fit and shrinks evenly when they do not (at 360 px a locked user's nine
+   icons are 34.5 px, the others' eight 39 px). They stay 44 px tall, and the boxes only touch, so tap areas never overlap.
+   The greyed icons sit in a tip wrapper (.ibtn-reason) that shrinks the same way. The action line is the size container. */
+@media (max-width: 480px) {
+  .us-acts { container: us-acts / inline-size; }
+  .us-icons { display: flex; flex: 1 1 100%; flex-wrap: nowrap; gap: 0; min-width: 0; max-width: 100%; justify-content: flex-end; }
+  .us-icons > .ibtn, .us-icons > .ibtn-reason { flex: 0 1 44px; min-width: 34px; }
+  .us-icons > .ibtn-reason > .ibtn { width: 100%; }
 }
+/* Too narrow for that (owner relaxation): two even lines of 44 px icons at the right end (5 + 4 for nine, 4 + 4 for eight,
+   4 + 3 for seven), never one icon alone on a line, never a hidden icon. The group keeps its own line under the AI+ switch: the
+   padding narrows its content box to the icons of one line */
+@container us-acts (max-width: 305.98px) {
+  .us-icons:has(> :nth-child(9 of .ibtn, .ibtn-reason)) { flex-wrap: wrap; padding-left: calc(100% - 5 * 44px); }
+}
+@container us-acts (max-width: 271.98px) {
+  .us-icons:has(> :nth-child(8 of .ibtn, .ibtn-reason)):not(:has(> :nth-child(9 of .ibtn, .ibtn-reason))) { flex-wrap: wrap; padding-left: calc(100% - 4 * 44px); }
+}
+@container us-acts (max-width: 237.98px) {
+  .us-icons:has(> :nth-child(7 of .ibtn, .ibtn-reason)):not(:has(> :nth-child(8 of .ibtn, .ibtn-reason))) { flex-wrap: wrap; padding-left: calc(100% - 4 * 44px); }
+}
+/* Browsers without :has() / "of S": below 360 px the group simply wraps, so no icon is pushed out of sight */
+@supports not selector(:has(> :nth-child(1 of .ibtn))) {
+  @media (max-width: 359px) { .us-icons { flex-wrap: wrap; } }
+}
+/* The paper plane (notifications), owner: "on" keeps the plain glyph and gets the bank manager's small green check (.us-mgr-check) */
 
 /* Touch screens: the options are 44 px to tap; the icon buttons bring their own 44 px hit area */
 @media (pointer: coarse), (max-width: 480px) {
@@ -381,11 +397,24 @@ dialog.us-devdlg { max-width: 560px; }
    green check in its corner; it stays green on the administrator's greyed icon */
 .ibtn.us-bank-mgr { position: relative; }
 .us-mgr-check {
-  position: absolute; top: 3px; right: 3px; width: 15px; height: 15px; border-radius: 50%;
+  /* (owner) a small green check ON TOP of the glyph's top-right corner, small and pushed outwards so it covers only the corner
+     (placed from the centre, so the same on 36 and 44 px buttons); a ring in the card colour sets it apart from the glyph */
+  position: absolute; top: calc(50% - 16px); left: calc(50% + 4px); width: 13px; height: 13px; border-radius: 50%; z-index: 1;
   display: grid; place-items: center; pointer-events: none;
   background: var(--answer-right-solid); color: var(--on-answer-solid, #fff); box-shadow: 0 0 0 1.5px var(--card);
 }
-.us-icons .ibtn .us-mgr-check svg { width: 11px; height: 11px; stroke-width: 2.4; color: var(--on-answer-solid, #fff); stroke: currentColor; opacity: 1; }
+.us-icons .ibtn .us-mgr-check svg { width: 9px; height: 9px; stroke-width: 2.4; color: var(--on-answer-solid, #fff); stroke: currentColor; opacity: 1; }
 /* The greyed administrator icon fades only its own glyph, so the check keeps its full colour */
 .us-icons .ibtn.us-bank-mgr[aria-disabled="true"] { opacity: 1; }
 .us-icons .ibtn.us-bank-mgr[aria-disabled="true"] > svg { opacity: .45; }
+
+/* v3.1: the notification tab, built like the sign-in tab: two eye-style switches (.us-eye, green when on), each with its
+   label above and one line under it, then (below) the row icons. Phones first: every tap target is at least 44 px. */
+.us-push-sw { padding: 12px 0 10px; border-top: 1px solid var(--line-soft); min-width: 0; }
+.us-push-box > h2 + .us-push-sw { border-top: 0; padding-top: 4px; }
+.us-push-l { margin: 0 0 4px; font-size: 15px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; }
+.us-push-d { margin: 4px 0 0; font-size: 13px; line-height: 1.6; color: var(--ink2); overflow-wrap: anywhere; }
+.us-push-note { margin: 4px 0 0; font-size: 13px; line-height: 1.5; font-weight: 600; color: var(--ink3); overflow-wrap: anywhere; }
+/* Switch 2 while the feature is off: greyed, still focusable (its note is its description) */
+.us-eye[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
+@media (hover: hover) { .us-eye[aria-disabled="true"]:hover .us-eye-ico { background: var(--eye-bg); } }

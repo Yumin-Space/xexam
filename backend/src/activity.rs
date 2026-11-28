@@ -318,6 +318,8 @@ struct Shared {
     geo: crate::geo::Geo,
     signin_info: AtomicBool,
     user_visits: AtomicBool,
+    push_enabled: AtomicBool,
+    push_required: AtomicBool,
     dropped: AtomicU64,
     flood: Mutex<Flood>,
     visits: Mutex<HashMap<i64, (i64, u32)>>,
@@ -348,6 +350,8 @@ impl Sink {
                 geo: crate::geo::Geo::new(),
                 signin_info: AtomicBool::new(false),
                 user_visits: AtomicBool::new(false),
+                push_enabled: AtomicBool::new(true),
+                push_required: AtomicBool::new(false),
                 dropped: AtomicU64::new(0),
                 flood: Mutex::new(Flood::default()),
                 visits: Mutex::new(HashMap::new()),
@@ -360,6 +364,16 @@ impl Sink {
     /// The cached `users.signin_info` switch (whether stored addresses and locations are shown and new ones recorded).
     pub fn signin_info(&self) -> bool {
         self.shared.signin_info.load(Ordering::Relaxed)
+    }
+
+    /// v3.1: the cached `push.enabled` switch (default on).
+    pub fn push_enabled(&self) -> bool {
+        self.shared.push_enabled.load(Ordering::Relaxed)
+    }
+
+    /// v3.1: the cached `push.required` switch (false while the feature is off).
+    pub fn push_required(&self) -> bool {
+        self.shared.push_required.load(Ordering::Relaxed)
     }
 
     /// The cached `activity.user_visits` switch.
@@ -385,6 +399,13 @@ impl Sink {
         match store.geo_source_is_api() {
             Ok(v) => self.shared.geo.set_api(v),
             Err(e) => tracing::warn!("could not read the location source: {e}"),
+        }
+        match store.push_settings() {
+            Ok((enabled, required)) => {
+                self.shared.push_enabled.store(enabled, Ordering::Relaxed);
+                self.shared.push_required.store(required, Ordering::Relaxed);
+            }
+            Err(e) => tracing::warn!("could not read the push switches: {e}"),
         }
         match store.activity_user_visits() {
             Ok(v) => self.shared.user_visits.store(v, Ordering::Relaxed),
@@ -705,6 +726,7 @@ pub const ROUTE_ACTIONS: &[(&str, &str, bool)] = &[
         false,
     ),
     ("/api/users/geo-source", "users.geoSource", false),
+    ("/api/users/push-settings", "users.pushSettings", false),
     ("/api/activity/settings", "logs.settings", false),
     ("/api/activity/visit", "", false),
     // v3.1: devices, push, the saved-session marker and the bank categories

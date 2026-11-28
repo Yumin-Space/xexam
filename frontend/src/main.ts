@@ -9,6 +9,7 @@ import { installAiSummary } from './components/ai-summary.ts';
 import type { StudyUiDeps } from './components/ai-study-ui.ts';
 import './components/ai-import.ts';
 import { brand } from './components/common.ts';
+import { pushGateView } from './components/push-gate.ts';
 import { githubLine } from './components/github-line.ts';
 import { afterShellRender, installShellHandlers, refreshThemeButton, resetTopH, shell } from './components/shell.ts';
 import { installTooltips } from './components/tooltip.ts';
@@ -32,7 +33,8 @@ import { renderStudy } from './pages/study.ts';
 import { renderUsers } from './pages/users.ts';
 import { boot, isRetryingStart, refreshAi, retryStartup, setRenderer } from './state/actions.ts';
 import { aiStatus, onCallBlockChange } from './state/ai.ts';
-import { captureInstallPrompt, registerServiceWorker } from './state/push.ts';
+import { captureInstallPrompt, gateIsShown, noteGateShown, pushGateNow, pushGatePending, registerServiceWorker } from './state/push.ts';
+import { closeAllDialogs } from './utils/dialog.ts';
 import { installAiGen } from './state/ai-gen.ts';
 import { applySettings, watchSystemTheme } from './state/preferences.ts';
 import { S, canOpenBanks, isAdmin } from './state/store.ts';
@@ -190,6 +192,27 @@ function draw(): void {
       // The page's last line, as on every page (the version part only when /api/info was read)
       githubLine()));
     document.title = t('app.name');
+    return;
+  }
+  // v3.1: the notification gate replaces everything (no page, no menu) until the person chose or the device is set up
+  const gate = pushGateNow();
+  // The gate came up over a page (the administrator turned "require" on meanwhile): open dialogs and the menu go too
+  if (gate !== 'none' && !gateIsShown()) {
+    closeAllDialogs();
+    S.navOpen = false;
+  }
+  noteGateShown(gate !== 'none');
+  if (gate === 'none' && pushGatePending()) {
+    // The device is still being checked: nothing of the app shows meanwhile (it would flash before the gate)
+    resetTopH();
+    app.replaceChildren(solo(h('p', { class: 'dim', role: 'status' }, t('app.loading'))));
+    document.title = t('app.name');
+    return;
+  }
+  if (gate !== 'none') {
+    resetTopH();
+    app.replaceChildren(pushGateView(gate));
+    document.title = `${t(gate === 'required' ? 'guide.gate.required.title' : 'guide.gate.choice.title')} - ${t('app.name')}`;
     return;
   }
   if (S.route.name === 'quiz' && S.session) {

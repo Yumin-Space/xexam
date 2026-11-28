@@ -352,12 +352,12 @@ def us_case(rc, lang, theme, size):
             goto(d, '#/users', 2.2)
             # the app may still be loading ("Reading the question banks...") on a busy stack: wait for the rows
             until(d, "document.querySelector('#us-card .us-row')", 15.0)
-            # v1.4: two tabs; the list is the first, the eye and the Clear button are on the sign-in tab
+            # v1.4: two tabs (v3.1: three); the list is the first, the eye and the Clear button are on the sign-in tab
             r = d.js("""(() => ({order: [...document.querySelectorAll('.us-row')].map(r => [...r.querySelectorAll('.us-facts .us-meta')].map(m => m.textContent.trim())),
                 facts: document.querySelectorAll('.us-meta').length,
                 tabs: [...document.querySelectorAll('.us-tabs button')].map(b => [b.id, b.getAttribute('aria-pressed'), Math.round(b.getBoundingClientRect().height), b.getAttribute('aria-controls')]),
                 card: !!document.getElementById('us-card'), eyeHere: !!document.getElementById('us-signin')}))()""")
-            if [t[0] for t in r['tabs']] != ['us-tab-users', 'us-tab-signin'] or [t[1] for t in r['tabs']] != ['true', 'false']:
+            if [t[0] for t in r['tabs']] != ['us-tab-users', 'us-tab-signin', 'us-tab-push'] or [t[1] for t in r['tabs']] != ['true', 'false', 'false']:
                 p.append('the users tab is not the first one shown: %s' % r['tabs'])
             if not r['card'] or r['eyeHere']:
                 p.append('the users tab shows the sign-in panel or has no card')

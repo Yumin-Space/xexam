@@ -540,7 +540,11 @@ flowchart LR
 
 **`POST /api/push/subscribe`**（登录）`{"endpoint": "https://…", "keys": {"p256dh": "…", "auth": "…"}, "expirationTime": <数字>|null, "keyId": "<16 位十六进制>"}` → `{"device": DeviceJson}`。按这个顺序检查：形状（**400** `请求的格式不对。`）；`keyId` 等于服务器当前的密钥 id（**409** `推送密钥已更换，请重新开启通知。`，`push.staleKey`）；endpoint 是允许的推送服务之一（**400** `这个浏览器的推送地址不受支持。`，`push.badEndpoint`：`https`、只能是 443 端口、没有用户信息、不是 IP 地址，主机是 `fcm.googleapis.com`、`updates.push.services.mozilla.com`、`web.push.apple.com`、`*.push.apple.com` 或 `*.notify.windows.com`）；密钥能解码（**400** `推送订阅的密钥不对。`，`push.badKeys`：`p256dh` 是有效的 65 字节点，`auth` 是 16 字节；base64url 带不带填充都行）；账号开关是开的（**409** `你的账号已关闭通知，请先在设置里打开。`，`push.off`）。一台设备只有一个订阅：新的替换旧的；原来在另一台设备（或另一个用户）上的 endpoint 移到这台设备；一个用户最多保留 10 个。同一个 endpoint 在一天内重新确认不会写入。新订阅会记录 `settings.pushOn`。会话必须有设备（先调用 `hello`），否则 **400**。
 
-**`POST /api/push/test`**（登录；请求体 `{}`）→ `{"ok": true, "courier": true|false}`：立即为这台设备排一条测试通知（夜间免打扰不适用）。**409** `你的账号已关闭通知，请先在设置里打开。`（`push.off`）；**409** `这台设备还没有开启通知。`（`push.noDevice`）；**429** `测试通知发得太频繁了，请稍后再试。`（`push.testBusy`：每台设备每 10 秒一条）。活动 `settings.pushTest`。
+**`POST /api/push/test`**（登录；请求体 `{}`）→ `{"ok": true, "courier": true|false}`：立即为这台设备排一条测试通知（夜间免打扰不适用）。**409** `你的账号已关闭通知，请先在设置里打开。`（`push.off`）；**409** `这台设备还没有开启通知。`（`push.noDevice`）；**429** `测试通知发得太频繁了，请稍后再试。`（`push.testBusy`：每台设备每 10 秒一条）。活动 `settings.pushTest`。 功能关闭时：**409** `通知功能目前未开启。`（`push.disabled`）。
+
+**`POST /api/users/push-settings`**（管理员，检查 Origin）`{"enabled"?: bool, "required"?: bool}`（至少一个键，且都是布尔值，否则 **400** `请求的格式不对。`）→ `{"enabled": bool, "required": bool}`。系统设置 `push.enabled`（默认开启）和 `push.required`（默认关闭）。`required` 只有在功能开启时才能打开（**409** `需要先开启通知功能。`，`push.requiresFeature`）；关闭 `enabled` 会把 `required` 存为 false，再打开 `enabled` 时 `required` 仍是 false。活动记录 `users.pushSettings` `{"enabled", "required"}`。`enabled` 为 false 时，任何种类的通知（提醒、题库动态、授权、版本、测试）都不再入队，已入队的会被跳过；已保存的订阅和用户自己的开关保持不变。`required` 为 true 时，对普通用户，`GET /api/settings` 和 `POST /api/settings` 把 `push` 读作 `true`（存储的值不改写），写入 `"push": false` 会被 **409** `通知需要保持开启，不能关闭。`（`push.required`）拒绝；管理员不受影响。
+
+**`GET /api/users/push`**（管理员）→ `{"enabled": bool, "required": bool, "users": [{"id", "username", "displayName", "role", "accountPush": bool, "devices": <整数>, "pushDevices": <整数>}]}`，按 id 排序：`accountPush` 是实际生效的账号开关（没有记录就是开启），`devices` 是已登录设备的数量，`pushDevices` 是有有效推送订阅的设备数量。用户页签里的纸飞机图标就由它绘制。它不记录任何内容。
 
 ### 暂存会话的标记 *(v3.1)*
 
@@ -612,6 +616,9 @@ flowchart LR
 | 409 | `不能在这里退出当前这台设备，请用菜单里的「退出登录」。`（`devices.current`） | 不能在这里退出当前这台设备，请用菜单里的「退出登录」。 | 设备：退出登录 *(v3.1)* |
 | 409 | `推送密钥已更换，请重新开启通知。`（`push.staleKey`） | 推送密钥已更换，请重新开启通知。 | `POST /api/push/subscribe` *(v3.1)* |
 | 409 | `你的账号已关闭通知，请先在设置里打开。`（`push.off`） | 你的账号已关闭通知，请先在设置里打开。 | `POST /api/push/subscribe`、`POST /api/push/test` *(v3.1)* |
+| 409 | `通知需要保持开启，不能关闭。`（`push.required`） | 通知需要保持开启，不能关闭。 | `POST /api/settings` *(v3.1)* |
+| 409 | `需要先开启通知功能。`（`push.requiresFeature`） | 需要先开启通知功能。 | `POST /api/users/push-settings` *(v3.1)* |
+| 409 | `通知功能目前未开启。`（`push.disabled`） | 通知功能目前未开启。 | `POST /api/push/test` *(v3.1)* |
 | 409 | `这台设备还没有开启通知。`（`push.noDevice`） | 这台设备还没有开启通知。 | `POST /api/push/test` *(v3.1)* |
 | 429 | `登录失败次数太多，请稍后再试。` | Too many failed attempts. Please try again later. | 登录、修改密码（带 `retryAfter`） |
 | 429 | `测试通知发得太频繁了，请稍后再试。`（`push.testBusy`） | 测试通知发得太频繁了，请稍后再试。 | `POST /api/push/test` *(v3.1)* |
@@ -621,7 +628,7 @@ flowchart LR
 ### 公开路由在 v1.3 的新增 *(v1.3)*
 
 - **`POST /api/auth/login`** 接受可选的 `remember`（布尔，默认 `true`），并多返回 `"session": {"rule": "admin" | "remember" | "browser", "idleSecs": 86400, "hardEndsAt": "2026-11-21 07:20:00" | null}`。Cookie：管理员 `Max-Age=604800`（只发一次）；勾了 `remember` 的用户 `Max-Age=2592000`（最多每小时重发一次）；否则是浏览器会话 cookie。
-- **`GET /api/auth/state`**（已登录）也返回上面的 `session` 和 `"logVisits": true | false`（浏览器是否上报页面访问）。
+- **`GET /api/auth/state`**（已登录）也返回上面的 `session` 和 `"logVisits": true | false`（浏览器是否上报页面访问）。*(v3.1)* 在 `logVisits` 之后还返回 `"push": {"enabled": bool, "required": bool}`；对管理员，`required` 永远是 `false`。
 - **已结束的会话**：每个需要登录的路由都回答 `401` `{"error": "…", "code": "auth.expired"}`。
 - **`GET /api/users`** 和 `POST /api/users/*` 的响应：每个用户有 `lastActiveAt`（`null` 或 `YYYY-MM-DD HH:MM:SS`）、`lastLoginIp` 和 `lastLoginLocation`（`{"country", "region", "city"}`，`region` 和 `city` 可能为 `null`）；`"signinInfo"`（新的顶层键）为 `false` 时这两个都是 `null`（只是不显示，没有删除：眼睛关闭期间不再记录新的内容，打开后会再次显示已保存的值）。
 - **`POST /api/users/signin-info`**（管理员）`{"enabled": true | false}` 返回用户响应。关闭（默认）时不再记录任何新的内容（登录、会话和活动记录里都没有 IP 和所在地，运行日志行也没有；`last_login_ip` 等四列不更新），所有响应都隐藏已存的内容；打开后已存的历史重新显示，并恢复记录。切换不会改动或删除任何已存的内容。

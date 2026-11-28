@@ -629,3 +629,10 @@ CREATE INDEX IF NOT EXISTS idx_push_outbox_due ON push_outbox(next_at) WHERE sta
 
 /// v13: indexes dropped (no query filters on `sheet` without `bank_id`; `idx_questions_layout` serves every sheet filter).
 pub const V13_DROP_INDEXES: &str = "DROP INDEX IF EXISTS idx_questions_sheet;";
+
+/// v13: three more indexes (appended after every other v13 object, so a fresh and an upgraded file list them in the same order):
+/// the hourly refused sign-in retention delete, the reminder tick, and the activity merge lookups (`action = ? AND ts > ?`).
+pub const V13_EXTRA_INDEXES: &str = "
+CREATE INDEX IF NOT EXISTS idx_activity_refused ON activity_log(result, last_ts) WHERE action = 'auth.signin';
+CREATE INDEX IF NOT EXISTS idx_saved_sessions_remind ON saved_sessions(remind_at) WHERE remind_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_activity_action_ts ON activity_log(action, ts);";

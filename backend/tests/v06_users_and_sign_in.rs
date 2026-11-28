@@ -842,7 +842,8 @@ async fn a_plain_user_gets_403_on_every_admin_route() {
     // see tests/v065_bank_access_and_practice.rs); v0.7 adds `GET /api/logs`; v1.3 `POST /api/users/signin-info/clear`; v1.4 `POST /api/users/geo-source`
     // v2.7 adds GET /api/users/records and GET /api/users/record
     // v3.1 adds GET /api/users/devices, POST /api/users/devices/signout, POST /api/banks/categories, POST /api/banks/category
-    assert_eq!(admin_routes.len(), 20);
+    // v3.1 (push switches) adds GET /api/users/push and POST /api/users/push-settings
+    assert_eq!(admin_routes.len(), 22);
     for r in admin_routes {
         let resp = if r.method == "GET" {
             get(&a, r.path, Some(&uc)).await

@@ -182,3 +182,9 @@ html:lang(ja) .set-text-hand { font-family: 'Xexam Hand', var(--jp); }
   .set-notify-acts .btn, .set-install-body .btn, .set-dev-err .btn { width: 100%; min-height: 44px; }
 }
 @media (pointer: coarse) { .set-notify-acts .btn, .set-install-body .btn { min-height: 44px; } }
+
+/* v3.1: the account notification switch while the administrator requires notifications: on, dimmed, not clickable */
+.set-switch:disabled { cursor: default; }
+.set-switch:disabled .set-track { opacity: .55; }
+.set-switch:disabled:hover { background: transparent; }
+.set-switch-req { font-weight: 600; color: var(--ink2); }

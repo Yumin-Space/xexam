@@ -1,8 +1,8 @@
-// The two tabs of User management (v1.4), built like the AI settings category tabs: the hash keeps the tab
-// (#/users?tab=users | signin); a missing or unknown value is the first tab. No DOM, so it runs under `node --test`.
+// The three tabs of User management (v1.4), built like the AI settings category tabs: the hash keeps the tab
+// (#/users?tab=users | signin | push); a missing or unknown value is the first tab. No DOM, so it runs under `node --test`.
 
-/** The tabs, in the order of the row: the user list, then the sign-in IP and location panel */
-export const USER_TABS = ['users', 'signin'] as const;
+/** The tabs, in the order of the row: the user list, then the sign-in IP and location panel, then (v3.1) the notification switches */
+export const USER_TABS = ['users', 'signin', 'push'] as const;
 export type UserTab = (typeof USER_TABS)[number];
 
 /** The tab a location hash names (`#/users?tab=signin`); a missing or unknown value is the first tab */

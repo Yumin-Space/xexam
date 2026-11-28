@@ -11,7 +11,7 @@ import { S } from '../state/store.ts';
 import { updateSettings } from '../state/preferences.ts';
 import {
   confirmGuideTest, dismissGuide, enablePush, guideInputs, guideTestSent, markGuideInFlow, markGuideTestSent, promptInstall,
-  pushReady, pushView, reconfirmPush, sendTestPush, skipInstall,
+  pushReady, pushRequired, pushView, reconfirmPush, sendTestPush, skipInstall,
 } from '../state/push.ts';
 import { h, type Child } from '../utils/dom.ts';
 import { toast } from '../utils/toast.ts';
@@ -84,7 +84,7 @@ function iosList(kind: 'safari' | 'chrome'): HTMLElement {
 
 /** Refused once: the browser never asks again, so the card tells where to turn notifications on for this kind of device; coming
  *  back to Xexam re-reads the permission (state/push.ts) and the card moves on by itself */
-function deniedHelpBody(): Child[] {
+export function deniedHelpBody(back: MsgKey = 'guide.denied.back'): Child[] {
   const kind = deniedHelp(pushView().env);
   const texts = Array.from({ length: DENIED_STEPS[kind] }, (_, i) => t(`guide.denied.${kind}.${i + 1}` as MsgKey));
   const last = texts.length - 1;
@@ -95,7 +95,7 @@ function deniedHelpBody(): Child[] {
         ? item(i + 1, text, artAllowNotifications(text))
         : h('li', { class: 'gd-item' }, h('span', { class: 'gd-item-n', 'aria-hidden': 'true' }, i + 1),
           h('div', { class: 'gd-item-body' }, h('p', { class: 'gd-item-t' }, text))))),
-    h('p', { class: 'gd-text gd-note' }, t('guide.denied.back')),
+    h('p', { class: 'gd-text gd-note' }, t(back)),
   ];
 }
 
@@ -187,7 +187,8 @@ export function guideCard(opts: { fromSettings: boolean }): HTMLElement | null {
       h('div', { class: 'gd-headtext' },
         h('h2', { class: 'gd-title', id: 'gd-title', tabindex: -1 }, t('guide.title')),
         n != null ? h('p', { class: 'gd-count' }, t('guide.step', { n })) : null),
-      h('button', { class: 'gd-close', type: 'button', id: 'gd-close', 'aria-label': t('guide.close'), onclick: dismissGuide },
+      // v3.1: while the administrator requires notifications the card cannot be closed
+      pushRequired() ? null : h('button', { class: 'gd-close', type: 'button', id: 'gd-close', 'aria-label': t('guide.close'), onclick: dismissGuide },
         miniIcon('x', 'gd-close-ico'))),
     progress(step),
     h('div', { class: `gd-body${INSTALL_STEPS.has(step) ? ' gd-install' : ''}` }, ...body(step)),
