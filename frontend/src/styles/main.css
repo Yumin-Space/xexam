@@ -1115,4 +1115,8 @@ html:lang(zh-CN) :is(.rec-table th, .ais-table thead th, .bk-cols thead th) { fo
 /* v3.1.1 (owner): where only the checkbox ticks (a row that folds), the box sits in a label that is the tap area: a little
    padding on a mouse, a full 44 x 44 px on touch screens; the negative margin keeps the layout where it was */
 .tapbox { display: inline-flex; align-items: center; justify-content: center; flex: none; padding: 4px; margin: -4px; cursor: pointer; }
-@media (pointer: coarse), (max-width: 480px) { .tapbox { padding: 12px; margin: -12px; } }
+@media (pointer: coarse), (max-width: 480px) {
+  .tapbox { padding: 12px; margin: -12px; }
+  /* the next item starts after the 12 px tap margin, so the name never takes a slice of the box's 44 px */
+  .home-catlabel:has(> .tapbox), .home-bankrow:has(> .tapbox), .us-cat-l:has(> .tapbox) { column-gap: 13px; }
+}
