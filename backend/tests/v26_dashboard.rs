@@ -340,7 +340,8 @@ async fn ranking_orders_by_correct_then_fewer_answers_then_id() {
     put_stats(&c, s.id, 50, 40); // identical to pat: the lower id first
     put_stats(&c, t.id, 90, 10);
     let j = dash_json(&a, &adm).await;
-    assert_eq!(names(&j), ["quinn", "pat", "sam"]);
+    // v3.2: the top 5 are listed (all five here)
+    assert_eq!(names(&j), ["quinn", "pat", "sam", "rene", "tess"]);
     assert_eq!(j["ranking"]["users"], json!(5));
     // the viewer (an administrator without answers) is not ranked
     assert_eq!(j["ranking"]["me"]["rank"], Value::Null);
@@ -411,22 +412,20 @@ async fn names_prefer_the_display_name_and_mask_only_the_fallback() {
 }
 
 #[tokio::test]
-async fn me_is_reported_when_outside_the_top_three() {
+async fn me_is_reported_when_outside_the_top_five() {
+    // v3.2: the leaderboard lists the top 5; a viewer on place 6 is reported in `me` only
     let a = app();
-    let ids: Vec<Who> = ["u1", "u2", "u3", "u4", "u5"]
-        .iter()
-        .map(|n| user(&a, n))
-        .collect();
+    let ids: Vec<Who> = (1..=7).map(|i| user(&a, &format!("u{i}"))).collect();
     let c = raw(&a.db);
     for (i, w) in ids.iter().enumerate() {
-        put_stats(&c, w.id, 100, 90 - 10 * i as i64);
+        put_stats(&c, w.id, 200, 150 - 10 * i as i64);
     }
-    let j = dash_json(&a, &ids[3]).await;
-    assert_eq!(j["ranking"]["users"], json!(5));
-    assert_eq!(names(&j), ["u1", "u2", "u3"]);
+    let j = dash_json(&a, &ids[5]).await;
+    assert_eq!(j["ranking"]["users"], json!(7));
+    assert_eq!(names(&j), ["u1", "u2", "u3", "u4", "u5"]);
     assert_eq!(
         j["ranking"]["me"],
-        json!({"rank": 4, "answered": 100, "correct": 60})
+        json!({"rank": 6, "answered": 200, "correct": 100})
     );
 }
 

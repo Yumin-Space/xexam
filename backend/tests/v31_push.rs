@@ -35,6 +35,21 @@ const MSG_BUSY: &str = "测试通知发得太频繁了，请稍后再试。";
 /// A way to arrange the database for one case of a table test.
 type Setup<'a> = Box<dyn Fn(&Env) + 'a>;
 
+/// v3.2: the bank kinds default to the whole day; these tests are about holding at night, so they give bank news and grants
+/// the window 08:00 ~ 24:00 (the old quiet hours) first.
+fn night_hold(e: &Env) {
+    use xexam_backend::database::store::KindChange;
+    let ch = KindChange {
+        from: Some(8),
+        to: Some(24),
+        ..Default::default()
+    };
+    e.store
+        .set_push_kinds(&[("bank".into(), ch), ("grant".into(), ch)], None)
+        .expect("set")
+        .expect("valid");
+}
+
 fn noon() -> i64 {
     ts(2026, 6, 10, 12, 0)
 }
@@ -1003,6 +1018,7 @@ fn bank_pushes_wait_for_the_end_of_the_quiet_hours() {
     }
     let night = ts(2026, 6, 11, 2, 0);
     let e = Env::at(night);
+    night_hold(&e);
     let fx = fixture(&e);
     e.mark_banks_seen();
     e.import_new(None, "Herbs", 2);
@@ -1577,6 +1593,7 @@ fn quiet_hours_are_applied_again_at_lease_time_except_for_the_test() {
     }
     let night = ts(2026, 6, 11, 3, 0);
     let e = Env::at(night);
+    night_hold(&e);
     let kim = e.user("kim");
     let (_, sub, _) = with_sub(&e, kim);
     // queued at noon the day before, sent in the night: held to 08:00, tries unchanged, expiry kept
@@ -1598,11 +1615,22 @@ fn quiet_hours_are_applied_again_at_lease_time_except_for_the_test() {
         night - 1000,
         600,
     );
-    let jobs = e.lease();
+    // v3.2 (owner): the version update also ignores the quiet hours
+    let version = e.raw_out(
+        sub,
+        "version",
+        Some("version"),
+        &json!({"k": "version", "from": "3.1.1", "to": "3.1.2"}),
+        night - 1000,
+        7 * DAY,
+    );
+    let mut ids = e.lease().iter().map(|j| j.id).collect::<Vec<_>>();
+    ids.sort_unstable();
+    let mut want = vec![test, version];
+    want.sort_unstable();
     assert_eq!(
-        jobs.iter().map(|j| j.id).collect::<Vec<_>>(),
-        [test],
-        "the test ignores quiet hours"
+        ids, want,
+        "the test and the version update ignore quiet hours"
     );
     let row = e.out(id);
     assert_eq!(
@@ -1610,7 +1638,9 @@ fn quiet_hours_are_applied_again_at_lease_time_except_for_the_test() {
         ("queued", 0, ts(2026, 6, 11, 8, 0))
     );
     e.set_now(ts(2026, 6, 11, 8, 0));
-    assert_eq!(e.lease().iter().map(|j| j.id).collect::<Vec<_>>(), [id]);
+    // at 08:00 the held row goes out (the version row leased at night, with no result yet, may be handed out again too)
+    let at8 = e.lease().iter().map(|j| j.id).collect::<Vec<_>>();
+    assert!(at8.contains(&id) && !at8.contains(&test), "{at8:?}");
     // the zone may have changed since the enqueue: at UTC+9 03:00 UTC is 12:00
     let e = Env::at(night);
     let kim = e.user("kim");
@@ -2601,7 +2631,10 @@ async fn granting_banks_through_the_users_route_pushes_per_the_contract() {
     assert_eq!(r.status, 200, "{}", r.text());
     let rows = rows_of_kind(&e, sub, "bank");
     assert_eq!(rows.len(), 1, "{rows:?}");
-    assert_eq!(rows[0].payload, json!({"k": "bank.grantMany", "n": 2}));
+    assert_eq!(
+        rows[0].payload,
+        json!({"k": "bank.grantMany", "n": 2, "g": 1})
+    );
     assert_eq!(rows[0].topic.as_deref(), Some("bank-access"));
     // taking a bank away pushes nothing; an administrator target gets nothing
     e.exec("DELETE FROM push_outbox", []);
@@ -2628,6 +2661,7 @@ fn a_row_held_to_the_morning_by_the_lease_gets_its_full_time_to_live_from_the_re
     }
     let night = ts(2026, 6, 11, 3, 0);
     let e = Env::at(night);
+    night_hold(&e);
     let kim = e.user("kim");
     let (_, sub, _) = with_sub(&e, kim);
     let bank = e.import_new(None, "Herbs", 2);

@@ -418,3 +418,23 @@ dialog.us-devdlg { max-width: 560px; }
 /* Switch 2 while the feature is off: greyed, still focusable (its note is its description) */
 .us-eye[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
 @media (hover: hover) { .us-eye[aria-disabled="true"]:hover .us-eye-ico { background: var(--eye-bg); } }
+
+/* v3.1.2: the "Notification types" card: one row per kind (name + the AI+ row's small switch, then the sending window);
+   while the notification feature is off everything in it is greyed and disabled */
+.us-kinds-box { margin-top: 12px; }
+.us-kinds-d { margin-bottom: 4px; }
+.us-kind { padding: 8px 0 10px; border-top: 1px solid var(--line-soft); min-width: 0; }
+.us-kinds-box > p + .us-kind { border-top: 0; }
+.us-kind-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; min-width: 0; }
+.us-kind-head .mini-switch { flex: none; }
+.us-kind-l { flex: 1 1 auto; min-width: 0; font-size: 15px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; }
+.us-kind.off .us-kind-l, .us-kinds-box.off .us-kind-l { color: var(--ink3); }
+.us-kind-n { display: flex; align-items: center; gap: 6px; margin: 2px 0 0; font-size: 13px; line-height: 1.5; color: var(--ink3); font-weight: 600; }
+.us-kind-lock { width: 16px; height: 16px; flex: none; }
+.us-kind-win { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 2px; font-size: 14px; color: var(--ink2); }
+.us-kind-pair { display: inline-flex; align-items: center; gap: 6px; }
+.us-kind-hour { min-height: 44px; width: 84px; padding: 4px 6px; font-size: 16px; font-variant-numeric: tabular-nums; }
+.us-kind-hour:disabled { opacity: .5; cursor: not-allowed; }
+.us-kind-sep { color: var(--ink2); }
+.us-kind-tag { font-weight: 600; color: var(--ink3); }
+.us-kind.off .us-kind-win { color: var(--ink3); }

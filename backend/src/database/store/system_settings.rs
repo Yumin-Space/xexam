@@ -25,6 +25,106 @@ pub const PUSH_ENABLED: &str = "push.enabled";
 /// [`PUSH_ENABLED`] is on, turning that off stores `0` here).
 pub const PUSH_REQUIRED: &str = "push.required";
 
+/// v3.2: the notification kinds an administrator can switch and window, in the order the API lists them. `test` is never
+/// stored (always on, always all day). Keys: `push.kind.<kind>.enabled` (`0` / `1`) and `push.kind.<kind>.window` (`H-H`, e.g. `8-24`).
+pub const PUSH_KINDS: [&str; 4] = ["remind", "bank", "grant", "version"];
+
+/// One notification kind's switch and sending window in whole local hours: `from` 0..=23, `to` 1..=24, never equal; `from < to`
+/// is `[from, to)`, `from > to` wraps past midnight, 0-24 is the whole day.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KindSetting {
+    pub enabled: bool,
+    pub from: i64,
+    pub to: i64,
+}
+
+impl KindSetting {
+    /// The setting of a kind that is not stored: always on, always all day (the test notification).
+    pub const ALWAYS: KindSetting = KindSetting {
+        enabled: true,
+        from: 0,
+        to: 24,
+    };
+
+    /// The default of `kind`: on; reminders 08-24, everything else the whole day.
+    pub fn default_of(kind: &str) -> KindSetting {
+        match kind {
+            "remind" => KindSetting {
+                enabled: true,
+                from: 8,
+                to: 24,
+            },
+            _ => KindSetting::ALWAYS,
+        }
+    }
+
+    /// Whether `from` / `to` are a valid window.
+    pub fn valid_window(from: i64, to: i64) -> bool {
+        (0..=23).contains(&from) && (1..=24).contains(&to) && from != to
+    }
+}
+
+/// A change of one kind (`None` = leave); the window is changed as a pair with whichever half is missing kept.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KindChange {
+    pub enabled: Option<bool>,
+    pub from: Option<i64>,
+    pub to: Option<i64>,
+}
+
+fn kind_key(kind: &str, what: &str) -> String {
+    format!("push.kind.{kind}.{what}")
+}
+
+/// The stored setting of `kind` (the default for a missing or unreadable row; `test` is always [`KindSetting::ALWAYS`]).
+pub(super) fn kind_setting(c: &Connection, kind: &str) -> Result<KindSetting, DbError> {
+    if !PUSH_KINDS.contains(&kind) {
+        return Ok(KindSetting::ALWAYS);
+    }
+    let d = KindSetting::default_of(kind);
+    let enabled = match get(c, &kind_key(kind, "enabled"))?.as_deref() {
+        Some("0") => false,
+        Some("1") => true,
+        _ => d.enabled,
+    };
+    let (from, to) = get(c, &kind_key(kind, "window"))?
+        .and_then(|w| {
+            let (a, b) = w.split_once('-')?;
+            let (a, b) = (a.parse::<i64>().ok()?, b.parse::<i64>().ok()?);
+            KindSetting::valid_window(a, b).then_some((a, b))
+        })
+        .unwrap_or((d.from, d.to));
+    Ok(KindSetting { enabled, from, to })
+}
+
+/// The rows `changes` would write (`None` = an unknown kind or a window that is not valid once merged with the stored half).
+fn plan_kinds(
+    c: &Connection,
+    changes: &[(String, KindChange)],
+) -> Result<Option<Vec<(String, String)>>, DbError> {
+    let mut writes = Vec::new();
+    for (kind, ch) in changes {
+        if !PUSH_KINDS.contains(&kind.as_str()) {
+            return Ok(None);
+        }
+        let cur = kind_setting(c, kind)?;
+        if let Some(e) = ch.enabled {
+            writes.push((
+                kind_key(kind, "enabled"),
+                (if e { "1" } else { "0" }).to_string(),
+            ));
+        }
+        if ch.from.is_some() || ch.to.is_some() {
+            let (f, t) = (ch.from.unwrap_or(cur.from), ch.to.unwrap_or(cur.to));
+            if !KindSetting::valid_window(f, t) {
+                return Ok(None);
+            }
+            writes.push((kind_key(kind, "window"), format!("{f}-{t}")));
+        }
+    }
+    Ok(Some(writes))
+}
+
 pub const DEFAULT_RETENTION_DAYS: i64 = 90;
 pub const MIN_RETENTION_DAYS: i64 = 7;
 pub const MAX_RETENTION_DAYS: i64 = 3650;
@@ -180,6 +280,49 @@ impl Store {
             )?;
             Ok(PushSettingsChange::Done(new_enabled, new_required))
         })
+    }
+
+    /// The settings of every switchable kind, in [`PUSH_KINDS`] order.
+    pub fn push_kinds(&self) -> Result<Vec<(&'static str, KindSetting)>, DbError> {
+        let g = self.lock();
+        PUSH_KINDS
+            .iter()
+            .map(|k| Ok((*k, kind_setting(&g, k)?)))
+            .collect()
+    }
+
+    /// Whether `changes` are all valid (known kinds; windows valid after merging with the stored half); writes nothing.
+    pub fn push_kinds_valid(&self, changes: &[(String, KindChange)]) -> Result<bool, DbError> {
+        let g = self.lock();
+        Ok(plan_kinds(&g, changes)?.is_some())
+    }
+
+    /// Applies changes to kinds (all or nothing). `None` when they are not valid (see [`Store::push_kinds_valid`]), with
+    /// nothing written; otherwise the new full list.
+    pub fn set_push_kinds(
+        &self,
+        changes: &[(String, KindChange)],
+        by: Option<i64>,
+    ) -> Result<Option<Vec<(&'static str, KindSetting)>>, DbError> {
+        let at = self.clock.now();
+        let g = self.lock();
+        let ok = run_tx(&g, |c| {
+            let Some(writes) = plan_kinds(c, changes)? else {
+                return Ok(false);
+            };
+            for (key, value) in writes {
+                put(c, &key, &value, &at, by)?;
+            }
+            Ok(true)
+        })?;
+        if !ok {
+            return Ok(None);
+        }
+        PUSH_KINDS
+            .iter()
+            .map(|k| Ok((*k, kind_setting(&g, k)?)))
+            .collect::<Result<Vec<_>, DbError>>()
+            .map(Some)
     }
 
     /// Whether the recorded sign-in IP and location are shown.

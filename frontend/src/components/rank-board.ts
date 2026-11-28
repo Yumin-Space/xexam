@@ -1,10 +1,12 @@
-// v2.6 Home leaderboard as a hand-drawn line chart (owner): x and y axes and one straight rising line, like a linear function
-// drawn on the board; place 1 stands top right, the next places lower left along the same line, the viewer's own place (when
-// outside the top three) lowest. Each point carries its place, name and correct answers; a tap / click / hover / visible
-// focus shows the full line under the board. Same board, strokes and font as the most-missed board (components/chalk-board.ts).
+// v2.6 Home leaderboard as a hand-drawn chart (owner); v3.2: up to the top 5, x by rank (place 1 at the far right, the last
+// shown place at the far left, evenly spaced), the height linear in the correct answers between the last and the first, and a
+// smooth chalk line drawn through every dot. A viewer ranked outside the board gets a line under it instead of a dot. Layout
+// (places, labels, one tap target per point) is in domain/rank-layout.ts. A tap / click / hover / visible focus shows the
+// full line under the board. Same board, strokes and font as the most-missed board (components/chalk-board.ts).
 import type { RankEntry, RankMe } from '../api/dashboard.ts';
-import { BOARD_H_PHONE, BOARD_H_WIDE, BOARD_WIDE_FROM, labelWidth } from '../domain/dash.ts';
-import { circlePoly, hachure, rng, sketchCircle, sketchLine } from '../domain/sketch.ts';
+import { BOARD_H_PHONE, BOARD_H_WIDE, BOARD_WIDE_FROM } from '../domain/dash.ts';
+import { RANK_MAX, RANK_PAD, rankLayout } from '../domain/rank-layout.ts';
+import { circlePoly, hachure, rng, sketchCircle, sketchCurve, sketchLine } from '../domain/sketch.ts';
 import { t } from '../i18n/index.ts';
 import { h } from '../utils/dom.ts';
 import { onClearUserData } from '../state/store.ts';
@@ -21,24 +23,17 @@ export interface RankPoint {
   self: boolean;
 }
 
-/** The points in board order, best first: the top three, then the viewer when ranked outside them */
+/** The points in board order, best first: the top five (the server may send fewer), then the viewer when ranked outside them
+ * (key 'me': the board shows that one as a line under the chart, not as a dot) */
 export function rankPoints(top: readonly RankEntry[], me: RankMe): RankPoint[] {
-  const pts: RankPoint[] = top.map((e) => ({ key: `r${e.rank}`, rank: e.rank, name: e.name, answered: e.answered, correct: e.correct, self: e.self }));
-  if (me.rank !== null && !top.some((e) => e.self)) {
+  const pts: RankPoint[] = top.slice(0, RANK_MAX).map((e) => ({ key: `r${e.rank}`, rank: e.rank, name: e.name, answered: e.answered, correct: e.correct, self: e.self }));
+  if (me.rank !== null && !pts.some((e) => e.self)) {
     pts.push({ key: 'me', rank: me.rank, name: t('dash.rank.you'), answered: me.answered, correct: me.correct, self: true });
   }
   return pts;
 }
 
-const PAD = 26;
-
-/** Cuts a name so it fits `room` px at `px` (an ellipsis marks the cut); the full name is in the detail line */
-function fitName(text: string, px: number, room: number): string {
-  if (labelWidth(text, px) <= room) return text;
-  const chars = [...text];
-  while (chars.length > 1 && labelWidth(chars.join('') + '…', px) > room) chars.pop();
-  return chars.join('') + '…';
-}
+const PAD = RANK_PAD;
 
 let picked: { hover: string | null; pinned: string | null } = { hover: null, pinned: null };
 onClearUserData(() => { picked = { hover: null, pinned: null }; });
@@ -63,8 +58,10 @@ export function rankBoardSkeleton(): HTMLElement {
   return h('div', { class: 'dash-board-wrap', 'aria-hidden': 'true' }, board, h('div', { class: 'dash-pick' }));
 }
 
-/** The leaderboard board and its detail line */
-export function rankBoard(points: readonly RankPoint[]): HTMLElement {
+/** The leaderboard board, its detail line and (for a viewer ranked outside the board) the viewer's own line */
+export function rankBoard(all: readonly RankPoint[]): HTMLElement {
+  const points = all.filter((p) => p.key !== 'me').slice(0, RANK_MAX);
+  const meRow = all.find((p) => p.key === 'me');
   // Only a pick whose point is gone is dropped (a repaint of Home must keep a hover)
   const keys = points.map((p) => p.key);
   if (!keys.includes(picked.pinned ?? '')) picked.pinned = null;
@@ -74,6 +71,8 @@ export function rankBoard(points: readonly RankPoint[]): HTMLElement {
   const art = svg('svg', { class: 'dash-chalk', 'aria-hidden': 'true', focusable: 'false' });
   const ring = svg('g', { class: 'dash-chalk-ring' });
   let spots: { key: string; x: number; y: number; r: number }[] = [];
+  // Lead key -> the keys that share its tap target (the lead itself first); one entry per target
+  let groups = new Map<string, string[]>();
   let box = { w: 300, h: BOARD_H_PHONE };
   const shown = (): string | null => picked.hover ?? picked.pinned;
   const describe = (p: RankPoint): string =>
@@ -95,8 +94,9 @@ export function rankBoard(points: readonly RankPoint[]): HTMLElement {
     const live = detail.querySelector('.rank-live');
     if (live) live.textContent = p ? describe(p) : '';
     for (const [k, b] of buttons) {
-      b.setAttribute('aria-pressed', String(picked.pinned === k));
-      b.classList.toggle('on', id === k);
+      const members = groups.get(k) ?? [k];
+      b.setAttribute('aria-pressed', String(members.includes(picked.pinned ?? '')));
+      b.classList.toggle('on', members.includes(id ?? ''));
     }
     const s = spots.find((x) => x.key === id);
     ring.replaceChildren(...(s ? strokes(sketchCircle({ x: s.x, y: s.y }, s.r + 8, rng(500 + s.r), box), 'dash-chalk-hi') : []));
@@ -104,7 +104,13 @@ export function rankBoard(points: readonly RankPoint[]): HTMLElement {
   const items = points.map((p) => {
     const b = h('button', {
       id: `dash-pt-${p.key}`, class: 'dash-pt', type: 'button', 'aria-pressed': 'false', 'aria-label': describe(p),
-      onclick: () => { picked.pinned = picked.pinned === p.key ? null : p.key; paint(); },
+      onclick: () => {
+        // A shared target cycles through the points standing there, then closes
+        const members = groups.get(p.key) ?? [p.key];
+        const at = members.indexOf(picked.pinned ?? '');
+        picked.pinned = at < 0 ? p.key : members[at + 1] ?? null;
+        paint();
+      },
       onpointerenter: (e: PointerEvent) => { if (e.pointerType === 'mouse') { picked.hover = p.key; paint(); } },
       onpointerleave: (e: PointerEvent) => { if (e.pointerType === 'mouse' && picked.hover === p.key) { picked.hover = null; paint(); } },
       onfocus: (e: FocusEvent) => { if ((e.target as HTMLElement).matches(':focus-visible')) { picked.hover = p.key; paint(); } },
@@ -130,56 +136,52 @@ export function rankBoard(points: readonly RankPoint[]): HTMLElement {
       ...strokes(sketchLine(xEnd, { x: xEnd.x - 8, y: xEnd.y + 5 }, rng(14), box), 'dash-chalk-axis'),
       ...strokes(sketchLine(yEnd, { x: yEnd.x - 5, y: yEnd.y + 8 }, rng(15), box), 'dash-chalk-axis'),
       ...strokes(sketchLine(yEnd, { x: yEnd.x + 5, y: yEnd.y + 8 }, rng(16), box), 'dash-chalk-axis'));
-    // The function itself: one straight rising line across the board
-    const a = { x: o.x + 18, y: o.y - 16 };
-    const z = { x: w - 30, y: 30 };
-    lines.append(...strokes(sketchLine(a, z, rng(17), box), 'dash-chalk-curve'));
+    // x by rank, the height by the correct answers; the line passes through every dot. A crowded board shows the rank number
+    // at a dot whose name does not fit (the viewer's number keeps the "you" mark)
+    const lay = rankLayout(points.map((p) => ({
+      value: p.correct, tag: p.self ? t('dash.rank.nameYou', { name: String(p.rank) }) : String(p.rank),
+      name: `${p.rank}  ${nameOf(p)}`, sub: t('dash.rank.correctN', { n: p.correct }), self: p.self,
+    })), w, hh);
+    if (lay.curve.length > 1) lines.append(...strokes(sketchCurve(lay.curve, rng(17), box, { jitter: 1.2 }), 'dash-chalk-curve'));
     const texts = svg('g', { class: 'dash-chalk-text' },
       svg('text', { x: xEnd.x - 2, y: o.y + 16, 'text-anchor': 'end', class: 'dash-curve-t' }, document.createTextNode('x')),
       svg('text', { x: o.x - 12, y: yEnd.y + 6, 'text-anchor': 'middle', class: 'dash-curve-t' }, document.createTextNode('y')));
-    // Best first: place 1 near the top right end, the rest lower left along the line
-    const n = points.length;
     spots = [];
-    // The bottom of the previous point's tap target: the next target never reaches up over it (or over its words)
-    let prevY1 = 0;
-    points.forEach((p, i) => {
-      const tt = n === 1 ? 0.85 : 0.9 - (i * 0.75) / (n - 1);
-      const x = a.x + (z.x - a.x) * tt;
-      const y = a.y + (z.y - a.y) * tt;
-      const r = i === 0 ? 7 : 5;
+    groups = new Map();
+    lay.spots.forEach((sp, i) => {
+      const p = points[i]!;
+      const { x, y, r, label } = sp;
       spots.push({ key: p.key, x, y, r });
       lines.append(
         svg('path', { d: hachure(circlePoly({ x, y }, r - 0.6), 1.8, -41, rng(600 + i), box), class: 'dash-chalk-fill' }),
         ...strokes(sketchCircle({ x, y }, r, rng(700 + i), box), 'dash-chalk-dot'));
-      // The upper points carry their words above-left of the dot (the line climbs away to the right), the lower ones
-      // below-right (the line runs away to the left there): neither crosses the line
-      const upper = tt >= 0.5;
-      // Measured at the size the name is drawn in (14 px, 16 px for place 1), a little wider for the semibold weight
-      const px = i === 0 ? 16 : 14;
-      const name = `${p.rank}  ${nameOf(p)}`;
-      const sub = t('dash.rank.correctN', { n: p.correct });
-      const room = upper ? x - 12 - (o.x + 6) : w - 6 - (x + 12);
-      const nameShown = fitName(name, px, Math.max(40, room) / 1.05);
-      const tx = upper ? x - 12 : x + 12;
-      const anchor = upper ? 'end' : 'start';
-      const ty = upper ? y - 18 : y + 16;
-      texts.append(
-        svg('text', { x: tx, y: ty, 'text-anchor': anchor, class: i === 0 ? 'dash-curve-n dash-curve-n1' : 'dash-curve-n' }, document.createTextNode(nameShown)),
-        svg('text', { x: tx, y: ty + 15, 'text-anchor': anchor, class: 'dash-curve-t' }, document.createTextNode(sub)));
-      const b = buttons.get(p.key);
-      if (b) {
-        const lw = Math.max(labelWidth(nameShown, px), labelWidth(sub, 12));
-        const x0 = Math.max(0, upper ? Math.min(x - 22, tx - lw) : x - 22);
-        const x1 = Math.min(w, upper ? x + 22 : Math.max(x + 22, tx + lw));
-        const y1 = Math.min(hh, upper ? y + 22 : ty + 20);
-        const y0 = Math.max(0, Math.min(y1 - 44, Math.max(upper ? ty - 16 : y - 22, prevY1)));
-        prevY1 = y1;
-        b.style.left = `${x0}px`;
-        b.style.top = `${y0}px`;
-        b.style.width = `${x1 - x0}px`;
-        b.style.height = `${y1 - y0}px`;
+      // data-k ties each text to its point (the phone walk checks that words of different points never overlap)
+      texts.append(svg('text', { x: label.x, y: label.nameY, 'text-anchor': label.anchor, class: i === 0 && label.form !== 'rank' ? 'dash-curve-n dash-curve-n1' : 'dash-curve-n', 'data-k': p.key }, document.createTextNode(label.nameShown)));
+      if (!label.compact) {
+        texts.append(svg('text', { x: label.x, y: label.subY, 'text-anchor': label.anchor, class: 'dash-curve-t', 'data-k': p.key }, document.createTextNode(t('dash.rank.correctN', { n: p.correct }))));
       }
+      const members = lay.spots.map((q, j) => (q.lead === sp.lead ? j : -1)).filter((j) => j >= 0);
+      if (sp.lead === i) groups.set(p.key, members.map((j) => points[j]!.key));
     });
+    for (const [i, sp] of lay.spots.entries()) {
+      const p = points[i]!;
+      const b = buttons.get(p.key);
+      if (!b) continue;
+      const tg = sp.target;
+      // A point that shares another's target has no button of its own: the lead's target stands for all of them
+      b.hidden = !tg;
+      b.dataset.cy = String(Math.round(sp.y));
+      // The dot, for the phone walk's spacing and overlap checks
+      b.dataset.cx = String(Math.round(sp.x * 10) / 10);
+      b.dataset.dy = String(Math.round(sp.y * 10) / 10);
+      b.dataset.r = String(sp.r);
+      if (!tg) continue;
+      b.setAttribute('aria-label', (groups.get(p.key) ?? [p.key]).map((k) => describe(points.find((q) => q.key === k)!)).join('; '));
+      b.style.left = `${tg.x0}px`;
+      b.style.top = `${tg.y0}px`;
+      b.style.width = `${tg.x1 - tg.x0}px`;
+      b.style.height = `${tg.y1 - tg.y0}px`;
+    }
     lines.append(ring);
     art.replaceChildren(lines, texts);
     paint();
@@ -188,7 +190,7 @@ export function rankBoard(points: readonly RankPoint[]): HTMLElement {
   const wrap = h('div', {
     class: 'dash-board-wrap',
     onkeydown: (e: KeyboardEvent) => { if (e.key === 'Escape' && picked.pinned) { picked.pinned = null; paint(); } },
-  }, board, detail);
+  }, board, detail, meRow ? h('p', { class: 'dim dash-rank-line dash-rank-me' }, describe(meRow)) : null);
   paint();
   return wrap;
 }

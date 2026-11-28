@@ -150,7 +150,7 @@ export const S: AppState = {
   records: null,
   recordsRetention: 500,
   recordCache: new Map(),
-  cfg: { mode: 'all', selected: null, known: [], count: null, shuffle: true },
+  cfg: { mode: 'all', selected: null, known: [], count: null, shuffle: false },
   session: null,
   result: null,
   rvFilter: 'wrong',
@@ -249,7 +249,7 @@ export function clearUserData(): void {
   S.progress = null;
   S.records = null;
   S.recordCache.clear();
-  S.cfg = { mode: 'all', selected: null, known: [], count: null, shuffle: true };
+  S.cfg = { mode: 'all', selected: null, known: [], count: null, shuffle: false };
   S.session = null;
   S.result = null;
   S.rvFilter = 'wrong';

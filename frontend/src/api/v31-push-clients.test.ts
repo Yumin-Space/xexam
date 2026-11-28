@@ -48,3 +48,11 @@ test('setPushSettings: a refused "require" (409) reaches the caller as an error'
   replies = [json(409, { code: 'push.requiresFeature', error: 'Turn on the notification feature first' })];
   await assert.rejects(() => setPushSettings({ required: true }));
 });
+
+test('setPushSettings posts a kind window and returns the kinds', async () => {
+  const kinds = { remind: { enabled: true, from: 22, to: 6 }, bank: { enabled: true, from: 8, to: 24 }, grant: { enabled: true, from: 8, to: 24 }, version: { enabled: false, from: 0, to: 24 } };
+  replies = [json(200, { enabled: true, required: false, kinds })];
+  const got = await setPushSettings({ kinds: { remind: { from: 22, to: 6 } } });
+  assert.deepEqual(calls[0]?.body, { kinds: { remind: { from: 22, to: 6 } } });
+  assert.deepEqual(got.kinds, kinds);
+});

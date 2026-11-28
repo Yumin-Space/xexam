@@ -25,6 +25,12 @@ fn keys(v: &Value) -> Vec<String> {
         .collect::<Vec<_>>()
 }
 
+/// The two switches of a settings answer (v3.2: it also carries `kinds`, keys enabled, required, kinds).
+fn switches(j: &Value) -> Value {
+    assert_eq!(keys(j), ["enabled", "required", "kinds"]);
+    json!({"enabled": j["enabled"], "required": j["required"]})
+}
+
 async fn set(e: &Env, cookie: &str, body: Value) -> apic::Resp {
     e.post("/api/users/push-settings", cookie, body).await
 }
@@ -46,7 +52,7 @@ async fn the_defaults_are_feature_on_required_off_and_only_administrators_read_t
     let r = e.get("/api/users/push", &admin).await;
     assert_eq!(r.status, 200, "{}", r.text());
     let j = r.json();
-    assert_eq!(keys(&j), ["enabled", "required", "users"]);
+    assert_eq!(keys(&j), ["enabled", "required", "kinds", "users"]);
     assert_eq!(j["enabled"], true);
     assert_eq!(j["required"], false);
     let users = j["users"].as_array().expect("users");
@@ -125,10 +131,16 @@ async fn required_needs_the_feature_and_turning_it_off_clears_required() {
     let admin = e.login("admin").await;
     let r = set(&e, &admin, json!({"required": true})).await;
     assert_eq!(r.status, 200, "{}", r.text());
-    assert_eq!(r.json(), json!({"enabled": true, "required": true}));
+    assert_eq!(
+        switches(&r.json()),
+        json!({"enabled": true, "required": true})
+    );
     // Feature off: required goes off with it
     let r = set(&e, &admin, json!({"enabled": false})).await;
-    assert_eq!(r.json(), json!({"enabled": false, "required": false}));
+    assert_eq!(
+        switches(&r.json()),
+        json!({"enabled": false, "required": false})
+    );
     assert_eq!(
         e.get("/api/users/push", &admin).await.json()["required"],
         false
@@ -148,12 +160,21 @@ async fn required_needs_the_feature_and_turning_it_off_clears_required() {
     );
     // Turning the feature on again leaves required off
     let r = set(&e, &admin, json!({"enabled": true})).await;
-    assert_eq!(r.json(), json!({"enabled": true, "required": false}));
+    assert_eq!(
+        switches(&r.json()),
+        json!({"enabled": true, "required": false})
+    );
     // Both at once is fine when the feature ends up on
     let r = set(&e, &admin, json!({"enabled": true, "required": true})).await;
-    assert_eq!(r.json(), json!({"enabled": true, "required": true}));
+    assert_eq!(
+        switches(&r.json()),
+        json!({"enabled": true, "required": true})
+    );
     let r = set(&e, &admin, json!({"required": false})).await;
-    assert_eq!(r.json(), json!({"enabled": true, "required": false}));
+    assert_eq!(
+        switches(&r.json()),
+        json!({"enabled": true, "required": false})
+    );
     // Bad bodies
     for body in [
         json!({}),

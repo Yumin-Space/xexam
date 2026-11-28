@@ -17,7 +17,7 @@ use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 
 /// How many entries the leaderboard shows.
-pub const TOP: usize = 3;
+pub const TOP: usize = 5;
 /// How many questions the "most missed" podium shows.
 pub const WRONG_TOP: usize = 5;
 

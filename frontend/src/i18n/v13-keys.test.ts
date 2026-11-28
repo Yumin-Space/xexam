@@ -248,17 +248,19 @@ test('v3.1 zh and ja texts are translated (none is the English text)', () => {
   assert.deepEqual(same, []);
 });
 
-test('v3.1 device texts: the stop wording for an expired device and the quiet hours are the contract ones', () => {
+test('v3.1 device texts: the stop wording for an expired device and the sending-time notes are the contract ones (v3.2: per-kind windows, no fixed quiet hours)', () => {
   setUiLang('en');
   assert.equal(t('devices.state.expired'), 'Sign-in expired');
   assert.equal(t('devices.stop.ok'), 'Stop');
-  assert.equal(t('settings.notify.quiet'), 'No notifications between 00:00 and 08:00 in your time zone (Profile).');
+  assert.equal(t('settings.notify.quiet'), 'Notifications go out only within the times set for each kind, in your time zone (Profile).');
+  assert.equal(t('profile.tz.desc'), 'Notification sending times follow this time zone.');
   assert.equal(tn('settings.devices.othersOut.done', 1), 'Signed out 1 device.');
   assert.equal(tn('settings.devices.othersOut.done', 3), 'Signed out 3 devices.');
   assert.equal(tn('users.devices.allOut.done', 1, { name: 'a@example.com' }), 'Signed out 1 device of a@example.com.');
   setUiLang('zh');
-  assert.match(t('settings.notify.quiet'), /00:00/);
-  assert.match(t('settings.notify.quiet'), /08:00/);
+  assert.equal(t('settings.notify.quiet'), '通知只在设定的时间段内发送，时间按你的时区（个人资料）计算。');
+  assert.equal(t('profile.tz.desc'), '通知的发送时间段按这个时区计算。');
   setUiLang('ja');
-  assert.match(t('profile.tz.desc'), /00:00.*08:00/);
+  assert.equal(t('profile.tz.desc'), '通知の送信時間はこのタイムゾーンで数えます。');
+  assert.doesNotMatch(t('settings.notify.quiet'), /00:00/);
 });

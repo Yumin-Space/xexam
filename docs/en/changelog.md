@@ -6,6 +6,19 @@ The changes in each version of Xexam, newest first. The **About Xexam** page of 
 
 <!-- Every update adds one entry at the very top of all three changelogs (docs/en, docs/ja and docs/zh-CN): ### vX.Y — date, with the version equal to CODE_VERSION in VERSION and the same headings in all three (CI checks this). The About page shows the entries and the GitHub Release notes come from the English one, so keep to simple Markdown: paragraphs, "- " bullets, nested "  - " bullets, **bold** and `code`. Links are relative to this folder. -->
 
+### v3.2 — 2026-11-29
+
+**Notification types: each kind of notification has its own switch and sending hours.**
+
+- **Notification types**: in User management → **User notifications**, the card **Notification types** lists **Unfinished practice / exam reminder**, **Question bank news**, **New question banks for you**, **Version updates** and **Test notification**. Each of the first four has an on/off switch (on by default) and **Send between** two hour selects (00:00 ~ 24:00 style, in each user's time zone, a window may run over midnight). Defaults: reminders 08:00 ~ 24:00, the other three 00:00 ~ 24:00. The settings apply to every user.
+- **Version updates go out at night by default**: they are no longer held back; only the reminders stay quiet from 00:00 to 08:00, unless an administrator changes it. The fixed quiet hours 00:00–08:00 are gone (Settings and Profile now say that notifications follow the sending times of each kind, in your time zone).
+- **Test notification is always on**: it shows with a greyed switch and **Always on, all day**; the test button always sends at once.
+- **Behaviour**: a kind that is off queues nothing and a queued message of it expires; outside its window a message waits until the window starts, keeping its full time to live from then. While **Notifications** is off the card is greyed.
+- **API and database**: `GET /api/users/push` and `POST /api/users/push-settings` carry `kinds` (400 for an unknown kind, `test` included, or an invalid window); the settings are the `system_settings` keys `push.kind.<kind>.enabled` and `.window`. No schema change.
+- **Leaderboard shows the top 5**: place 1 is always at the far right and the last shown place at the far left, the places between them evenly spaced by rank. The height follows the number of correct answers (linear, between the last shown place and place 1), so a big gap makes a steep stretch of the line and close scores a flat one. The line is a smooth curve through every dot; every dot shows its rank number, names and values where they fit, full details on point or tap. When you are not in the top 5, your own place is a line under the board.
+- **Most missed on a logarithmic scale**: the five places keep the slots 4, 2, 1, 3, 5 from left to right, but each dot's height now follows its miss count on a logarithmic scale between the fewest and the most misses (equal counts at equal heights, the most missed at the top), and the chalk line is a smooth curve through the dots.
+- **Shuffle is off by default on Exam & practice**: the **Shuffle** checkbox starts unticked.
+
 ### v3.1.1 — 2026-11-29
 
 **An exam draws from one question bank, a clearer tap rule, no more retired-question notes in the lists, a green notification mark in the menu, notifications that come back by themselves, and small database improvements. Schema unchanged (main 13, AI 11).**

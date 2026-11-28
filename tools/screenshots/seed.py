@@ -56,6 +56,8 @@ AI_MODEL = 'demo-chat-small'
 # example.com is the reserved sample domain; 'admin' is the login of a fresh install and stays as it is.
 LOGINS = {'sam': 'sam@example.com', 'alex': 'alex@example.com', 'kim': 'kim@example.com', 'lee': 'lee@example.com',
           'riley': 'riley@example.com', 'jordan': 'jordan@example.com'}
+# v3.2: made-up all-time correct answers of the other leaderboard users (the administrator ends near 34 by itself)
+BOARD = {'sam': 120, 'riley': 85, 'jordan': 60, 'alex': 20}
 NAMES = {'admin': 'Admin', 'sam': 'Sam', 'alex': 'Alex', 'kim': 'Kim', 'lee': 'Lee', 'riley': 'Riley', 'jordan': 'Jordan'}
 NAME_MAX = 20                               # the server rule: 1..20 characters, no @, no control characters
 DID_COOKIE = 'xexam_did'                    # the device cookie of v3.1 (43 base64url characters)
@@ -179,6 +181,32 @@ def _results(questions, wrong):
     return out
 
 
+def board_answers(session, correct):
+    """(v3.2) Gives a signed-in user `correct` correct answers in the per-question statistics (the Home leaderboard reads
+    them): practice attempts over the questions it sees, about one answer in five wrong; the records are deleted again, so
+    no records page gains a row (the statistics stay). Returns the number of correct answers made."""
+    bank = session.call('/api/bank')['questions']
+    made, n = 0, 0
+    while made < correct:
+        batch = []
+        for q in bank:
+            if made >= correct:
+                break
+            n += 1
+            wrong = n % 5 == 0
+            batch.append((q, not wrong))
+            made += 0 if wrong else 1
+        qs = [q for q, _ in batch]
+        wr = {i for i, (_, ok) in enumerate(batch) if not ok}
+        before = {r['id'] for r in session.call('/api/records')['records']}
+        session.call('/api/attempt', {'results': _results(qs, wr), 'sheets': sorted({q['sheet'] for q in qs}),
+                                      'mode': 'all', 'seconds': 120, 'kind': 'practice'})
+        for r in session.call('/api/records')['records']:
+            if r['id'] not in before:
+                session.call('/api/records/delete', {'id': r['id']})
+    return made
+
+
 def prepare(base, banks, stub_base):
     """`banks`: {file name: path} from demo_banks.build(); `stub_base`: the base URL of the made-up AI provider as the AI
     service reaches it."""
@@ -190,6 +218,9 @@ def prepare(base, banks, stub_base):
     Session(base).sign_in('sam', INITIAL).import_new(banks[demo_banks.KITCHEN])
     for name in ('alex', 'kim'):
         admin.create_user(name, banks=[general])
+    for name in ('riley', 'jordan'):             # v3.2: two more made-up users for the Home leaderboard
+        admin.create_user(name, banks=[general])
+        board_answers(Session(base).sign_in(name, INITIAL), BOARD[name])
     categorize(admin)      # v3.1: Science holds General knowledge, Everyday life holds Kitchen basics
 
     # Two practice records of the administrator (the exams come from seed_exams and from the exam scene itself)
@@ -208,6 +239,7 @@ def prepare(base, banks, stub_base):
     # more than the administrator in it
     try:
         sam = Session(base).sign_in('sam', DEMO_PASSWORD)     # the first sign-in above chose it
+        board_answers(sam, BOARD['sam'])
         ai_chat(base, sam.cookie[COOKIE], 'What is a good way to plan a week of study?', 'en')
     except Exception as e:  # cosmetic only: the images do not depend on it
         print("  warning: the AI question of sam was not asked: %s" % e)
@@ -303,7 +335,8 @@ def activity(base, pause=1.0):
     time.sleep(pause)
     Session(base).sign_in('sam', DEMO_PASSWORD)
     time.sleep(pause)
-    Session(base).sign_in('alex', INITIAL)          # alex's first sign-in: chooses the demo password
+    alex = Session(base).sign_in('alex', INITIAL)   # alex's first sign-in: chooses the demo password
+    board_answers(alex, BOARD['alex'])
     time.sleep(pause)
     admin.create_user('lee', role='admin')
     time.sleep(pause)

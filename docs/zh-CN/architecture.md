@@ -37,7 +37,7 @@ flowchart TB
 - **限制，从外到内**：Nginx 限制每个客户端地址和每个 AI 会话（见 [security.md](security.md) 第 9 节）；ai-service 再限制每个用户同时生成的回答数，以及整个实例同时进行的模型调用数；从 v1.0 起还有每个用户的请求上限（每分钟 5 次、每小时 20 次、每天 100 次；从 v1.3 起管理员默认不受限制，即 `callsAdminsExempt`，但仍计入用量；第 5 节）。这些限制用来保护服务器和服务商账单，它们不是访问控制。
 - 浏览器只通过 REST 和后端通信（见 [api.md](api.md)）。除了 `/api/info`、`/api/auth/state` 和登录本身，每个路由都需要会话。前端不访问数据库，也不做「这次导入能不能做」「这个用户能不能看这个题库」这样的判断：由后端决定，前端只负责显示。
 - 主程序保存的一切都在后端的数据目录里（Docker 里是 `/data`）：数据库 `xexam.db`（用户、题目、学习记录、设置），后端运行时还有它的 `xexam.db-wal` 和 `xexam.db-shm` 文件，升级后还有 `backups/` 文件夹，里面是 schema 迁移前写的副本。AI 的一切都在 ai-service 自己的数据目录里（它的容器里是 `/data`，即卷 `xexam_ai_data`）：`xexam-ai.db` 和它的 `-wal` / `-shm` 文件，以及密钥文件 `secret.key`。
-- **通知（v3.1）**：*发什么*、*发给谁*（队列、触发器、夜间免打扰、文字）由后端决定，它加密每条消息（RFC 8291）并给请求签名（RFC 8292，VAPID）；ai-service 是唯一能访问互联网的容器，它通过 `/internal/ai/push/next` **来取**做好的任务，发给浏览器厂商的推送服务并报告结果。它看不到密钥和文字，后端依然不能访问互联网。第 5 节和第 7 节会详细说明。
+- **通知（v3.1）**：*发什么*、*发给谁*（队列、触发器、发送时段、文字）由后端决定，它加密每条消息（RFC 8291）并给请求签名（RFC 8292，VAPID）；ai-service 是唯一能访问互联网的容器，它通过 `/internal/ai/push/next` **来取**做好的任务，发给浏览器厂商的推送服务并报告结果。它看不到密钥和文字，后端依然不能访问互联网。第 5 节和第 7 节会详细说明。
 
 ## 2. 目录结构
 
@@ -130,7 +130,7 @@ frontend/src/domain/     categories（分组和顺序）、devices（名称和�
 frontend/src/state/      push（唯一和 service worker、PushManager、Notification 打交道的模块）、saved-marker（上报没做完的练习或考试）
 frontend/src/components/ guide、guide-art（手机上的设置引导卡片和它的插图）、device-list
 backend/src/push/        vapid（密钥文件和 JWT）、ece（RFC 8291 加密）、allow（推送服务白名单）、texts（en / zh / ja 的通知文字）、
-                         quiet（带时区的夜间免打扰）、scheduler（触发器和定期清理）
+                         quiet（按通知类型的发送时段，带时区）、scheduler（触发器和定期清理）
 backend/src/api/         devices、push、saved、categories
 backend/src/database/store/  devices、push（订阅、发件箱、暂存会话）、categories
 ai-service/src/push/     allow、client（带 DNS 检查的 HTTPS 客户端）、worker（投递员循环）
@@ -216,7 +216,7 @@ ai-service/src/push/     allow、client（带 DNS 检查的 HTTPS 客户端）�
 ### 通知和暂存会话的标记（v3.1）
 
 - 表：`push_subscriptions`（每台设备一个）、`push_outbox`（队列和保留 7 天的日志）和 `saved_sessions`（浏览器里没做完的练习或考试的标记，提醒就对准它）。见 [database.md](database.md) 第 4.12、4.13 节。
-- `user_settings` 里每个用户两个设置：`push`（账号开关，没有这一行表示开启）和 `tz`（夜间免打扰 00:00–08:00 所用的时区）。
+- `user_settings` 里每个用户两个设置：`push`（账号开关，没有这一行表示开启）和 `tz`（发送时段所用的时区）。*（v3.2）* 不再有固定的夜间免打扰：每种通知类型（`remind`、`bank`、`grant`、`version`）在 `system_settings` 里各有管理员设置的发送时段和开关（`push.kind.<kind>.enabled`、`push.kind.<kind>.window`；默认：提醒 08:00–24:00，其余 00:00–24:00）。
 
 ## 4. 后端
 
@@ -278,7 +278,7 @@ xexam-backend reset-password <用户名> [--data DIR]  新的随机密码（只�
 
 - `api/devices.rs`、`api/push.rs`、`api/saved.rs` 和 `api/categories.rs` 放新的路由（见 [api.md](api.md) 第 4 节）；对应的存储模块是 `store/devices.rs`、`store/push.rs` 和 `store/categories.rs`。每个路由仍然需要路由表里的一行，每个 POST 仍然需要活动表里的一行。
 - **设备**在会话查询时关联到会话：v3.1 之前创建的会话，会在第一个能安全携带设备 cookie 的请求（登录，或带 `Origin` 的 `POST`）上关联。退出登录、修改密码和管理员的操作都在一个事务里执行，先删子行（见 [database.md](database.md) 第 4.16 节）。
-- **`push/`** 是除投递之外的整个推送引擎：`vapid.rs`（密钥文件 `push-vapid.key`、密钥 id、ES256 的 JWT）、`ece.rs`（用 ring 实现的 RFC 8291 `aes128gcm`，用 RFC 的测试向量验证）、`allow.rs`（endpoint 可以指向哪些推送服务）、`texts.rs`（三种语言的通知文字）、`quiet.rs`（用户时区的夜间免打扰 00:00–08:00）和 `scheduler.rs`（每分钟一次的节拍：把题库动态和提醒排进队列，启动时发版本通知，以及每小时的清理）。`AppState` 里的 `Push` 句柄会唤醒正在长轮询的 `push/next` 处理器。
+- **`push/`** 是除投递之外的整个推送引擎：`vapid.rs`（密钥文件 `push-vapid.key`、密钥 id、ES256 的 JWT）、`ece.rs`（用 ring 实现的 RFC 8291 `aes128gcm`，用 RFC 的测试向量验证）、`allow.rs`（endpoint 可以指向哪些推送服务）、`texts.rs`（三种语言的通知文字）、`quiet.rs`（用户时区里按类型的发送时段）和 `scheduler.rs`（每分钟一次的节拍：把题库动态和提醒排进队列，启动时发版本通知，以及每小时的清理）。`AppState` 里的 `Push` 句柄会唤醒正在长轮询的 `push/next` 处理器。
 - **领取任务时**（ai-service 来要任务时），后端再检查一次这条消息是否仍然需要，用用户的语言生成文字，针对那个订阅加密并给请求头签名，所以队列本身只放与语言无关的 JSON，没有任何秘密。推送密钥不在数据库里，所以 `xexam.db` 的备份里没有它。
 - **版本**：新的 `CODE_VERSION` 会在第一次启动时用一次推送通知给每台有效的设备（已经通知过的最高版本记在 `meta` 里）。
 
@@ -617,7 +617,7 @@ sequenceDiagram
     participant C as 投递员（ai-service）
     participant P as 推送服务
     participant D as 设备
-    S->>Q: 排入一行（与语言无关的 JSON、夜间免打扰、有效期）
+    S->>Q: 排入一行（与语言无关的 JSON、发送时段、有效期）
     C->>S: POST /internal/ai/push/next（长轮询）
     S->>Q: 领取到期的行并重新检查
     S-->>C: 任务（endpoint、请求头、加密后的正文）
@@ -630,7 +630,7 @@ sequenceDiagram
 ```
 
 1. **触发**（调度器每分钟一次的节拍，以及授权和测试按钮对应的路由）：没做完的练习或考试（最后一次保存 3 小时后提醒，之后每 3 小时一次，最多 3 次）、新的或更新的题库（发给所有能看到它的人）、授权给用户的题库、新版本（第一次启动时一次），以及测试按钮。
-2. **排队**：每条消息、每个订阅一行，带一个 topic，让同类的新消息可以替换排队中的旧消息，还有有效期和 `next_at`（夜间免打扰时留到 08:00）。
+2. **排队**：每条消息、每个订阅一行，带一个 topic，让同类的新消息可以替换排队中的旧消息，还有有效期和 `next_at`（落在该类型发送时段之外的消息留到时段开始；领取时会再检查一次，有效期从放行时算起；测试通知不受时段限制，立即发出；已关闭的类型不排队，其已排队的行过期）。授权通知存为 outbox 类型 `bank`，payload 里带 `"g":1`（不改表结构）。
 3. **领取**：投递员的轮询取走到期的行。在此之前后端会再检查订阅是否仍然有效、消息是否仍然有意义（题库还在、练习仍保存在那台设备上），用用户的语言生成文字，加密（RFC 8291）并给请求头签名（RFC 8292）。
 4. **投递和结果**：投递员发出这些字节并报告状态。404 / 410 删除订阅，5xx 和超时在 30 秒、2 分钟、10 分钟、1 小时后重试，429 等待 `Retry-After`。
 5. **在设备上**，service worker 显示通知（同类的标签替换旧的），点一下就打开页面；应用已经打开时就跳转过去。

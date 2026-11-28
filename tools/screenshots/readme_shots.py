@@ -47,12 +47,14 @@ def crop_top(im, ratio):
     return out
 
 
-def main(source, langs):
+def main(source, langs, only=None):
     for lang in langs:
         src = os.path.join(source, lang)
         dst = os.path.join(ROOT, 'docs', lang, 'screenshots', 'readme')
         os.makedirs(dst, exist_ok=True)
         for name, out, kind in SHOTS:
+            if only and out[:-4] not in only:
+                continue
             tw, th = SIZE[kind]
             im = Image.open(os.path.join(src, name)).convert('RGB')
             im = crop_top(im, th / tw).resize((tw, th), Image.LANCZOS)
@@ -65,9 +67,10 @@ def main(source, langs):
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description='Make the README gallery images from dark screenshots')
     ap.add_argument('--from', dest='source', required=True, help='the --out folder of retake.py --theme dark (holds <lang>/)')
+    ap.add_argument('--only', help='comma-separated README image names without .png (for example desktop-home,phone-home)')
     ap.add_argument('langs', nargs='*', help='en, ja and / or zh-CN (default all three)')
     a = ap.parse_args()
     bad = [x for x in a.langs if x not in LANGS]
     if bad:
         ap.error('unknown language: ' + ', '.join(bad))
-    main(a.source, a.langs or LANGS)
+    main(a.source, a.langs or LANGS, a.only.split(',') if a.only else None)

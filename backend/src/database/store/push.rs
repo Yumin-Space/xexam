@@ -14,7 +14,7 @@
 //!
 //! Every method takes the time as a parameter (the callers read the store clock), so tests pin it.
 
-use super::system_settings::{push_forced_sql, push_switches};
+use super::system_settings::{kind_setting, push_forced_sql, push_switches};
 use super::users::ensure_active;
 use super::{get_meta, invalid_input, Store};
 use crate::error::DbError;
@@ -394,6 +394,8 @@ fn delete_subscription(c: &Connection, sub_id: i64) -> Result<(), DbError> {
 /// A message to queue (language-neutral payload; the text is rendered at lease time).
 struct Msg {
     kind: &'static str,
+    /// The setting class: `kind`, or `grant` for the push after an administrator granted banks (stored as kind `bank`)
+    class: &'static str,
     topic: String,
     payload: Value,
     urgency: &'static str,
@@ -403,6 +405,7 @@ struct Msg {
 fn remind_msg(kind: &str, answered: i64, total: i64, n: i64, key: &str) -> Msg {
     Msg {
         kind: "remind",
+        class: "remind",
         topic: "remind".to_string(),
         payload: json!({"k": "remind", "kind": kind, "answered": answered, "total": total, "n": n, "key": key}),
         urgency: "normal",
@@ -413,6 +416,7 @@ fn remind_msg(kind: &str, answered: i64, total: i64, n: i64, key: &str) -> Msg {
 fn bank_new_msg(bank: i64, name: &str, total: i64) -> Msg {
     Msg {
         kind: "bank",
+        class: "bank",
         topic: format!("bank-{bank}"),
         payload: json!({"k": "bank.new", "bank": bank, "name": cut_name(name), "total": total}),
         urgency: "low",
@@ -423,6 +427,7 @@ fn bank_new_msg(bank: i64, name: &str, total: i64) -> Msg {
 fn bank_updated_msg(bank: i64, name: &str, added: i64, total: i64) -> Msg {
     Msg {
         kind: "bank",
+        class: "bank",
         topic: format!("bank-{bank}"),
         payload: json!({"k": "bank.updated", "bank": bank, "name": cut_name(name), "added": added, "total": total}),
         urgency: "low",
@@ -433,6 +438,7 @@ fn bank_updated_msg(bank: i64, name: &str, added: i64, total: i64) -> Msg {
 fn bank_many_msg(n: i64) -> Msg {
     Msg {
         kind: "bank",
+        class: "bank",
         topic: "bank-access".to_string(),
         payload: json!({"k": "bank.grantMany", "n": n}),
         urgency: "low",
@@ -443,6 +449,7 @@ fn bank_many_msg(n: i64) -> Msg {
 fn version_msg(from: &str, to: &str) -> Msg {
     Msg {
         kind: "version",
+        class: "version",
         topic: "version".to_string(),
         payload: json!({"k": "version", "from": from, "to": to}),
         urgency: "low",
@@ -453,10 +460,28 @@ fn version_msg(from: &str, to: &str) -> Msg {
 fn test_msg() -> Msg {
     Msg {
         kind: "test",
+        class: "test",
         topic: "test".to_string(),
         payload: json!({"k": "test"}),
         urgency: "high",
         ttl: TTL_TEST,
+    }
+}
+
+/// The grant variant of a bank message: the same text, its own setting class, marked in the payload (`"g": 1`) so the lease
+/// knows the class again.
+fn as_grant(mut m: Msg) -> Msg {
+    m.class = "grant";
+    m.payload["g"] = json!(1);
+    m
+}
+
+/// The setting class of a stored row: `grant` for a bank row marked by [`as_grant`], else the kind.
+fn class_of<'a>(kind: &'a str, payload: &Value) -> &'a str {
+    if kind == "bank" && payload.get("g").is_some() {
+        "grant"
+    } else {
+        kind
     }
 }
 
@@ -535,8 +560,13 @@ fn enqueue(c: &Connection, sub_id: i64, m: &Msg, now: i64, next_at: i64) -> Resu
     Ok(())
 }
 
-/// Queues `m` for every eligible subscription of `user`, each held to the end of its quiet hours. Returns how many.
+/// Queues `m` for every eligible subscription of `user`, each held to the start of the next sending window of its kind
+/// (v3.2). A disabled kind queues nothing. Returns how many.
 fn enqueue_for_user(c: &Connection, user: i64, m: &Msg, now: i64) -> Result<usize, DbError> {
+    let setting = kind_setting(c, m.class)?;
+    if !setting.enabled {
+        return Ok(0);
+    }
     let subs = eligible_subs(c, user, now)?;
     if subs.is_empty() {
         return Ok(0);
@@ -544,7 +574,8 @@ fn enqueue_for_user(c: &Connection, user: i64, m: &Msg, now: i64) -> Result<usiz
     let tz = user_tz(c, user)?;
     for s in &subs {
         let zone = quiet::zone_for(tz.as_deref(), s.device_tz.as_deref());
-        enqueue(c, s.sub_id, m, now, quiet::release_at(now, &zone))?;
+        let release = quiet::release_in_window(now, &zone, setting.from, setting.to);
+        enqueue(c, s.sub_id, m, now, release)?;
     }
     Ok(subs.len())
 }
@@ -676,8 +707,8 @@ pub(super) fn push_enqueue_grant(
     }
     let msg = match banks.as_slice() {
         [] => return Ok(()),
-        [(id, name, total)] => bank_new_msg(*id, name, *total),
-        many => bank_many_msg(many.len() as i64),
+        [(id, name, total)] => as_grant(bank_new_msg(*id, name, *total)),
+        many => as_grant(bank_many_msg(many.len() as i64)),
     };
     enqueue_for_user(c, user_id, &msg, now)?;
     Ok(())
@@ -1079,6 +1110,11 @@ impl Store {
             if !push_switches(c)?.0 {
                 return Ok(0);
             }
+            // v3.2: the same while the reminder kind is switched off
+            let setting = kind_setting(c, "remind")?;
+            if !setting.enabled {
+                return Ok(0);
+            }
             type Marker = (
                 i64,
                 String,
@@ -1142,7 +1178,7 @@ impl Store {
                     None => None,
                 };
                 let zone = quiet::zone_for(user_tz(c, user)?.as_deref(), device_tz.as_deref());
-                let release = quiet::release_at(now, &zone);
+                let release = quiet::release_in_window(now, &zone, setting.from, setting.to);
                 if let Some(d) = device {
                     if let Some(sub) = eligible_sub_of_device(c, d, now)? {
                         let msg = remind_msg(&kind, answered, total, n, &key);
@@ -1467,13 +1503,19 @@ fn lease_in(
             finish_row(c, cand.id, "expired", now)?;
             continue;
         };
-        // Quiet hours (everything but the test notification)
+        // The kind's switch and sending window (the test is always on and always all day)
         if cand.kind != "test" {
+            let class = class_of(&cand.kind, &payload).to_string();
+            let setting = kind_setting(c, &class)?;
+            if !setting.enabled {
+                finish_row(c, cand.id, "expired", now)?;
+                continue;
+            }
             let zone = quiet::zone_for(
                 user_tz(c, ctx.user_id)?.as_deref(),
                 ctx.device_tz.as_deref(),
             );
-            let release = quiet::release_at(now, &zone);
+            let release = quiet::release_in_window(now, &zone, setting.from, setting.to);
             if release > now {
                 c.execute(
                     "UPDATE push_outbox SET state='queued', next_at=?1, expires_at=MAX(expires_at, ?1 + ?3) WHERE id=?2",
@@ -1893,7 +1935,7 @@ mod tests {
         assert_eq!(rows[0].0, format!("bank-{b1}"));
         assert_eq!(
             rows[0].1,
-            json!({"k": "bank.new", "bank": b1, "name": "Herbs", "total": 3})
+            json!({"k": "bank.new", "bank": b1, "name": "Herbs", "total": 3, "g": 1})
         );
         // two or more at once: one summary on its own topic; unknown ids and duplicates do not count
         s.tx(|c| push_enqueue_grant(c, lee, &[b2, b3, b3, 9_999], NOW))
@@ -1901,13 +1943,13 @@ mod tests {
         let rows = bank_rows(&s, sub);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1].0, "bank-access");
-        assert_eq!(rows[1].1, json!({"k": "bank.grantMany", "n": 2}));
+        assert_eq!(rows[1].1, json!({"k": "bank.grantMany", "n": 2, "g": 1}));
         // a second summary replaces the queued one (newest only)
         s.tx(|c| push_enqueue_grant(c, lee, &[b1, b2, b3], NOW + 5))
             .expect("grant");
         let rows = bank_rows(&s, sub);
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[1].1, json!({"k": "bank.grantMany", "n": 3}));
+        assert_eq!(rows[1].1, json!({"k": "bank.grantMany", "n": 3, "g": 1}));
         // one existing bank among unknown ones is a single "new bank"
         s.tx(|c| push_enqueue_grant(c, lee, &[9_998, b2], NOW + 6))
             .expect("grant");

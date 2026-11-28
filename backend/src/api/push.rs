@@ -13,7 +13,9 @@ use super::response::{
 };
 use super::{blocking, AppState};
 use crate::activity::{Actor, Entry};
-use crate::database::store::{PushSettingsChange, PushSubscribe, PushSubscribed, PushTestOutcome};
+use crate::database::store::{
+    KindChange, KindSetting, PushSettingsChange, PushSubscribe, PushSubscribed, PushTestOutcome,
+};
 use crate::error::AppError;
 use crate::push::{allow, b64_lenient, ece};
 use crate::security::base64url_nopad;
@@ -155,9 +157,58 @@ pub(super) async fn test(st: &AppState, a: &Authed) -> Result<Response, AppError
     }
 }
 
-/// `POST /api/users/push-settings` `{"enabled"?: bool, "required"?: bool}` (at least one) → `{"enabled", "required"}`.
-/// `required` can only be on while the feature is on (409 `push.requiresFeature`); turning the feature off turns `required`
-/// off too. Entry `users.pushSettings` with the new values.
+/// The `kinds` object of the push settings: `{"remind": {"enabled", "from", "to"}, "bank", "grant", "version"}` (the test
+/// notification is not listed: always on, always all day).
+fn kinds_json(kinds: &[(&'static str, KindSetting)]) -> serde_json::Value {
+    let mut m = serde_json::Map::new();
+    for (k, v) in kinds {
+        m.insert(
+            (*k).to_string(),
+            json!({ "enabled": v.enabled, "from": v.from, "to": v.to }),
+        );
+    }
+    serde_json::Value::Object(m)
+}
+
+/// An hour of a sending window: an integer 0..=24 (the pair is checked by the store: `from` 0..=23, `to` 1..=24, not equal).
+fn hour_field(v: &PyVal) -> Result<i64, AppError> {
+    match v {
+        PyVal::Int(n) if (0..=24).contains(n) => Ok(*n as i64),
+        _ => Err(bad_request()),
+    }
+}
+
+/// The optional `kinds` of a settings body: `{"<kind>": {"enabled"?: bool, "from"?: 0..24, "to"?: 0..24}}` (unknown kinds,
+/// `test` included, and anything else are 400).
+fn parse_kinds(v: &PyVal) -> Result<Vec<(String, KindChange)>, AppError> {
+    let PyVal::Dict(items) = v else {
+        return Err(bad_request());
+    };
+    let mut out = Vec::new();
+    for (kind, body) in items {
+        if !crate::database::store::PUSH_KINDS.contains(&kind.as_str()) || !body.is_dict() {
+            return Err(bad_request());
+        }
+        let PyVal::Dict(fields) = body else {
+            return Err(bad_request());
+        };
+        let mut ch = KindChange::default();
+        for (key, val) in fields {
+            match (key.as_str(), val) {
+                ("enabled", PyVal::Bool(b)) => ch.enabled = Some(*b),
+                ("from", v) => ch.from = Some(hour_field(v)?),
+                ("to", v) => ch.to = Some(hour_field(v)?),
+                _ => return Err(bad_request()),
+            }
+        }
+        out.push((kind.clone(), ch));
+    }
+    Ok(out)
+}
+
+/// `POST /api/users/push-settings` `{"enabled"?: bool, "required"?: bool, "kinds"?: {...}}` (at least one) →
+/// `{"enabled", "required", "kinds"}`. `required` can only be on while the feature is on (409 `push.requiresFeature`);
+/// turning the feature off turns `required` off too. Entry `users.pushSettings` with the new values.
 pub(super) async fn settings(
     st: &AppState,
     a: &Authed,
@@ -174,21 +225,47 @@ pub(super) async fn settings(
         }
     };
     let (enabled, required) = (field("enabled")?, field("required")?);
-    if enabled.is_none() && required.is_none() {
+    let kinds = data.get("kinds").map(parse_kinds).transpose()?;
+    if enabled.is_none() && required.is_none() && kinds.is_none() {
         return Err(bad_request());
     }
     let store = st.0.store.clone();
     let admin = a.user.id;
-    let outcome = blocking(move || store.set_push_settings(enabled, required, Some(admin))).await?;
-    let PushSettingsChange::Done(enabled, required) = outcome else {
-        return Err(coded(
-            409,
-            MSG_PUSH_REQUIRES_FEATURE,
-            "push.requiresFeature",
-        ));
+    let note = blocking(move || {
+        // A window that is not valid (equal hours, `from` 24, `to` 0, ...) is refused before anything is written
+        if let Some(ch) = &kinds {
+            if !store.push_kinds_valid(ch)? {
+                return Ok(Err(true));
+            }
+        }
+        let (mut en, mut req) = store.push_settings()?;
+        if enabled.is_some() || required.is_some() {
+            match store.set_push_settings(enabled, required, Some(admin))? {
+                PushSettingsChange::Done(e, r) => (en, req) = (e, r),
+                PushSettingsChange::RequiresFeature => return Ok(Err(false)),
+            }
+        }
+        let list = match kinds {
+            Some(ch) => store.set_push_kinds(&ch, Some(admin))?,
+            None => Some(store.push_kinds()?),
+        };
+        Ok(list
+            .map(|l| json!({ "enabled": en, "required": req, "kinds": kinds_json(&l) }))
+            .ok_or(true))
+    })
+    .await?;
+    let note = match note {
+        Ok(n) => n,
+        Err(true) => return Err(bad_request()),
+        Err(false) => {
+            return Err(coded(
+                409,
+                MSG_PUSH_REQUIRES_FEATURE,
+                "push.requiresFeature",
+            ))
+        }
     };
     st.0.activity.reload_settings(&st.0.store);
-    let note = json!({ "enabled": enabled, "required": required });
     Ok(crate::activity::with_note(
         json_resp(StatusCode::OK, &note, false),
         None,
@@ -196,12 +273,13 @@ pub(super) async fn settings(
     ))
 }
 
-/// `GET /api/users/push` → `{"enabled", "required", "users": [{"id", "username", "displayName", "role", "accountPush",
+/// `GET /api/users/push` → `{"enabled", "required", "kinds", "users": [{"id", "username", "displayName", "role", "accountPush",
 /// "devices", "pushDevices"}]}` ordered by id.
 pub(super) async fn users_list(st: &AppState) -> Result<Response, AppError> {
     let store = st.0.store.clone();
     let body = blocking(move || {
         let (enabled, required) = store.push_settings()?;
+        let kinds = kinds_json(&store.push_kinds()?);
         let counts = store.push_device_counts()?;
         let users: Vec<_> = store
             .push_user_rows()?
@@ -219,7 +297,7 @@ pub(super) async fn users_list(st: &AppState) -> Result<Response, AppError> {
                 })
             })
             .collect();
-        Ok(json!({ "enabled": enabled, "required": required, "users": users }))
+        Ok(json!({ "enabled": enabled, "required": required, "kinds": kinds, "users": users }))
     })
     .await?;
     Ok(json_resp(StatusCode::OK, &body, false))

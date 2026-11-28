@@ -364,7 +364,7 @@ function preview(theme: Theme): HTMLElement {
 
 // ---------------------------------------------------------------- v3.1 sections
 
-/** Notifications: the account switch (all devices), this device's state in words, Enable / Test, the quiet hours */
+/** Notifications: the account switch (all devices), this device's state in words, Enable / Test, the sending-time note */
 function notifySection(): HTMLElement | null {
   // v3.1: the administrator switched the notification feature off: the whole section is gone
   if (!pushFeatureOn()) return null;
@@ -408,7 +408,7 @@ function notifySection(): HTMLElement | null {
     h('p', { class: 'set-dev-state', id: 'set-dev-state' }, t('settings.notify.device'), uiLang() === 'en' ? ' ' : '', stateText),
     (devLive.textContent = `${t('settings.notify.device')}${uiLang() === 'en' ? ' ' : ''}${stateText}`, devLive),
     enable || test ? h('div', { class: 'set-notify-acts' }, enable, test) : null,
-    // The quiet hours follow the Profile time zone: a link there instead of a page name to look for
+    // The sending windows follow the Profile time zone: a link there instead of a page name to look for
     h('p', { class: 'set-note set-quiet' }, t('settings.notify.quiet'), ' ',
       h('a', { class: 'set-quiet-link', href: '#/profile', id: 'set-tz-link' }, t('settings.notify.tzLink'))),
     v.courier === false ? h('p', { class: 'set-note warn' }, t(admin ? 'settings.notify.noCourier.admin' : 'settings.notify.noCourier.user')) : null);

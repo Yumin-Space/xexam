@@ -338,7 +338,7 @@ flowchart LR
 {"ranking": {"users": 12, "top": [{"rank": 1, "name": "Ann", "answered": 320, "correct": 290, "self": false}], "me": {"rank": 2, "answered": 300, "correct": 251}}, "wrongTop": {"items": [{"questionId": "1a2b3c4d5e6f", "bankId": 3, "wrong": 4, "attempts": 6}]}}
 ```
 
-- **`ranking`**：来自逐题统计的累计数字（旧学习记录被清理后它仍然保留），范围是至少答过一题的未停用用户，包括管理员，所有题库。顺序：`correct` 降序，再 `answered` 升序，再用户 id。`users` 是上榜的用户数，`top` 有 0 到 3 项。`me` 一定存在：没有答题的用户 `rank` 为 `null`，两个数都是 0。
+- **`ranking`**：来自逐题统计的累计数字（旧学习记录被清理后它仍然保留），范围是至少答过一题的未停用用户，包括管理员，所有题库。顺序：`correct` 降序，再 `answered` 升序，再用户 id。`users` 是上榜的用户数，`top` 有 0 到 5 项（v3.2；之前是 0 到 3 项）。`me` 一定存在：没有答题的用户 `rank` 为 `null`，两个数都是 0。
 - **名字** 对每个查看者（管理员也一样）都由服务器决定。*(v2.6)* 设置了显示名的用户，以这个名字原样发给所有人。没有显示名的用户（`users.display_name` 为 NULL）：在查看者自己那一行（`self: true`）发完整的登录名，对别人按 v2.5 的规则：普通登录名完整显示，邮箱登录名只发出隐去中间的本地部分（第一个字符、`***`、最后一个字符；一两个字符是第一个字符加 `***`，空的是 `***`）。域名、用户 id 和邮箱地址从不发出。
 - **`wrongTop`** *(v2.6，取代 `popular`)*：**调用者自己**至少答错过一次的题，只来自调用者自己的逐题统计（累计；别的用户的统计从不计入，没有作答的考试项目在那里也不计），限于调用者能看到的题库里的**有效**题目。最多 5 项，按 `wrong` 降序，再按答对次数少的在前，再 `attempts` 降序，再题库和位置。只发 `questionId`、`bankId`、`wrong` 和 `attempts`：题干和答案由页面从 `GET /api/bank` 取。已停用和失去归属的题目不计入。
 - 需要先改密码或先设置用户名的用户和其他路由一样得到 403；这个调用是一条普通的活动记录。
@@ -476,11 +476,11 @@ flowchart LR
 | `questionLang` | `ja` · `zh` · `en` | `en`（*v2.6*；以前是 `ja`） |
 | `answerFx` | `true` · `false` | `true`（*v3.0*） |
 | `push` | `true` · `false` | `true`（*v3.1*）：这个账号的通知，所有设备同步 |
-| `tz` | `auto` 或 IANA 时区名（1–64 个字符，由 `A–Z a–z 0–9 _ + - /` 组成，并且服务器认识） | `auto`（*v3.1*）：夜间免打扰所用的时区；`auto` = 设备上报的时区 |
+| `tz` | `auto` 或 IANA 时区名（1–64 个字符，由 `A–Z a–z 0–9 _ + - /` 组成，并且服务器认识） | `auto`（*v3.1*）：通知发送时间段所用的时区；`auto` = 设备上报的时区 |
 
 *(v2.6)* `questionLang` 是**题目默认语言**：每次考试或练习都从它开始，答题页上的语言切换只改变那一次（和保存在浏览器里的这次答题一起保存，从不发到这里）。从没保存过 `questionLang` 的用户得到新的默认值 `en`；已保存的值保持不变。
 
-*(v3.1)* `push` 是账号的通知开关（没有这一行表示开启；设置 → **通知**），`tz` 是夜间免打扰 00:00–08:00 所用的时区（个人资料 → **时区**）。`POST /api/settings/reset` 对两者都不改动。回答按表里的顺序列出七个键。
+*(v3.1)* `push` 是账号的通知开关（没有这一行表示开启；设置 → **通知**），`tz` 是计算各类通知发送时间段所用的时区（个人资料 → **时区**）。`POST /api/settings/reset` 对两者都不改动。回答按表里的顺序列出七个键。
 
 `GET` 返回默认值合并上保存的值（保存的值无效时忽略它）。`POST /api/settings` 接受这些键的任意子集，返回完整的设置；未知的键忽略；已知的键取值无效 → **400** `设置的值不对。`，什么都不写入。`POST /api/settings/reset`（请求体 `{}` 或空）把 `theme`、`uiLang`、`autoAdvance` 和 `answerFx` 恢复成默认值，保留 `questionLang`、`push` 和 `tz`，返回完整的设置。
 
@@ -540,11 +540,11 @@ flowchart LR
 
 **`POST /api/push/subscribe`**（登录）`{"endpoint": "https://…", "keys": {"p256dh": "…", "auth": "…"}, "expirationTime": <数字>|null, "keyId": "<16 位十六进制>"}` → `{"device": DeviceJson}`。按这个顺序检查：形状（**400** `请求的格式不对。`）；`keyId` 等于服务器当前的密钥 id（**409** `推送密钥已更换，请重新开启通知。`，`push.staleKey`）；endpoint 是允许的推送服务之一（**400** `这个浏览器的推送地址不受支持。`，`push.badEndpoint`：`https`、只能是 443 端口、没有用户信息、不是 IP 地址，主机是 `fcm.googleapis.com`、`updates.push.services.mozilla.com`、`web.push.apple.com`、`*.push.apple.com` 或 `*.notify.windows.com`）；密钥能解码（**400** `推送订阅的密钥不对。`，`push.badKeys`：`p256dh` 是有效的 65 字节点，`auth` 是 16 字节；base64url 带不带填充都行）；账号开关是开的（**409** `你的账号已关闭通知，请先在设置里打开。`，`push.off`）。一台设备只有一个订阅：新的替换旧的；原来在另一台设备（或另一个用户）上的 endpoint 移到这台设备；一个用户最多保留 10 个。同一个 endpoint 在一天内重新确认不会写入。新订阅会记录 `settings.pushOn`。会话必须有设备（先调用 `hello`），否则 **400**。
 
-**`POST /api/push/test`**（登录；请求体 `{}`）→ `{"ok": true, "courier": true|false}`：立即为这台设备排一条测试通知（夜间免打扰不适用）。**409** `你的账号已关闭通知，请先在设置里打开。`（`push.off`）；**409** `这台设备还没有开启通知。`（`push.noDevice`）；**429** `测试通知发得太频繁了，请稍后再试。`（`push.testBusy`：每台设备每 10 秒一条）。活动 `settings.pushTest`。 功能关闭时：**409** `通知功能目前未开启。`（`push.disabled`）。
+**`POST /api/push/test`**（登录；请求体 `{}`）→ `{"ok": true, "courier": true|false}`：立即为这台设备排一条测试通知（发送时间段不适用：测试始终开启、全天发送）。**409** `你的账号已关闭通知，请先在设置里打开。`（`push.off`）；**409** `这台设备还没有开启通知。`（`push.noDevice`）；**429** `测试通知发得太频繁了，请稍后再试。`（`push.testBusy`：每台设备每 10 秒一条）。活动 `settings.pushTest`。 功能关闭时：**409** `通知功能目前未开启。`（`push.disabled`）。
 
-**`POST /api/users/push-settings`**（管理员，检查 Origin）`{"enabled"?: bool, "required"?: bool}`（至少一个键，且都是布尔值，否则 **400** `请求的格式不对。`）→ `{"enabled": bool, "required": bool}`。系统设置 `push.enabled`（默认开启）和 `push.required`（默认关闭）。`required` 只有在功能开启时才能打开（**409** `需要先开启通知功能。`，`push.requiresFeature`）；关闭 `enabled` 会把 `required` 存为 false，再打开 `enabled` 时 `required` 仍是 false。活动记录 `users.pushSettings` `{"enabled", "required"}`。`enabled` 为 false 时，任何种类的通知（提醒、题库动态、授权、版本、测试）都不再入队，已入队的会被跳过；已保存的订阅和用户自己的开关保持不变。`required` 为 true 时，对普通用户，`GET /api/settings` 和 `POST /api/settings` 把 `push` 读作 `true`（存储的值不改写），写入 `"push": false` 会被 **409** `通知需要保持开启，不能关闭。`（`push.required`）拒绝；管理员不受影响。
+**`POST /api/users/push-settings`**（管理员，检查 Origin）`{"enabled"?: bool, "required"?: bool, "kinds"?: {…}}`（至少一个键；`enabled` 和 `required` 是布尔值，`kinds` 见下，否则 **400** `请求的格式不对。`）→ `{"enabled": bool, "required": bool, "kinds": {…}}`（*v3.2*：改动后的完整设置）。系统设置 `push.enabled`（默认开启）和 `push.required`（默认关闭）。`required` 只有在功能开启时才能打开（**409** `需要先开启通知功能。`，`push.requiresFeature`）；关闭 `enabled` 会把 `required` 存为 false，再打开 `enabled` 时 `required` 仍是 false。活动记录 `users.pushSettings` `{"enabled", "required"}`。`enabled` 为 false 时，任何种类的通知（提醒、题库动态、授权、版本、测试）都不再入队，已入队的会被跳过；已保存的订阅和用户自己的开关保持不变。`required` 为 true 时，对普通用户，`GET /api/settings` 和 `POST /api/settings` 把 `push` 读作 `true`（存储的值不改写），写入 `"push": false` 会被 **409** `通知需要保持开启，不能关闭。`（`push.required`）拒绝；管理员不受影响。 *(v3.2)* `kinds` 是 `{"<kind>": {"enabled"?: bool, "from"?: int, "to"?: int}, …}`，类型为 `remind`、`bank`、`grant`、`version`，存为系统设置 `push.kind.<kind>.enabled` 和 `push.kind.<kind>.window`。时间段是用户时区的整点：`from` 0–23、`to` 1–24，两者不能相同；`from` > `to` 表示跨过午夜；`0`–`24` 是全天。只发一个端点时另一个保持不变，两者一起校验。未知的类型（包括 `test`：它始终开启、全天发送，不能修改）、非布尔的 `enabled`、不是整数的小时、两个小时相同、`from` 为 24 或 `to` 为 0 都返回 **400** `请求的格式不对。`，此时什么都不写入。默认：全部开启；`remind` 为 `8-24`，另外三类为 `0-24`。关闭的类型不再排队，已排队的会过期；落在时间段之外的消息留到时间段开始再发（发出前再检查一次，有效期从放行起算）。活动记录 `users.pushSettings` `{"enabled", "required", "kinds"}`。
 
-**`GET /api/users/push`**（管理员）→ `{"enabled": bool, "required": bool, "users": [{"id", "username", "displayName", "role", "accountPush": bool, "devices": <整数>, "pushDevices": <整数>}]}`，按 id 排序：`accountPush` 是实际生效的账号开关（没有记录就是开启），`devices` 是已登录设备的数量，`pushDevices` 是有有效推送订阅的设备数量。用户页签里的纸飞机图标就由它绘制。它不记录任何内容。
+**`GET /api/users/push`**（管理员）→ `{"enabled": bool, "required": bool, "kinds": {"remind": {"enabled": bool, "from": n, "to": n}, "bank": {…}, "grant": {…}, "version": {…}}, "users": [{"id", "username", "displayName", "role", "accountPush": bool, "devices": <整数>, "pushDevices": <整数>}]}`，按 id 排序：`accountPush` 是实际生效的账号开关（没有记录就是开启），`devices` 是已登录设备的数量，`pushDevices` 是有有效推送订阅的设备数量。用户页签里的纸飞机图标就由它绘制。它不记录任何内容。 *(v3.2)* `kinds` 按这个顺序列出四类可开关的通知（不含 `test`），每类有 `enabled` 和发送时间段 `from`（0–23）、`to`（1–24）。
 
 ### 暂存会话的标记 *(v3.1)*
 
@@ -1457,6 +1457,11 @@ Web 推送由 ai-service 投递。和位置查询一样，是 ai-service **来�
 - **错误**：带 `code` 的新回答（第 2 节和错误表）。
 - **版本**：`GET /api/info` 报告 `"version": "3.1"`，AI 服务的 `/healthz` 也一样。主数据库是 schema 13（见 [database.md](database.md) 第 6.21 节）；AI 数据库仍是 schema 11。
 - **不变**：其他所有路由、字段和提示；两个服务之间的心跳；AI 路由。
+
+### v3.2 的变化（相对 v3.1）
+
+- **变化**：`GET /api/users/push`（`kinds`）和 `POST /api/users/push-settings`（可选的 `kinds`；回答是 `{enabled, required, kinds}`；未知类型（包括 `test`）或无效的时间段返回 **400**）。
+- **不变**：其他所有路由、字段和消息。不改表结构：新的系统设置 `push.kind.<kind>.enabled` 和 `.window` 是 `system_settings` 里的行。
 
 ## 8. 调用示例
 

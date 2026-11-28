@@ -1,7 +1,7 @@
 // Profile page (v2.6): the account (login e-mail, role, AI+ badge), the username (display name, edited in place) and
 // "Change password" (the collapsed row that moved here from Settings, unchanged). Centred narrow page like Settings.
 // v3.1: the time zone (between the username and the password): "Automatic" (this device's zone) or an IANA zone with its UTC
-// offset; it sets the quiet hours of notifications (00:00-08:00 there) and is saved at once like the Settings page.
+// offset; it sets the clock of the notification sending windows (v3.2: per kind, set by administrators) and is saved at once like the Settings page.
 // What was typed survives a redraw and is forgotten when the page is left or the person signs in again.
 import '../styles/settings.css';
 import '../styles/profile.css';

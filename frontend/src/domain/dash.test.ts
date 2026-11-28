@@ -107,22 +107,23 @@ const numBox = (p: { numX: number; numY: number; rank: number }): Box2 => {
   return { x: p.numX - px * 0.35, y: p.numY - px * 0.75, w: px * 0.7, h: px * 0.75 };
 };
 
-test('boardLayout: a downward parabola, places left to right 4, 2, 1, 3, 5, place 1 highest', () => {
+test('boardLayout: the skeleton shape (no counts): places left to right 4, 2, 1, 3, 5, place 1 highest', () => {
   for (const w of [270, 330, 510]) {
     const lay = boardLayout(w);
     const at = (rank: number) => lay.places.find((p) => p.rank === rank)!;
     assert.deepEqual([...lay.places].sort((a, b) => a.x - b.x).map((p) => p.rank), [4, 2, 1, 3, 5]);
     assert.ok(at(1).y < at(2).y && at(2).y < at(4).y, 'place 1 is the vertex, 4 / 5 lowest');
-    assert.equal(at(2).y, at(3).y);
-    assert.equal(at(4).y, at(5).y);
+    assert.ok(Math.abs(at(2).y - at(3).y) < 1e-9);
+    assert.ok(Math.abs(at(4).y - at(5).y) < 1e-9);
     assert.ok(at(1).r > at(2).r, 'place 1 has the bigger dot');
     // Symmetric about the middle
     assert.ok(Math.abs(at(2).x + at(3).x - w) < 1e-9 && Math.abs(at(4).x + at(5).x - w) < 1e-9);
     // The curve: highest in the middle, falling to both sides, inside the board
     const ys = lay.curve.map((c) => c.y);
-    const mid = Math.floor(ys.length / 2);
-    assert.equal(Math.min(...ys), ys[mid]);
-    for (let i = 1; i <= mid; i++) assert.ok(ys[mid - i]! >= ys[mid - i + 1]! && ys[mid + i]! >= ys[mid + i - 1]!);
+    const mid = ys.indexOf(Math.min(...ys));
+    assert.ok(Math.abs(lay.curve[mid]!.x - w / 2) < 6, 'the peak is in the middle');
+    for (let i = 1; i <= mid; i++) assert.ok(ys[mid - i]! >= ys[mid - i + 1]! - 1e-6);
+    for (let i = mid + 1; i < ys.length; i++) assert.ok(ys[i]! >= ys[i - 1]! - 1e-6);
     assert.ok(lay.curve.every((c) => c.x >= 0 && c.x <= lay.w && c.y >= 0 && c.y <= lay.h));
   }
 });
@@ -158,26 +159,25 @@ test('boardLayout: tap targets are >= 44 x 44, never overlap and stay on the boa
   }
 });
 
-test('boardLayout: labels and numbers stay on the board, apart from each other, the dots and the chalk line', () => {
-  for (const [name, labels] of Object.entries(LONG)) {
-    for (const w of WIDTHS) {
-      const lay = boardLayout(w, labels);
+/** The label / number / line rules of one layout (`name` says which case failed) */
+function checkRules(lay: ReturnType<typeof boardLayout>, labels: Record<number, string>, name: string): void {
+  {
       const boxes: [string, Box2][] = [];
       for (const p of lay.places) {
         assert.equal(p.labelBox.w, labelWidth(labels[p.rank]!, p.labelPx));
         assert.ok(LABEL_SIZES.includes(p.labelPx));
         boxes.push([`label ${p.rank}`, p.labelBox], [`number ${p.rank}`, numBox(p)]);
       }
-      for (const [n, b] of boxes) assert.ok(within(b, lay.w, lay.h), `${name} ${w}: ${n} on the board`);
+      for (const [n, b] of boxes) assert.ok(within(b, lay.w, lay.h), `${name}: ${n} on the board`);
       for (let i = 0; i < boxes.length; i++) {
         for (let j = i + 1; j < boxes.length; j++) {
-          assert.ok(!hit(boxes[i]![1], boxes[j]![1]), `${name} ${w}: ${boxes[i]![0]} / ${boxes[j]![0]}`);
+          assert.ok(!hit(boxes[i]![1], boxes[j]![1]), `${name}: ${boxes[i]![0]} / ${boxes[j]![0]}`);
         }
       }
       // No text on any dot (the dot plus the ring drawn around a picked one, radius r + 8)
       for (const p of lay.places) {
         const ring = { x: p.x - p.r - 8, y: p.y - p.r - 8, w: 2 * (p.r + 8), h: 2 * (p.r + 8) };
-        for (const [n, b] of boxes) assert.ok(!hit(ring, b), `${name} ${w}: ${n} on the ring of ${p.rank}`);
+        for (const [n, b] of boxes) assert.ok(!hit(ring, b), `${name}: ${n} on the ring of ${p.rank}`);
       }
       // The chalk line keeps 3 px clear of every place number
       for (let i = 0; i + 1 < lay.curve.length; i++) {
@@ -186,7 +186,7 @@ test('boardLayout: labels and numbers stay on the board, apart from each other, 
           const x = a.x + ((b.x - a.x) * k) / 10, y = a.y + ((b.y - a.y) * k) / 10;
           for (const p of lay.places) {
             const nb = numBox(p);
-            assert.ok(!(x > nb.x - 3 && x < nb.x + nb.w + 3 && y > nb.y - 3 && y < nb.y + nb.h + 3), `${name} ${w}: curve near number ${p.rank}`);
+            assert.ok(!(x > nb.x - 3 && x < nb.x + nb.w + 3 && y > nb.y - 3 && y < nb.y + nb.h + 3), `${name}: curve near number ${p.rank}`);
           }
         }
       }
@@ -197,8 +197,111 @@ test('boardLayout: labels and numbers stay on the board, apart from each other, 
           const x = a.x + ((b.x - a.x) * k) / 10, y = a.y + ((b.y - a.y) * k) / 10;
           for (const p of lay.places) {
             const lb = p.labelBox;
-            assert.ok(!(x > lb.x && x < lb.x + lb.w && y > lb.y && y < lb.y + lb.h), `${name} ${w}: curve through label ${p.rank}`);
+            assert.ok(!(x > lb.x && x < lb.x + lb.w && y > lb.y && y < lb.y + lb.h), `${name}: curve through label ${p.rank}`);
           }
+        }
+      }
+
+  }
+}
+
+test('boardLayout: labels and numbers stay on the board, apart from each other, the dots and the chalk line', () => {
+  for (const [name, labels] of Object.entries(LONG)) {
+    for (const w of WIDTHS) checkRules(boardLayout(w, labels), labels, `${name} ${w}`);
+  }
+});
+
+const missLabel = (n: number): string => `${n} misses`;
+const PATTERNS: Record<string, number[]> = {
+  '4,3,2,2,1': [4, 3, 2, 2, 1], '9,9,9,9,9': [9, 9, 9, 9, 9], '9,1,1,1,1': [9, 1, 1, 1, 1], '5,4': [5, 4], '1 place': [3],
+  '9,8,7,6,5': [9, 8, 7, 6, 5], '99,10,3,2,1': [99, 10, 3, 2, 1], '2,2,1,1,1': [2, 2, 1, 1, 1], '8,8,2,2,2': [8, 8, 2, 2, 2],
+  '100,100,100,1,1': [100, 100, 100, 1, 1], '7,5,5,5,1': [7, 5, 5, 5, 1], '3 places 3,3,1': [3, 3, 1], '4 places 6,5,5,2': [6, 5, 5, 2],
+  '100,2,2,1,1': [100, 2, 2, 1, 1], '50,49,1,1,1': [50, 49, 1, 1, 1], '2 places 7,7': [7, 7], '5,0,0': [5, 0, 0],
+};
+const countsOf = (list: number[]): Record<number, number> => Object.fromEntries(list.map((n, i) => [i + 1, n]));
+
+test('boardLayout: heights follow the counts (more misses = higher, equal counts = equal height, place 1 never lower)', () => {
+  for (const [name, list] of Object.entries(PATTERNS)) {
+    for (const w of [270, 330, 510]) {
+      const labels = Object.fromEntries(list.map((n, i) => [i + 1, missLabel(n)]));
+      const lay = boardLayout(w, labels, countsOf(list));
+      assert.equal(lay.places.length, list.length, `${name}: one place per count`);
+      const xs = [...lay.places].sort((a, b) => a.x - b.x).map((p) => p.rank);
+      assert.deepEqual(xs, [4, 2, 1, 3, 5].filter((r) => r <= list.length), `${name}: slots`);
+      // Log scale filling the board: the fewest misses at 0.15 of the depth, the most at the top (all equal: all at the top)
+      const lo = Math.log(1 + Math.min(...list)), hi = Math.log(1 + Math.max(...list));
+      for (const p of lay.places) {
+        const f = hi === lo ? 1 : 0.15 + 0.85 * ((Math.log(1 + list[p.rank - 1]!) - lo) / (hi - lo));
+        const want = 36 + (lay.h - 38 - 36) * (1 - f);
+        assert.ok(Math.abs(p.y - want) < 1e-9, `${name} ${w}: place ${p.rank} height`);
+      }
+      for (const p of lay.places) for (const q of lay.places) {
+        if (list[p.rank - 1]! === list[q.rank - 1]!) assert.equal(p.y, q.y, `${name}: equal counts, equal height`);
+        else if (list[p.rank - 1]! > list[q.rank - 1]!) assert.ok(p.y < q.y, `${name}: place ${p.rank} higher than ${q.rank}`);
+      }
+      assert.ok(lay.places.every((p) => lay.places[0]!.y <= p.y), `${name}: place 1 highest`);
+      // The curve runs through every point, a little past the outer ones, and stays on the board
+      for (const p of lay.places) {
+        // The curve's height at the point's x (linear between samples) is the point's height
+        const i = lay.curve.findIndex((c) => c.x >= p.x);
+        const a = lay.curve[Math.max(0, i - 1)]!, b = lay.curve[i]!;
+        const yAt = b.x === a.x ? b.y : a.y + ((b.y - a.y) * (p.x - a.x)) / (b.x - a.x);
+        assert.ok(Math.abs(yAt - p.y) < 1.5, `${name} ${w}: curve passes place ${p.rank} (${yAt} vs ${p.y})`);
+      }
+      const xsAll = lay.places.map((p) => p.x);
+      assert.ok(lay.curve[0]!.x < Math.min(...xsAll) && lay.curve[lay.curve.length - 1]!.x > Math.max(...xsAll));
+      assert.ok(lay.curve.every((c) => c.x >= 0 && c.x <= lay.w && c.y >= 0 && c.y <= lay.h));
+      // Between two neighbouring points the line never leaves the band they span (no overshoot)
+      const sorted = [...lay.places].sort((a, b) => a.x - b.x);
+      for (let i = 0; i + 1 < sorted.length; i++) {
+        const a = sorted[i]!, b = sorted[i + 1]!;
+        for (const c of lay.curve) if (c.x >= a.x && c.x <= b.x) {
+          assert.ok(c.y >= Math.min(a.y, b.y) - 1e-6 && c.y <= Math.max(a.y, b.y) + 1e-6, `${name} ${w}: no overshoot`);
+        }
+      }
+    }
+  }
+});
+
+test('boardLayout: exact heights on the log scale (100,2,2,1,1 and 4,3,2,2,1 on a 200 px phone board)', () => {
+  // depth = 200 - 38 - 36 = 126; y = 36 + 126 * (1 - (0.15 + 0.85 * h))
+  const yOf = (h: number): number => 36 + 126 * (1 - (0.15 + 0.85 * h));
+  const cases: [number[], number[]][] = [
+    [[100, 2, 2, 1, 1], [1, Math.log(3 / 2) / Math.log(101 / 2), Math.log(3 / 2) / Math.log(101 / 2), 0, 0]],
+    [[4, 3, 2, 2, 1], [1, Math.log(2) / Math.log(5 / 2), Math.log(3 / 2) / Math.log(5 / 2), Math.log(3 / 2) / Math.log(5 / 2), 0]],
+  ];
+  for (const [list, hs] of cases) {
+    const lay = boardLayout(330, {}, countsOf(list));
+    assert.equal(lay.h, 200);
+    for (const p of lay.places) assert.ok(Math.abs(p.y - yOf(hs[p.rank - 1]!)) < 1e-9, `${list}: place ${p.rank} at ${p.y}`);
+  }
+  // The fewest misses stand at 0.15 of the depth (y = 143.1), the most at the top (y = 36)
+  const lay = boardLayout(330, {}, countsOf([100, 2, 2, 1, 1]));
+  assert.ok(Math.abs(lay.places.find((p) => p.rank === 1)!.y - 36) < 1e-9);
+  assert.ok(Math.abs(lay.places.find((p) => p.rank === 5)!.y - 143.1) < 1e-9);
+});
+
+test('boardLayout: with every count equal the points share the top height', () => {
+  const lay = boardLayout(300, {}, countsOf([9, 9, 9, 9, 9]));
+  assert.ok(lay.places.every((p) => p.y === 36));
+  assert.ok(lay.curve.every((c) => Math.abs(c.y - 36) < 1e-9));
+});
+
+test('boardLayout: label, number, target and line rules hold for every count pattern, width and label language', () => {
+  for (const [name, list] of Object.entries(PATTERNS)) {
+    for (const [lang, mk] of Object.entries({ en: missLabel, zh: (n: number) => `错 ${n} 次`, ja: (n: number) => `${n} 回`, huge: (n: number) => `${n}99 misses` })) {
+      for (const w of WIDTHS) {
+        const labels = Object.fromEntries(list.map((n, i) => [i + 1, mk(n)]));
+        const lay = boardLayout(w, labels, countsOf(list));
+        checkRules(lay, labels, `${name} ${lang} ${w}`);
+        // Every label reads as its own dot's: its middle is nearer to that dot than to any other
+        if (lang !== 'huge') for (const p of lay.places) {
+          const mx = p.labelBox.x + p.labelBox.w / 2, my = p.labelBox.y + p.labelBox.h / 2, own = Math.hypot(mx - p.x, my - p.y);
+          for (const q of lay.places) if (q.rank !== p.rank) assert.ok(Math.hypot(mx - q.x, my - q.y) >= own, `${name} ${lang} ${w}: label ${p.rank} nearer to ${q.rank}`);
+        }
+        for (const p of lay.places) {
+          assert.ok(p.target.w >= 44 && p.target.h >= 44 && within(p.target, lay.w, lay.h), `${name} ${lang} ${w}: target ${p.rank}`);
+          for (const q of lay.places) if (p.rank < q.rank) assert.ok(!hit(p.target, q.target), `${name} ${lang} ${w}: targets ${p.rank} / ${q.rank}`);
         }
       }
     }

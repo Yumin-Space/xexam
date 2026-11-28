@@ -79,7 +79,7 @@ export function podiumOrder<T extends { rank: number }>(rows: readonly T[]): T[]
   return out;
 }
 
-// ---------------------------------------------------------------- the chalk parabola (v2.6, replaces the podium blocks)
+// ---------------------------------------------------------------- the chalk curve (v2.6 parabola; v3.2 heights by count)
 
 /** Height of the board: phones / wider boards (px) */
 export const BOARD_H_PHONE = 200;
@@ -106,12 +106,12 @@ export interface Box2 {
 
 export interface CurvePlace {
   rank: number;
-  /** The point on the parabola */
+  /** The point (its height follows the miss count) */
   x: number;
   y: number;
   /** Dot radius (place 1 a little bigger) */
   r: number;
-  /** Baseline of the place number above the dot, centred on numX (the edge places lean outward, off the rising arm) */
+  /** Baseline of the place number above the dot, centred on numX (centred, or leaning a few px off the line) */
   numY: number;
   numX: number;
   /** Anchor point, text-anchor and baseline of the misses label */
@@ -129,9 +129,9 @@ export interface CurvePlace {
 export interface BoardLayout {
   w: number;
   h: number;
-  /** The parabola itself (sampled), drawn whether or not every place exists */
+  /** The smooth chalk curve through the existing points (sampled), a little longer than the outer points */
   curve: { x: number; y: number }[];
-  /** One entry per place 1..5 (the page draws only the existing ones; positions never move) */
+  /** One entry per existing place, by rank */
   places: CurvePlace[];
 }
 
@@ -153,99 +153,241 @@ export function labelWidth(text: string, px: number): number {
 
 const PARA_TOP = 36;
 const PARA_BOTTOM_GAP = 38;
-/** The curve runs a little past the outer points so it reads as a function, not a polyline */
-const PARA_DX_MAX = 1.04;
+/** The height fraction of the fewest misses (the most stand at 1): low, but with room under the dot for its label */
+export const HEIGHT_FLOOR = 0.15;
+/** The curve runs a little past the outer points so it reads as a function, not a polyline (fraction of the half width) */
+const PARA_DX_MAX = 0.04;
+
+/** The counts the loading skeleton (and a call without counts) uses: all five places, the old parabola shape */
+const SKELETON_COUNTS: Readonly<Record<number, number>> = { 1: 4, 2: 3, 3: 3, 4: 0, 5: 0 };
 
 /**
- * Geometry of the board for a width: a downward-opening parabola y = top + depth * u^2 with u in [-1, 1] across the five
- * slots; the slots stand left to right as 4, 2, 1, 3, 5 (place 1 at the vertex, 2 / 3 at u = -/+0.5, 4 / 5 at u = -/+1).
- * `labels[rank]` is the misses label of each place (for the width guess); missing labels count as empty.
+ * A smooth curve through the knots (x strictly rising): a monotone cubic Hermite spline (Fritsch-Carlson), so it never
+ * overshoots between two points and is flat at a local extreme. It runs `ext` px past each outer knot along the end tangent,
+ * sampled about every `step` px, and stays between yMin and yMax.
  */
-export function boardLayout(width: number, labels: Readonly<Record<number, string>> = {}): BoardLayout {
+function smoothCurve(kx: number[], ky: number[], ext: number, step: number, yMin: number, yMax: number): { x: number; y: number }[] {
+  const n = kx.length;
+  const clampY = (y: number): number => Math.min(yMax, Math.max(yMin, y));
+  if (n === 0) return [];
+  const d: number[] = [];
+  for (let i = 0; i + 1 < n; i++) d.push((ky[i + 1]! - ky[i]!) / (kx[i + 1]! - kx[i]!));
+  const m: number[] = new Array<number>(n).fill(0);
+  m[0] = n > 1 ? d[0]! : 0;
+  m[n - 1] = n > 1 ? d[n - 2]! : 0;
+  for (let i = 1; i + 1 < n; i++) m[i] = d[i - 1]! * d[i]! <= 0 ? 0 : (d[i - 1]! + d[i]!) / 2;
+  for (let i = 0; i + 1 < n; i++) {
+    if (d[i] === 0) { m[i] = 0; m[i + 1] = 0; continue; }
+    const a = m[i]! / d[i]!, b = m[i + 1]! / d[i]!, s = a * a + b * b;
+    if (s > 9) { const t = 3 / Math.sqrt(s); m[i] = t * a * d[i]!; m[i + 1] = t * b * d[i]!; }
+  }
+  const at = (x: number): number => {
+    if (x <= kx[0]!) return ky[0]! + m[0]! * (x - kx[0]!);
+    if (x >= kx[n - 1]!) return ky[n - 1]! + m[n - 1]! * (x - kx[n - 1]!);
+    let i = 0;
+    while (x > kx[i + 1]!) i++;
+    const hh = kx[i + 1]! - kx[i]!, t = (x - kx[i]!) / hh, t2 = t * t, t3 = t2 * t;
+    return (2 * t3 - 3 * t2 + 1) * ky[i]! + (t3 - 2 * t2 + t) * hh * m[i]! + (-2 * t3 + 3 * t2) * ky[i + 1]! + (t3 - t2) * hh * m[i + 1]!;
+  };
+  const x0 = kx[0]! - ext, x1 = kx[n - 1]! + ext;
+  const count = Math.max(8, Math.ceil((x1 - x0) / step));
+  const out: { x: number; y: number }[] = [];
+  for (let i = 0; i <= count; i++) {
+    const x = x0 + ((x1 - x0) * i) / count;
+    out.push({ x, y: clampY(at(x)) });
+  }
+  return out;
+}
+
+const boxHit = (a: Box2, b: Box2): boolean => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+/**
+ * Geometry of the board for a width. The five slots stand left to right as 4, 2, 1, 3, 5 (place 1 in the middle); the HEIGHT of
+ * each point follows its miss count on a log scale that fills the board: h = (ln(1+c) - ln(1+min)) / (ln(1+max) - ln(1+min)),
+ * drawn at the fraction f = 0.15 + 0.85 * h of the depth (y = top + depth * (1 - f)), so the most misses stand at the top, the
+ * fewest low with room left for their label, one large count does not squash the rest into a needle, equal counts stand
+ * equally high and place 1 is never lower than another; with every count equal all stand at the top. The chalk line is a
+ * smooth curve through the points.
+ * `counts[rank]` is the miss count of each existing place (omitted: the five-place skeleton shape; a rank missing from
+ * `counts` has no place and is not returned). `labels[rank]` is the misses label of each place (for the width guess).
+ */
+export function boardLayout(
+  width: number,
+  labels: Readonly<Record<number, string>> = {},
+  counts: Readonly<Record<number, number>> = SKELETON_COUNTS,
+): BoardLayout {
   const w = Math.max(200, Math.round(width));
   const h = w >= BOARD_WIDE_FROM ? BOARD_H_WIDE : BOARD_H_PHONE;
   const pad = Math.max(32, Math.round(w * 0.11));
   const cx = w / 2;
   const half = cx - pad;
   const depth = h - PARA_BOTTOM_GAP - PARA_TOP;
-  const yAt = (u: number): number => PARA_TOP + depth * u * u;
-  const curve: { x: number; y: number }[] = [];
-  const steps = 24;
-  for (let i = 0; i <= steps; i++) {
-    const u = -PARA_DX_MAX + (2 * PARA_DX_MAX * i) / steps;
-    curve.push({ x: cx + u * half, y: Math.min(h - 4, yAt(u)) });
-  }
-  // Where each label goes so the chalk line never runs through it:
-  // - place 1: under the vertex, between the arms (centred, kept on the board, a step smaller when long);
-  // - places 2 / 3: beside the dot on the outer side (the arm falls away below it there); a long label first gets a
-  //   smaller font, and only if it still does not fit it hangs under the dot on the inner side;
-  // - places 4 / 5: beside the dot on the inner side (the arm rises away above it there), never past the middle.
-  const fit = (text: string, room: number): { px: number; lw: number } | null => {
-    for (const px of LABEL_SIZES) {
-      const lw = labelWidth(text, px);
-      if (lw <= room) return { px, lw };
-    }
-    return null;
-  };
-  const places = PODIUM_ORDER.map((rank, slot): CurvePlace => {
+  const slots = PODIUM_ORDER.map((rank, slot) => ({ rank, slot })).filter((s) => counts[s.rank] !== undefined);
+  const logOf = (rank: number): number => Math.log1p(Math.max(0, counts[rank]!));
+  const logs = slots.map((s) => logOf(s.rank));
+  const lo = Math.min(...logs), span = Math.max(...logs) - lo;
+  const pts = slots.map(({ rank, slot }) => {
     const u = (slot - 2) / 2;
-    const side = Math.sign(u);                 // -1 left arm, 0 vertex, 1 right arm
-    const x = cx + u * half, y = yAt(u);
-    const r = rank === 1 ? 7 : 5;
-    const text = labels[rank] ?? '';
-    const gap = r + 12;
-    let labelX: number, labelY: number, anchor: CurvePlace['anchor'];
-    let px = LABEL_PX, lw = labelWidth(text, LABEL_PX);
-    let beside = false;
-    if (side === 0) {
-      // Between the rings that places 2 and 3 get when picked (radius 5 + 8), a step smaller when long
-      const f = fit(text, 2 * (half / 2 - 5 - 8 - 3));
-      const last = LABEL_SIZES[LABEL_SIZES.length - 1]!;
-      ({ px, lw } = f ?? { px: last, lw: labelWidth(text, last) });
-      labelX = Math.min(w - lw / 2 - 4, Math.max(lw / 2 + 4, x));
-      labelY = y + r + 23;
-      anchor = 'middle';
-    } else {
-      const outer = Math.abs(u) < 1;
-      // Room from the dot's side to the board edge (outer) or to just short of the middle (inner)
-      const room = outer ? (side < 0 ? x - gap - 4 : w - 4 - x - gap) : (side < 0 ? cx - 3 - x - gap : x - gap - cx - 3);
-      const f = fit(text, room);
-      if (f) {
-        ({ px, lw } = f);
-        beside = true;
-        labelX = x + (outer ? side : -side) * gap;
-        labelY = y + 4;
-        anchor = (outer ? side < 0 : side > 0) ? 'end' : 'start';
-      } else {
-        labelX = x - side * 2;
-        labelY = y + r + 20;                   // clear of the ring a picked dot gets
-        anchor = side < 0 ? 'start' : 'end';
+    const f = span > 0 ? HEIGHT_FLOOR + (1 - HEIGHT_FLOOR) * ((logOf(rank) - lo) / span) : 1;
+    return { rank, u, x: cx + u * half, y: PARA_TOP + depth * (1 - f) };
+  });
+  const ordered = [...pts].sort((a, b) => a.x - b.x);
+  const curve = smoothCurve(
+    ordered.map((p) => p.x), ordered.map((p) => p.y),
+    ordered.length === 1 ? half / 2 : PARA_DX_MAX * half, 6, 4, h - 4,
+  );
+  // The curve sampled about every 1.5 px for the collision tests below
+  const dense: { x: number; y: number }[] = [];
+  for (let i = 0; i + 1 < curve.length; i++) {
+    const a = curve[i]!, b = curve[i + 1]!;
+    const k = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / 1.5));
+    for (let j = 0; j < k; j++) dense.push({ x: a.x + ((b.x - a.x) * j) / k, y: a.y + ((b.y - a.y) * j) / k });
+  }
+  if (curve.length) dense.push(curve[curve.length - 1]!);
+  // (the samples are 1.5 px apart, so the clearance is checked 1 px wider than asked)
+  const touchesCurve = (b: Box2, clear: number): boolean => {
+    const gap = clear + 1;
+    return dense.some((p) => p.x > b.x - gap && p.x < b.x + b.w + gap && p.y > b.y - gap && p.y < b.y + b.h + gap);
+  };
+  const offBoard = (b: Box2, margin: number): boolean => b.x < margin || b.y < 0 || b.x + b.w > w - margin || b.y + b.h > h;
+
+  const radius = (rank: number): number => (rank === 1 ? 7 : 5);
+  const rings: Box2[] = pts.map((p) => {
+    const rr = radius(p.rank) + 8;
+    return { x: p.x - rr, y: p.y - rr, w: 2 * rr, h: 2 * rr };
+  });
+  const numBoxAt = (rank: number, x: number, y: number): Box2 => {
+    const px = rank === 1 ? NUM1_PX : NUM_PX;
+    return { x: x - px * 0.35, y: y - px * 0.75, w: px * 0.7, h: px * 0.75 };
+  };
+
+  // The place numbers: above the dot, centred when the line allows, else leaning outward (then inward) a few px; as a last
+  // resort under the dot
+  const nums = new Map<number, { x: number; y: number; box: Box2 }>();
+  for (const p of pts) {
+    const r = radius(p.rank), side = Math.sign(p.u) || 1;
+    const tries: [number, number][] = [0, 5, 9, 14, -5, -9, -14].map((dx) => [p.x + side * dx, p.y - r - 11]);
+    tries.push([p.x, p.y + r + 20], [p.x + side * 8, p.y + r + 20], [p.x - side * 8, p.y + r + 20]);
+    let best = tries[0]!, bestScore = Infinity;
+    for (const [nx, ny] of tries) {
+      const b = numBoxAt(p.rank, nx, ny);
+      let score = offBoard(b, 0) ? 100 : 0;
+      if (touchesCurve(b, 3)) score += 1;
+      for (const ring of rings) if (boxHit(ring, b)) score += 1;
+      if (score < bestScore) { bestScore = score; best = [nx, ny]; }
+      if (score === 0) break;
+    }
+    nums.set(p.rank, { x: best[0], y: best[1], box: numBoxAt(p.rank, best[0], best[1]) });
+  }
+
+  // The misses labels, one place at a time (rank 1 first). Candidates in order of preference: centred under the dot, beside
+  // it (outer side, then inner side), slid under it; then one and two lines lower, then above the dot's shoulders. Each tier
+  // is tried at 12, then 11, then 10 px. A candidate is clean when it stays on the board, off the chalk line, the dots'
+  // rings, every place number and every label already placed, and reads as its own dot's; if none is clean the one with
+  // the fewest clashes wins.
+  type Cand = { dx: number; dy: number; anchor: CurvePlace['anchor']; beside: boolean };
+  const nearerOther = (p: { rank: number; x: number; y: number }, b: Box2): boolean => {
+    const mx = b.x + b.w / 2, my = b.y + b.h / 2;
+    const own = Math.hypot(mx - p.x, my - p.y);
+    return pts.some((q) => q.rank !== p.rank && Math.hypot(mx - q.x, my - q.y) < own);
+  };
+  const placeLabels = (order: typeof pts): { places: CurvePlace[]; besideOf: Map<number, boolean>; score: number } => {
+  const labelBoxes: Box2[] = [];
+  const besideOf = new Map<number, boolean>();
+  const places: CurvePlace[] = [];
+  let total = 0;
+  for (const p of order) {
+    const r = radius(p.rank), side = Math.sign(p.u), gap = r + 12;
+    const text = labels[p.rank] ?? '';
+    const o = side || 1;                                     // the outward direction (place 1: right first)
+    const beside: Cand[] = [
+      { dx: o * gap, dy: 4, anchor: o < 0 ? 'end' : 'start', beside: true },
+      { dx: -o * gap, dy: 4, anchor: o < 0 ? 'start' : 'end', beside: true },
+    ];
+    const under = (line: number): Cand[] => {
+      const dy = r + line + (p.rank === 1 ? 3 : 0);
+      // Centred under the dot, else slid a little (inward first) when a neighbour's label or the line is in the way
+      const c: Cand[] = [0, -o * 8, o * 8, -o * 16, o * 16, -o * 24, o * 24].map((dx) => ({ dx, dy, anchor: 'middle' as const, beside: false }));
+      c.push({ dx: -side * 2 || 2, dy, anchor: side < 0 ? 'start' : 'end', beside: false });
+      c.push({ dx: side * 2 || -2, dy, anchor: side < 0 ? 'end' : 'start', beside: false });
+      return c;
+    };
+    // Above the dot's shoulders (beside the number): where a narrow peak leaves no room under or beside the dot
+    const above: Cand[] = [
+      { dx: o * gap, dy: -r - 6, anchor: o < 0 ? 'end' : 'start', beside: false },
+      { dx: -o * gap, dy: -r - 6, anchor: o < 0 ? 'start' : 'end', beside: false },
+    ];
+    // Tiers, nearest spots first; inside a tier every spot is tried at the full size before any spot at a smaller one (one
+    // board should not mix sizes when a full-size spot nearby is clean)
+    // Centred under the dot reads best (like a chart's value), then beside it, then slid under it
+    const near = under(20);
+    const tiers: Cand[][] = [[near[0]!, ...beside, ...near.slice(1)], under(34), above, under(48)];
+    const num = nums.get(p.rank)!;
+    let best: { cand: Cand; px: number; box: Box2; lx: number; ly: number } | null = null, bestScore = Infinity;
+    search: for (const tier of tiers) {
+      for (const px of LABEL_SIZES) {
+        for (const cand of tier) {
+          const lw = labelWidth(text, px);
+          const lx = p.x + cand.dx, ly = p.y + cand.dy;
+          const left = cand.anchor === 'start' ? lx : cand.anchor === 'end' ? lx - lw : lx - lw / 2;
+          const box = { x: left, y: ly - px + 2, w: lw, h: px + 2 };
+          let score = offBoard(box, 2) ? 100 : 0;
+          if (touchesCurve(box, 2)) score += 1;
+          for (const ring of rings) if (boxHit(ring, box)) score += 1;
+          for (const q of nums.values()) if (boxHit({ x: q.box.x - 1, y: q.box.y - 1, w: q.box.w + 2, h: q.box.h + 2 }, box)) score += 1;
+          for (const lb of labelBoxes) if (boxHit({ x: lb.x - 2, y: lb.y - 1, w: lb.w + 4, h: lb.h + 2 }, box)) score += 1;
+          // A label must read as its own dot's: its middle nearer to that dot than to any other (two "1 miss" side by side
+          // between two dots would be ambiguous); a light penalty, so it never wins over a real clash
+          if (nearerOther(p, box)) score += 0.01;
+          if (score < bestScore) { bestScore = score; best = { cand, px, box, lx, ly }; }
+          if (score === 0) break search;
+        }
       }
     }
-    const left = anchor === 'start' ? labelX : anchor === 'end' ? labelX - lw : labelX - lw / 2;
-    const labelBox = { x: left, y: labelY - px + 2, w: lw, h: px + 2 };
-    // The tap target: 44 px around the dot, widened over a label beside it (places 2-5) so a tap on the words picks too,
-    // but never past the middle of the board (the other side has its own targets)
-    let tx0 = x - TARGET_W / 2, tx1 = x + TARGET_W / 2;
-    if (beside) {
-      tx0 = Math.min(tx0, labelBox.x - 2);
-      tx1 = Math.max(tx1, labelBox.x + lw + 2);
-      if (side < 0) tx1 = Math.min(tx1, Math.max(x + TARGET_W / 2, cx - 1));
-      else tx0 = Math.max(tx0, Math.min(x - TARGET_W / 2, cx + 1));
-    }
-    tx0 = Math.max(0, tx0);
-    tx1 = Math.min(w, tx1);
-    return {
-      rank, x, y, r, numY: y - r - 11, numX: Math.abs(u) === 1 ? x + side * 4 : x, labelX, labelY, anchor, labelPx: px, labelBox,
-      target: { x: tx0, y: y - TARGET_UP, w: tx1 - tx0, h: TARGET_UP + TARGET_DOWN },
-    };
-  }).sort((a, b) => a.rank - b.rank);
-  // Two labels hanging under places 2 and 3 could meet in the middle: the right one then hangs one line lower
-  const [p2, p3] = [places[1]!, places[2]!];
-  if (p2.labelBox.x + p2.labelBox.w > p3.labelBox.x && p2.labelY === p3.labelY && p2.anchor !== 'end' && p3.anchor !== 'start') {
-    p3.labelY += LABEL_PX + 3;
-    p3.labelBox = { ...p3.labelBox, y: p3.labelBox.y + LABEL_PX + 3 };
+    const b = best!;
+    total += bestScore;
+    labelBoxes.push(b.box);
+    besideOf.set(p.rank, b.cand.beside);
+    places.push({
+      rank: p.rank, x: p.x, y: p.y, r, numY: num.y, numX: num.x,
+      labelX: b.lx, labelY: b.ly, anchor: b.cand.anchor, labelPx: b.px, labelBox: b.box,
+      target: { x: 0, y: 0, w: 0, h: 0 },
+    });
   }
+  return { places, besideOf, score: total };
+  };
+  // The greedy pass depends on the order, so a few orders are tried (the first clean one wins, else the fewest clashes)
+  const orders = [[...pts].sort((a, b) => a.rank - b.rank), ordered, [...ordered].reverse(), [...pts].sort((a, b) => b.rank - a.rank)];
+  let chosen = placeLabels(orders[0]!);
+  for (const o of orders.slice(1)) {
+    if (chosen.score === 0) break;
+    const r = placeLabels(o);
+    if (r.score < chosen.score) chosen = r;
+  }
+  const { places, besideOf } = chosen;
+
+  // The tap targets: 44 px around the dot, widened over a label beside it so a tap on the words picks too, but never into
+  // another place's target (clamped one place at a time)
+  const targets = new Map<number, Box2>();
+  for (const q of places) {
+    const x0 = Math.max(0, q.x - TARGET_W / 2), x1 = Math.min(w, q.x + TARGET_W / 2);
+    targets.set(q.rank, { x: x0, y: q.y - TARGET_UP, w: x1 - x0, h: TARGET_UP + TARGET_DOWN });
+  }
+  for (const q of places) {
+    let t = targets.get(q.rank)!;
+    if (besideOf.get(q.rank)) {
+      let x0 = Math.max(0, Math.min(t.x, q.labelBox.x - 2)), x1 = Math.min(w, Math.max(t.x + t.w, q.labelBox.x + q.labelBox.w + 2));
+      for (const [rk, o2] of targets) {
+        if (rk === q.rank || o2.y >= t.y + t.h || t.y >= o2.y + o2.h) continue;
+        if (o2.x >= t.x + t.w) x1 = Math.min(x1, o2.x);
+        else if (o2.x + o2.w <= t.x) x0 = Math.max(x0, o2.x + o2.w);
+      }
+      t = { ...t, x: x0, w: x1 - x0 };
+      targets.set(q.rank, t);
+    }
+    q.target = t;
+  }
+  places.sort((a, b) => a.rank - b.rank);
   return { w, h, curve, places };
 }
 

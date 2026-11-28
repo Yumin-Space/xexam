@@ -12,6 +12,8 @@ const KEYS = [
   'users.push.enabled.label', 'users.push.enabled.desc', 'users.push.required.label', 'users.push.required.desc',
   'users.push.required.needFeature', 'users.push.state', 'users.push.on', 'users.push.off', 'users.act.pushOn', 'users.act.pushOnNone', 'users.act.pushOff',
   'users.push.failed',
+  'users.kinds.title', 'users.kinds.desc', 'users.kinds.remind', 'users.kinds.bank', 'users.kinds.grant', 'users.kinds.version', 'users.kinds.test',
+  'users.kinds.window', 'users.kinds.sep', 'users.kinds.from', 'users.kinds.to', 'users.kinds.allDay', 'users.kinds.nextDay', 'users.kinds.alwaysOn',
 ];
 
 test('every v3.1 notification key exists in en, zh and ja', () => {

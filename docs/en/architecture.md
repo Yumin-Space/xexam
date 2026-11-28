@@ -37,7 +37,7 @@ flowchart TB
 - **Limits, from the outside in**: Nginx limits each client address and each AI session (section 9 of [security.md](security.md)); ai-service then limits the running answers per user and the model calls at once for the whole instance, and since v1.0 the per-user request caps (5 a minute, 20 an hour, 100 a day; administrators are exempt by default since v1.3, `callsAdminsExempt`, but still counted in usage; section 5). These limits protect the server and the provider bill; they are not access control.
 - The browser talks to the backend only through REST (see [api.md](api.md)). Every route except `/api/info`, `/api/auth/state` and signing in needs a session. The frontend has no database access and makes no decisions such as "can this import be done" or "may this user see this bank": the backend decides, the frontend only shows.
 - Everything the main app keeps lives in the backend's data directory (`/data` in Docker): the database `xexam.db` (users, questions, study records, settings), while the backend runs its `xexam.db-wal` and `xexam.db-shm` files, and, after an upgrade, the folder `backups/` with the copy written before the schema migration. Everything of AI lives in ai-service's own data directory (`/data` in its container, the volume `xexam_ai_data`): `xexam-ai.db` with its `-wal` / `-shm` files and the key file `secret.key`.
-- **Notifications (v3.1)**: the backend decides *what* to send and *to whom* (the queue, the triggers, the quiet hours, the texts), encrypts every message (RFC 8291) and signs the request (RFC 8292, VAPID); ai-service, the only container with internet access, **pulls** the ready jobs through `/internal/ai/push/next`, posts them to the push service of the browser maker and reports the result. It never sees the keys or the text, and the backend keeps no internet access. Section 5 and section 7 describe it.
+- **Notifications (v3.1)**: the backend decides *what* to send and *to whom* (the queue, the triggers, the sending windows, the texts), encrypts every message (RFC 8291) and signs the request (RFC 8292, VAPID); ai-service, the only container with internet access, **pulls** the ready jobs through `/internal/ai/push/next`, posts them to the push service of the browser maker and reports the result. It never sees the keys or the text, and the backend keeps no internet access. Section 5 and section 7 describe it.
 
 ## 2. Directory layout
 
@@ -132,7 +132,7 @@ frontend/src/state/      push (the only module that talks to the service worker,
                          unfinished practice or exam)
 frontend/src/components/ guide, guide-art (the phone setup card and its drawings), device-list
 backend/src/push/        vapid (the key file, the JWT), ece (RFC 8291 encryption), allow (the push-service allow-list), texts (notification
-                         texts in en / zh / ja), quiet (quiet hours with time zones), scheduler (triggers and housekeeping)
+                         texts in en / zh / ja), quiet (the per-kind sending windows with time zones), scheduler (triggers and housekeeping)
 backend/src/api/         devices, push, saved, categories
 backend/src/database/store/  devices, push (subscriptions, outbox, saved sessions), categories
 ai-service/src/push/     allow, client (the HTTPS client with the DNS guard), worker (the courier loop)
@@ -218,7 +218,7 @@ A plain user's `user_banks` rows are the existing banks an administrator ticked 
 ### Notifications and the saved-session marker (v3.1)
 
 - Tables: `push_subscriptions` (one per device), `push_outbox` (the queue and a 7-day log) and `saved_sessions` (the marker of an unfinished practice or exam of a browser, which the reminders aim at). Section 4.12 and 4.13 of [database.md](database.md).
-- Two settings per user in `user_settings`: `push` (the account switch, on when missing) and `tz` (the time zone for the quiet hours 00:00–08:00).
+- Two settings per user in `user_settings`: `push` (the account switch, on when missing) and `tz` (the time zone for the sending windows). *(v3.2)* There are no fixed quiet hours: each kind (`remind`, `bank`, `grant`, `version`) has an admin-set sending window and on/off switch in `system_settings` (`push.kind.<kind>.enabled`, `push.kind.<kind>.window`; defaults: remind 08:00–24:00, the others 00:00–24:00).
 
 ## 4. Backend
 
@@ -280,7 +280,7 @@ Every command that opens the database (`serve`, `import`, `migrate-progress`, `r
 
 - `api/devices.rs`, `api/push.rs`, `api/saved.rs` and `api/categories.rs` hold the new routes (section 4 of [api.md](api.md)); the matching store modules are `store/devices.rs`, `store/push.rs` and `store/categories.rs`. Every route still needs a row in the route table and every POST a row in the activity table, as before.
 - **The device** is linked to a session in the session lookup: a session made before v3.1 is linked at the first request that can carry the device cookie safely (sign-in, or a `POST` with an `Origin`). Sign-out, password change and the admin actions run in one transaction, child rows first (section 4.16 of [database.md](database.md)).
-- **`push/`** is the whole push engine except the delivery: `vapid.rs` (the key file `push-vapid.key`, the key id, the ES256 JWT), `ece.rs` (RFC 8291 `aes128gcm` with ring, tested against the RFC's vector), `allow.rs` (which push services an endpoint may point at), `texts.rs` (the notification texts in three languages), `quiet.rs` (the quiet hours 00:00–08:00 in the user's zone) and `scheduler.rs` (a tick every minute that queues bank news and reminders, the version announcement at start, and the hourly clean-up). The handle `Push` in `AppState` wakes the long-polling `push/next` handler.
+- **`push/`** is the whole push engine except the delivery: `vapid.rs` (the key file `push-vapid.key`, the key id, the ES256 JWT), `ece.rs` (RFC 8291 `aes128gcm` with ring, tested against the RFC's vector), `allow.rs` (which push services an endpoint may point at), `texts.rs` (the notification texts in three languages), `quiet.rs` (the per-kind sending windows in the user's zone) and `scheduler.rs` (a tick every minute that queues bank news and reminders, the version announcement at start, and the hourly clean-up). The handle `Push` in `AppState` wakes the long-polling `push/next` handler.
 - **At lease time** (when ai-service asks for jobs) the backend re-checks that the message is still wanted, renders it in the user's language, encrypts it for that subscription and signs the header, so the queue itself holds only language-neutral JSON and no secret. The push key is not in the database, so backups of `xexam.db` never contain it.
 - **Versions**: a new `CODE_VERSION` is announced once by a push to every eligible device at the first start (the highest announced version is kept in `meta`).
 
@@ -619,7 +619,7 @@ sequenceDiagram
     participant C as Courier (ai-service)
     participant P as Push service
     participant D as Device
-    S->>Q: queue a row (language-neutral JSON, quiet hours, time to live)
+    S->>Q: queue a row (language-neutral JSON, sending window, time to live)
     C->>S: POST /internal/ai/push/next (long poll)
     S->>Q: lease due rows, re-check them
     S-->>C: jobs (endpoint, headers, encrypted body)
@@ -632,7 +632,7 @@ sequenceDiagram
 ```
 
 1. **Triggers** (the scheduler's tick every minute, and the routes for a grant and the test button): an unfinished practice or exam (a reminder 3 hours after the last save, then every 3 hours, at most 3), a new or updated bank (to everyone who can see it), banks granted to a user, a new version (once, at the first start), and the test button.
-2. **Queue**: one row per message and subscription, with a topic so a newer message of the same kind replaces a queued older one, a time to live, and `next_at` (held until 08:00 for quiet hours).
+2. **Queue**: one row per message and subscription, with a topic so a newer message of the same kind replaces a queued older one, a time to live, and `next_at` (a message due outside its kind's sending window is held to the window start; the window is checked again at the lease and the time to live is counted from the release; the test notification ignores windows and goes out at once; a disabled kind queues nothing and its queued rows expire). Grant notifications are stored as outbox kind `bank` with `"g":1` in the payload (no schema change).
 3. **Lease**: the courier's poll hands out due rows. Before it does, the backend re-checks that the subscription is still eligible and the message still makes sense (the bank still exists, the practice is still saved on that device), renders the text in the user's language, encrypts it (RFC 8291) and signs the header (RFC 8292).
 4. **Delivery and result**: the courier posts the bytes, and reports the status. 404 / 410 delete the subscription, 5xx and timeouts retry after 30 s, 2 min, 10 min and 1 h, a 429 waits for `Retry-After`.
 5. **On the device** the service worker shows the notification (the tag of its kind replaces the older one) and a tap opens the page; if the app is open, it navigates there.

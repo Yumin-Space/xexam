@@ -809,7 +809,89 @@ def pr3_case(rc, lang, theme, size):
             'POST /api/settings push:false -> 409 push.required for a plain user while required, 200 for an administrator')
 
 
+# ------------------------------------------------------------------------------------------------ W-V312-PK-1
+# v3.2: the "Notification types" card of the push tab: 5 rows, the test row locked on, a kind switch persists, the time
+# selects of a kind are disabled while it is off. The defaults are restored.
+
+PK_DEFAULTS = {'remind': {'enabled': True, 'from': 8, 'to': 24}, 'bank': {'enabled': True, 'from': 0, 'to': 24},
+               'grant': {'enabled': True, 'from': 0, 'to': 24}, 'version': {'enabled': True, 'from': 0, 'to': 24}}
+
+PK1_JS = """
+const rows = [...document.querySelectorAll('.us-kinds-box .us-kind')];
+const sw = (r) => r.querySelector('[role=switch]');
+const test = document.getElementById('us-kind-test');
+const bank = document.getElementById('us-kind-bank');
+const tsw = test ? sw(test) : null;
+const sels = bank ? [...bank.querySelectorAll('select')] : [];
+const boxes = rows.map((r) => { const e = sw(r); const b = (window.__walk && window.__walk.hitBox) ? window.__walk.hitBox(e) : null; const q = e.getBoundingClientRect(); return b ? {h: b.b - b.t, l: b.l, r: b.r} : {h: q.height, l: q.left, r: q.right}; });
+return {rows: rows.length, ids: rows.map((r) => r.id), testChecked: tsw ? tsw.getAttribute('aria-checked') : null,
+  testDisabled: tsw ? tsw.getAttribute('aria-disabled') : null, testSelects: test ? test.querySelectorAll('select').length : -1,
+  bankChecked: bank ? sw(bank).getAttribute('aria-checked') : null, bankSelects: sels.length, bankSelDisabled: sels.map((s) => s.disabled),
+  vw: innerWidth, sideways: document.documentElement.scrollWidth - innerWidth, boxes};"""
+
+
+def pk1_case(rc, lang, theme, size):
+    d = rc.dev('admin', lang, theme, size)
+    p = []
+    try:
+        restore_push(d)
+        d.js(PUSH_API % json.dumps({'kinds': PK_DEFAULTS}))
+        goto(d, '#/users?tab=push', 2.0)
+        until(d, "document.getElementById('us-kind-bank')", 15.0)
+        time.sleep(0.4)
+        r = js(d, PK1_JS)
+        if r['rows'] != 5:
+            p.append('the Notification types card has %d rows, expected 5 (%s)' % (r['rows'], r['ids']))
+        if r['testChecked'] != 'true' or r['testDisabled'] != 'true':
+            p.append('the test row switch is aria-checked %r / aria-disabled %r, expected true / true' % (r['testChecked'], r['testDisabled']))
+        if r['testSelects']:
+            p.append('the test row has time selects')
+        if r['bankChecked'] != 'true':
+            p.append('the bank kind is not on by default (%r)' % r['bankChecked'])
+        if r['bankSelects'] != 2 or any(r['bankSelDisabled']):
+            p.append('the bank row time selects: %d, disabled %s, expected 2 enabled' % (r['bankSelects'], r['bankSelDisabled']))
+        for i, bx in enumerate(r['boxes']):
+            if phone(size) and bx['h'] < 43.5:
+                p.append('kind switch %d is %d px high (< 44)' % (i + 1, round(bx['h'])))
+            if bx['l'] < -0.5 or bx['r'] > r['vw'] + 0.5:
+                p.append('kind switch %d sticks out sideways' % (i + 1))
+        if r['sideways'] > 1:
+            p.append('the page is %d px wider than the viewport' % r['sideways'])
+        if not p:
+            d.js("document.querySelector('#us-kind-bank-sw').scrollIntoView({block: 'center'}); 1")
+            d.tap_sel('#us-kind-bank-sw', 0, 1.0)
+            got = d.js(PUSH_GET).get('kinds', {}).get('bank', {})
+            if got.get('enabled') is not False:
+                p.append('tapping the bank switch did not turn it off on the server (%s)' % got)
+            r = js(d, PK1_JS)
+            if r['bankChecked'] != 'false':
+                p.append('the bank switch shows %r after turning it off' % r['bankChecked'])
+            if not r['bankSelects'] or not all(r['bankSelDisabled']):
+                p.append('the bank time selects are not all disabled while the kind is off (%s)' % r['bankSelDisabled'])
+            d.js('location.reload()')
+            until(d, "document.getElementById('us-kind-bank')", 15.0)
+            time.sleep(0.5)
+            if js(d, PK1_JS)['bankChecked'] != 'false':
+                p.append('the bank switch is not off after a reload')
+            d.js("document.querySelector('#us-kind-bank-sw').scrollIntoView({block: 'center'}); 1")
+            d.tap_sel('#us-kind-bank-sw', 0, 1.0)
+            if d.js(PUSH_GET).get('kinds', {}).get('bank', {}).get('enabled') is not True:
+                p.append('tapping the bank switch again did not turn it on')
+            if any(js(d, PK1_JS)['bankSelDisabled']):
+                p.append('the bank time selects stay disabled with the kind on')
+        # keys of GET /api/users/push: remind, bank, grant, version (no test)
+        keys = list((d.js(PUSH_GET).get('kinds') or {}).keys())
+        if keys != ['remind', 'bank', 'grant', 'version']:
+            p.append('GET /api/users/push kinds keys are %s' % keys)
+    finally:
+        d.js(PUSH_API % json.dumps({'kinds': PK_DEFAULTS}))
+        restore_push(d)
+    verdict(rc, 'W-V312-PK-1', 'users', 'push-kinds', 'admin', lang, theme, size, d, p,
+            'Notification types: 5 rows, test locked on, a kind switch persists, its time selects are disabled while it is off')
+
+
 def g_v31_push(rc):
+    cases(rc, 'W-V312-PK-1', 'users', pk1_case, [(360, 740), DESKTOP])
     cases(rc, 'W-V31-NT-1', 'settings', nt1_case, [IPHONE, SMALL_IPHONE, DESKTOP])
     cases(rc, 'W-V31-NT-2', 'settings', nt2_case, [IPHONE, ANDROID, DESKTOP])
     cases(rc, 'W-V31-IN-1', 'settings', in1_case, [IPHONE, ANDROID, DESKTOP])

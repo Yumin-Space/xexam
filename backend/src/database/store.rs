@@ -86,8 +86,9 @@ pub use migrate::{MigrationReport, BACKUP_DIR};
 pub use push::*;
 pub use study::{QuestionAsk, StudyLang, MAX_SAMPLE, TEXT_BUDGET};
 pub use system_settings::{
-    PushSettingsChange, ACTIVITY_RETENTION_DAYS, ACTIVITY_USER_VISITS, DEFAULT_RETENTION_DAYS,
-    GEO_SOURCE, MAX_RETENTION_DAYS, MIN_RETENTION_DAYS, PUSH_ENABLED, PUSH_REQUIRED, SIGNIN_INFO,
+    KindChange, KindSetting, PushSettingsChange, ACTIVITY_RETENTION_DAYS, ACTIVITY_USER_VISITS,
+    DEFAULT_RETENTION_DAYS, GEO_SOURCE, MAX_RETENTION_DAYS, MIN_RETENTION_DAYS, PUSH_ENABLED,
+    PUSH_KINDS, PUSH_REQUIRED, SIGNIN_INFO,
 };
 pub use users::{
     ActiveFacts, AiUserRow, EndedSession, NewSession, PasswordChange, Place, SessionRow,

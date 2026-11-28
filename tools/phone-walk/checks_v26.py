@@ -7,6 +7,8 @@ first-sign-in name screens. Phone sizes 320 / 375 / 430 px wide plus a desktop w
   W-V26-RANK Home leaderboard (user lee): a hand-drawn line chart (.dash-rank .dash-pt buttons): every point >= 44 x 44 px, inside
              the width, no overlap, an aria-label each, place 1 highest; every SVG text stays inside the board; before a tap the
              hint shows, a tap shows the full line (.dash-rank-pick, no @) and presses exactly one point
+             v3.2: at most 5 points, one visible target per point, x by rank (place 1 rightmost, evenly spaced), a lower place
+             never higher, words of different points never overlap each other or a dot
   W-V26-POD  Home most-missed parabola board (lee: five places, .dash-wrong .dash-pt): each point a button >= 44 x 44 px, no
              overlap, nothing cut or outside the width, every SVG text inside the board; a tap on place 1 opens the question
              under the board (stem + the correct answer + "bank, sheet, answered, wrong" line), a second tap closes it again
@@ -63,10 +65,39 @@ const root = 'ROOT'; const bd = document.querySelector(root + ' .dash-board'); i
 const pts = [...document.querySelectorAll(root + ' .dash-pt')].filter(vis);
 const bs = pts.map(box); const bb = box(bd);
 return {n: pts.length, minW: bs.length ? Math.round(Math.min(...bs.map((b) => b.w))) : 0, minH: bs.length ? Math.round(Math.min(...bs.map((b) => b.h))) : 0,
-  overlap: overlaps(pts), noAria: pts.filter((e) => !e.getAttribute('aria-label')).length, tops: bs.map((b) => Math.round(b.t)),
+  overlap: overlaps(pts), noAria: pts.filter((e) => !e.getAttribute('aria-label')).length, tops: pts.map((e, i) => (e.dataset.cy ? Number(e.dataset.cy) : Math.round(bs[i].t))),
   left: bs.length ? Math.min(...bs.map((b) => b.l)) : 0, right: bs.length ? Math.max(...bs.map((b) => b.r)) : 0, vw: innerWidth,
   svgOut: (() => { const sv = bd.querySelector('svg'); if (!sv) return true; const b = box(sv); return b.r > innerWidth + 0.5 || b.l < -0.5; })(),
   textOut: textOut(root), boardBottom: bb.b, sideways: document.documentElement.scrollWidth - innerWidth};"""
+
+# v3.2 leaderboard layout pins (components/rank-board.ts data-* attributes): at most 5 points, one visible target per point,
+# x by rank (place 1 rightmost, the places evenly spaced), a lower place never higher, and the words of different points (texts
+# grouped by data-k) never overlap each other or another point's dot
+RANK_LAYOUT_JS = """
+const bd = document.querySelector('.dash-rank .dash-board'); if (!bd) return null;
+const bb = bd.getBoundingClientRect();
+const bts = [...bd.querySelectorAll('.dash-pt')];
+const dots = bts.map((e) => ({k: e.id, x: Number(e.dataset.cx), y: Number(e.dataset.dy), r: Number(e.dataset.r)}));
+const hidden = bts.filter((e) => e.hidden).length;
+const order = []; const uneven = [];
+const step = dots.length > 1 ? (dots[0].x - dots[dots.length - 1].x) / (dots.length - 1) : 0;
+for (let i = 1; i < dots.length; i++) {
+  const a = dots[i - 1], b = dots[i];
+  if (!(b.x < a.x && b.y >= a.y - 0.5)) order.push(i);
+  if (Math.abs(a.x - b.x - step) > 0.6) uneven.push(i + ': ' + (a.x - b.x).toFixed(1) + ' vs ' + step.toFixed(1));
+}
+const texts = [...bd.querySelectorAll('svg text[data-k]')].map((e) => { const r = e.getBoundingClientRect();
+  return {k: e.dataset.k, l: r.left - bb.left + 1, r: r.right - bb.left - 1, t: r.top - bb.top + 1, b: r.bottom - bb.top - 1, s: e.textContent}; });
+const words = []; const onDot = [];
+for (let i = 0; i < texts.length; i++) {
+  const a = texts[i];
+  for (let j = i + 1; j < texts.length; j++) { const c = texts[j];
+    if (a.k !== c.k && a.l < c.r && c.l < a.r && a.t < c.b && c.t < a.b) words.push(a.s + ' / ' + c.s); }
+  dots.forEach((d, j) => { if ('dash-pt-' + a.k === d.k) return;
+    const dx = Math.max(a.l - d.x, 0, d.x - a.r), dy = Math.max(a.t - d.y, 0, d.y - a.b);
+    if (Math.hypot(dx, dy) < d.r) onDot.push(a.s + ' on dot ' + (j + 1)); });
+}
+return {n: dots.length, hidden, order, uneven, words, onDot, me: !!document.querySelector('.dash-rank .dash-rank-me')};"""
 
 # The detail under a board: the shown question (most-missed board) or the shown line (leaderboard)
 PICK_JS = """
@@ -205,7 +236,19 @@ def rank_case(rc, lang, theme, size):
         return
     p = board_problems(r, 'leaderboard')
     if r['tops'] != sorted(r['tops']):
-        p.append('place 1 is not the highest point (tops %s)' % r['tops'])
+        p.append('place 1 is not the highest point, or a lower place stands higher (dot heights %s)' % r['tops'])
+    lay = js(d, RANK_LAYOUT_JS)
+    if lay:
+        if lay['hidden']:
+            p.append('%d of %d points share the tap target of another point (want one target each)' % (lay['hidden'], lay['n']))
+        if lay['order']:
+            p.append('points out of rank order on the curve: %s' % lay['order'][:3])
+        if lay['n'] > 5:
+            p.append('%d points on the board (want at most 5)' % lay['n'])
+        if lay['uneven']:
+            p.append('points not evenly spaced by rank: %s' % lay['uneven'][:3])
+        p += ['leaderboard words overlap: %s' % x for x in lay['words'][:2]]
+        p += ['leaderboard words over a dot: %s' % x for x in lay['onDot'][:2]]
     state = 'chart'
     if not p:
         before = js(d, PICK_JS.replace('ROOT', '.dash-rank'))

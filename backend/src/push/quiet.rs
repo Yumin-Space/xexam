@@ -1,11 +1,10 @@
-//! Quiet hours (contracts C.7): no notification between 00:00 (inclusive) and 08:00 (exclusive) local time.
+//! Sending windows (contracts C.7, v3.2): outside its window (whole local hours) a notification is held to the next window
+//! start. The old fixed quiet hours 00:00-08:00 are the window 08-24.
 
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
 
-/// Start of the quiet window (inclusive local hour).
-pub const QUIET_START_HOUR: i8 = 0;
-/// End of the quiet window (exclusive local hour).
+/// End of the old fixed quiet window (exclusive local hour); the default window start of reminders (08-24).
 pub const QUIET_END_HOUR: i8 = 8;
 
 /// The zone for a name that is a valid IANA zone; `auto`, empty and unknown names give `None`.
@@ -24,23 +23,50 @@ pub fn zone_for(user_tz: Option<&str>, device_tz: Option<&str>) -> TimeZone {
         .unwrap_or_else(TimeZone::system)
 }
 
-/// `now` when it is outside the window, else 08:00:00 local time the same day (unix seconds).
-pub fn release_at(now: i64, zone: &TimeZone) -> i64 {
+/// A sending window in whole local hours (v3.2): `from` and `to` are 0..=24; equal hours (also 0 and 24) mean all day,
+/// `from < to` is `[from, to)`, `from > to` wraps past midnight (`[from, 24)` and `[0, to)`).
+pub fn window_allows(hour: i8, from: i64, to: i64) -> bool {
+    let (f, t) = (from.rem_euclid(24), to.rem_euclid(24));
+    let h = i64::from(hour);
+    if f == t {
+        true
+    } else if f < t {
+        (f..t).contains(&h)
+    } else {
+        h >= f || h < t
+    }
+}
+
+/// `now` when its local hour is inside the sending window, else the start (`from`:00 local) of the next window (unix
+/// seconds).
+pub fn release_in_window(now: i64, zone: &TimeZone, from: i64, to: i64) -> i64 {
     let Ok(ts) = Timestamp::from_second(now) else {
         return now;
     };
     let local = ts.to_zoned(zone.clone());
-    let hour = local.hour();
-    if !(QUIET_START_HOUR..QUIET_END_HOUR).contains(&hour) {
+    if window_allows(local.hour(), from, to) {
         return now;
     }
-    // A DST gap at 08:00 resolves with the compatible disambiguation (the first valid instant after it)
-    local
-        .date()
-        .at(QUIET_END_HOUR, 0, 0, 0)
+    let f = from.rem_euclid(24) as i8;
+    // Outside the window the start is later today when it has not begun yet, else tomorrow
+    let date = if local.hour() < f {
+        local.date()
+    } else {
+        match local.date().tomorrow() {
+            Ok(d) => d,
+            Err(_) => return now,
+        }
+    };
+    // A DST gap at the start resolves with the compatible disambiguation (the first valid instant after it)
+    date.at(f, 0, 0, 0)
         .to_zoned(zone.clone())
         .map(|z| z.timestamp().as_second())
         .unwrap_or(now)
+}
+
+/// The old fixed quiet hours: the window 08:00-24:00.
+pub fn release_at(now: i64, zone: &TimeZone) -> i64 {
+    release_in_window(now, zone, QUIET_END_HOUR.into(), 24)
 }
 
 #[cfg(test)]
@@ -196,5 +222,46 @@ mod tests {
     fn out_of_range_instant_is_returned_unchanged() {
         assert_eq!(release_at(i64::MAX, &TimeZone::UTC), i64::MAX);
         assert_eq!(release_at(i64::MIN, &TimeZone::UTC), i64::MIN);
+    }
+
+    #[test]
+    fn windows_wrap_and_all_day() {
+        let utc = TimeZone::UTC;
+        // 22-6 wraps: 23:00 and 03:00 are inside, 12:00 waits for 22:00 the same day, 07:00 too
+        assert_eq!(
+            release_in_window(at("2026-03-10T23:00:00Z"), &utc, 22, 6),
+            at("2026-03-10T23:00:00Z")
+        );
+        assert_eq!(
+            release_in_window(at("2026-03-10T03:00:00Z"), &utc, 22, 6),
+            at("2026-03-10T03:00:00Z")
+        );
+        assert_eq!(
+            release_in_window(at("2026-03-10T12:00:00Z"), &utc, 22, 6),
+            at("2026-03-10T22:00:00Z")
+        );
+        assert_eq!(
+            release_in_window(at("2026-03-10T06:00:00Z"), &utc, 22, 6),
+            at("2026-03-10T22:00:00Z")
+        );
+        // 9-17: after the end the next start is tomorrow
+        assert_eq!(
+            release_in_window(at("2026-03-10T17:00:00Z"), &utc, 9, 17),
+            at("2026-03-11T09:00:00Z")
+        );
+        assert_eq!(
+            release_in_window(at("2026-03-10T05:00:00Z"), &utc, 9, 17),
+            at("2026-03-10T09:00:00Z")
+        );
+        // equal hours (also 0 and 24) = all day
+        for (f, t) in [(0, 0), (5, 5), (0, 24), (24, 0)] {
+            for h in 0..24 {
+                let now = at("2026-03-10T00:00:00Z") + h * 3600;
+                assert_eq!(release_in_window(now, &utc, f, t), now, "{f}-{t} {h}");
+            }
+        }
+        // 8-24 is the old behaviour
+        let now = at("2026-03-10T03:30:00Z");
+        assert_eq!(release_in_window(now, &utc, 8, 24), release_at(now, &utc));
     }
 }

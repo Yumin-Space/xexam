@@ -338,7 +338,7 @@ v0.5 からは、どの問題にも最後にキーが 1 つ追加されます。
 {"ranking": {"users": 12, "top": [{"rank": 1, "name": "Ann", "answered": 320, "correct": 290, "self": false}], "me": {"rank": 2, "answered": 300, "correct": 251}}, "wrongTop": {"items": [{"questionId": "1a2b3c4d5e6f", "bankId": 3, "wrong": 4, "attempts": 6}]}}
 ```
 
-- **`ranking`**：問題ごとの統計（古い学習記録が整理されても残ります）から出す累計の数字で、解答が 1 件以上ある有効なユーザーが対象です。管理者を含み、すべての問題集が対象です。順序は `correct` の降順、次に `answered` の昇順、次にユーザー ID です。`users` は順位のついたユーザー数、`top` は 0〜3 件です。`me` は必ずあり、解答のないユーザーでは `rank` が `null`、2 つの数は 0 です。
+- **`ranking`**：問題ごとの統計（古い学習記録が整理されても残ります）から出す累計の数字で、解答が 1 件以上ある有効なユーザーが対象です。管理者を含み、すべての問題集が対象です。順序は `correct` の降順、次に `answered` の昇順、次にユーザー ID です。`users` は順位のついたユーザー数、`top` は 0〜5 件です（v3.2。以前は 0〜3 件）。`me` は必ずあり、解答のないユーザーでは `rank` が `null`、2 つの数は 0 です。
 - **名前** はどの閲覧者に対しても（管理者にも）サーバーが決めます。*(v2.6)* 表示名を設定したユーザーは、その名前をそのまま全員に送ります。表示名のないユーザー（`users.display_name` が NULL）は、閲覧者自身の行（`self: true`）ではログイン ID 全体で、他の人には v2.5 の規則で送ります：普通のログイン ID はそのまま、メールアドレスのログイン ID は伏せたローカル部分だけ（最初の文字、`***`、最後の文字。1〜2 文字なら最初の文字と `***`、空なら `***`）。ドメイン、ユーザー ID、メールアドレスは送られません。
 - **`wrongTop`** *(v2.6、`popular` に代わるもの)*：**呼び出したユーザー自身の** 問題のうち、誤答が 1 回以上あるもので、呼び出したユーザー自身の問題ごとの統計だけから作ります（累計。他のユーザーの統計は数えず、未解答の試験項目もそこには入りません）。呼び出したユーザーが見られる問題集の **有効な** 問題が対象です。最大 5 件で、`wrong` の降順、次に正解の少ない順、次に `attempts` の降順、次に問題集と位置の順です。送るのは `questionId`、`bankId`、`wrong`、`attempts` だけで、問題文と正解はページが `GET /api/bank` から取り出します。廃止された問題と孤立した問題は含まれません。
 - 先にパスワード変更またはユーザー名の設定が必要なユーザーは、他のルートと同じく 403 になります。この呼び出しは通常の操作履歴の行になります。
@@ -481,11 +481,11 @@ v0.5 からは、どの問題にも最後にキーが 1 つ追加されます。
 | `questionLang` | `ja` · `zh` · `en` | `en`（*v2.6*。それより前は `ja`） |
 | `answerFx` | `true` · `false` | `true`（*v3.0*） |
 | `push` | `true` · `false` | `true`（*v3.1*）：このアカウントの通知。すべての端末に効きます |
-| `tz` | `auto` または IANA ゾーン名（`A–Z a–z 0–9 _ + - /` の 1～64 文字で、サーバーが知っているもの） | `auto`（*v3.1*）：通知を鳴らさない時間帯のタイムゾーン。`auto` ＝ 端末が報告したゾーン |
+| `tz` | `auto` または IANA ゾーン名（`A–Z a–z 0–9 _ + - /` の 1～64 文字で、サーバーが知っているもの） | `auto`（*v3.1*）：通知の送信時間のタイムゾーン。`auto` ＝ 端末が報告したゾーン |
 
 *(v2.6)* `questionLang` は **問題の既定の言語** です：試験や練習はそれぞれこの言語で始まり、試験ページの言語の切り替えはそのセッションだけを変えます（ブラウザーに保存したセッションと一緒に保たれ、ここには送りません）。`questionLang` を一度も保存していないユーザーは新しい既定の `en` になり、保存済みの値はそのまま残ります。
 
-*(v3.1)* `push` はアカウントの通知のスイッチです（行がなければオン。設定 → **通知**）。`tz` は通知を鳴らさない時間帯 0:00～8:00 のタイムゾーンです（プロフィール → **タイムゾーン**）。どちらも `POST /api/settings/reset` では変わりません。応答は 7 つのキーを表の順に返します。
+*(v3.1)* `push` はアカウントの通知のスイッチです（行がなければオン。設定 → **通知**）。`tz` は通知の種類ごとの送信時間を数えるタイムゾーンです（プロフィール → **タイムゾーン**）。どちらも `POST /api/settings/reset` では変わりません。応答は 7 つのキーを表の順に返します。
 
 `GET` は、既定値に保存済みの値を重ねたものを返します（保存済みの値が正しくない場合は無視します）。`POST /api/settings` はこれらのキーの任意の組み合わせを受け取り、設定全体を返します。未知のキーは無視します。既知のキーの値が正しくない場合 → **400** `设置的值不对。`（「設定の値が正しくありません。」）となり、何も書き込みません。`POST /api/settings/reset`（ボディは `{}` または空）は `theme`、`uiLang`、`autoAdvance`、`answerFx` を既定に戻し、`questionLang`・`push`・`tz` はそのまま残して、設定全体を返します。
 
@@ -545,11 +545,11 @@ v0.5 からは、どの問題にも最後にキーが 1 つ追加されます。
 
 **`POST /api/push/subscribe`**（ログイン）`{"endpoint": "https://…", "keys": {"p256dh": "…", "auth": "…"}, "expirationTime": <数値>|null, "keyId": "<16 桁の 16 進>"}` → `{"device": DeviceJson}`。次の順に確認します。形（**400** `请求的格式不对。`）。`keyId` がサーバーの現在の鍵 id と同じ（**409** `推送密钥已更换，请重新开启通知。`、`push.staleKey`）。endpoint が許可されたプッシュサービス（**400** `这个浏览器的推送地址不受支持。`、`push.badEndpoint`：`https`、ポートは 443 のみ、ユーザー情報なし、IP アドレスなし、ホストは `fcm.googleapis.com`、`updates.push.services.mozilla.com`、`web.push.apple.com`、`*.push.apple.com`、`*.notify.windows.com` のいずれか）。鍵がデコードできる（**400** `推送订阅的密钥不对。`、`push.badKeys`：`p256dh` は正しい 65 バイトの点、`auth` は 16 バイト。base64url はパディングの有無どちらでも可）。アカウントのスイッチがオン（**409** `你的账号已关闭通知，请先在设置里打开。`、`push.off`）。端末の購読は 1 つで、新しいものは古いものを置き換え、別の端末（別のユーザー）にあった endpoint はこの端末に移り、1 人のユーザーが持てるのは最大 10 です。同じ endpoint を 1 日以内に再確認しても何も書き込みません。新しい購読は `settings.pushOn` を記録します。セッションに端末が必要です（先に `hello` を呼びます）。なければ **400**。
 
-**`POST /api/push/test`**（ログイン。ボディは `{}`）→ `{"ok": true, "courier": true|false}`：この端末にテスト通知を今すぐキューに入れます（静かな時間帯は適用されません）。**409** `你的账号已关闭通知，请先在设置里打开。`（`push.off`）。**409** `这台设备还没有开启通知。`（`push.noDevice`）。**429** `测试通知发得太频繁了，请稍后再试。`（`push.testBusy`：端末ごとに 10 秒に 1 回）。アクティビティ `settings.pushTest`。 機能がオフの間は **409** `通知功能目前未开启。`（`push.disabled`）。
+**`POST /api/push/test`**（ログイン。ボディは `{}`）→ `{"ok": true, "courier": true|false}`：この端末にテスト通知を今すぐキューに入れます（送信時間は適用されません。テストは常にオンで終日です）。**409** `你的账号已关闭通知，请先在设置里打开。`（`push.off`）。**409** `这台设备还没有开启通知。`（`push.noDevice`）。**429** `测试通知发得太频繁了，请稍后再试。`（`push.testBusy`：端末ごとに 10 秒に 1 回）。アクティビティ `settings.pushTest`。 機能がオフの間は **409** `通知功能目前未开启。`（`push.disabled`）。
 
-**`POST /api/users/push-settings`**（管理者、Origin 確認あり）`{"enabled"?: bool, "required"?: bool}`（少なくとも 1 つのキー。各値は真偽値で、そうでなければ **400** `请求的格式不对。`）→ `{"enabled": bool, "required": bool}`。システム設定 `push.enabled`（既定オン）と `push.required`（既定オフ）です。`required` は機能がオンの間だけオンにできます（**409** `需要先开启通知功能。`、`push.requiresFeature`）。`enabled` をオフにすると `required` は false として保存され、`enabled` をオンに戻しても `required` は false のままです。アクティビティ `users.pushSettings` `{"enabled", "required"}`。`enabled` が false の間は、どの種類の通知（リマインダー、問題集のお知らせ、付与、バージョン、テスト）もキューに入りません。すでにキューにあるものは送られず、保存済みの購読とユーザー自身のスイッチは保たれます。`required` が true の間は、一般ユーザーに対して `GET /api/settings` と `POST /api/settings` は `push` を `true` として返し（保存値は書き換えません）、`"push": false` の書き込みは **409** `通知需要保持开启，不能关闭。`（`push.required`）で拒否されます。管理者は影響を受けません。
+**`POST /api/users/push-settings`**（管理者、Origin 確認あり）`{"enabled"?: bool, "required"?: bool, "kinds"?: {…}}`（少なくとも 1 つのキー。`enabled` と `required` は真偽値、`kinds` は下の通りで、そうでなければ **400** `请求的格式不对。`）→ `{"enabled": bool, "required": bool, "kinds": {…}}`（*v3.2*：変更後の設定の全体）。システム設定 `push.enabled`（既定オン）と `push.required`（既定オフ）です。`required` は機能がオンの間だけオンにできます（**409** `需要先开启通知功能。`、`push.requiresFeature`）。`enabled` をオフにすると `required` は false として保存され、`enabled` をオンに戻しても `required` は false のままです。アクティビティ `users.pushSettings` `{"enabled", "required"}`。`enabled` が false の間は、どの種類の通知（リマインダー、問題集のお知らせ、付与、バージョン、テスト）もキューに入りません。すでにキューにあるものは送られず、保存済みの購読とユーザー自身のスイッチは保たれます。`required` が true の間は、一般ユーザーに対して `GET /api/settings` と `POST /api/settings` は `push` を `true` として返し（保存値は書き換えません）、`"push": false` の書き込みは **409** `通知需要保持开启，不能关闭。`（`push.required`）で拒否されます。管理者は影響を受けません。 *(v3.2)* `kinds` は `{"<kind>": {"enabled"?: bool, "from"?: int, "to"?: int}, …}` で、種類は `remind`、`bank`、`grant`、`version`、システム設定 `push.kind.<kind>.enabled` と `push.kind.<kind>.window` として保存されます。時間帯はユーザーのタイムゾーンの整時で、`from` は 0～23、`to` は 1～24、同じにはできません。`from` > `to` は日付をまたぎ、`0`～`24` は終日です。片方の端だけを送るともう片方は保たれ、2 つはまとめて検査されます。未知の種類（`test` を含む。常にオンで終日のため変更できません）、真偽値でない `enabled`、整数でない時刻、同じ 2 つの時刻、`from` が 24 または `to` が 0 のときは **400** `请求的格式不对。` で、何も書き込まれません。既定：すべてオン、`remind` は `8-24`、ほかの 3 つは `0-24`。オフの種類はキューに入らず、すでにキューにあるものは期限切れになります。時間帯の外のメッセージは時間帯が始まるまで保留されます（渡す直前にもう一度検査。有効期間は解放から数えます）。アクティビティ `users.pushSettings` `{"enabled", "required", "kinds"}`。
 
-**`GET /api/users/push`**（管理者）→ `{"enabled": bool, "required": bool, "users": [{"id", "username", "displayName", "role", "accountPush": bool, "devices": <整数>, "pushDevices": <整数>}]}`、id 順。`accountPush` は実際に適用されるアカウントのスイッチ（行がなければオン）、`devices` はログイン中の端末の数、`pushDevices` は有効なプッシュ購読を持つ端末の数です。ユーザータブの紙飛行機アイコンはこれから描かれます。何も記録しません。
+**`GET /api/users/push`**（管理者）→ `{"enabled": bool, "required": bool, "kinds": {"remind": {"enabled": bool, "from": n, "to": n}, "bank": {…}, "grant": {…}, "version": {…}}, "users": [{"id", "username", "displayName", "role", "accountPush": bool, "devices": <整数>, "pushDevices": <整数>}]}`、id 順。`accountPush` は実際に適用されるアカウントのスイッチ（行がなければオン）、`devices` はログイン中の端末の数、`pushDevices` は有効なプッシュ購読を持つ端末の数です。ユーザータブの紙飛行機アイコンはこれから描かれます。何も記録しません。 *(v3.2)* `kinds` は切り替えられる 4 種類をこの順に並べ（`test` は含みません）、それぞれ `enabled` と送信時間 `from`（0～23）、`to`（1～24）を持ちます。
 
 ### 保存セッションのマーカー *(v3.1)*
 
@@ -1477,6 +1477,11 @@ AI のルートだけが変わり、どの変更も追加か既定値です。�
 - **エラー**：`code` を持つ新しい応答（第 2 節とエラーの表）。
 - **バージョン**：`GET /api/info` は `"version": "3.1"` を返し、AI サービスの `/healthz` も同じです。メインのデータベースはスキーマ 13（[database.md](database.md) の 6.21 節）で、AI データベースはスキーマ 11 のままです。
 - **変更なし**：それ以外のすべてのルート、フィールド、メッセージ。サービス間のハートビート。AI のルート。
+
+### v3.2 での変更（v3.1 との比較）
+
+- **変更**：`GET /api/users/push`（`kinds`）と `POST /api/users/push-settings`（任意の `kinds`。応答は `{enabled, required, kinds}`。未知の種類（`test` を含む）や無効な時間帯は **400**）。
+- **変更なし**：そのほかのすべてのルート、フィールド、メッセージ。スキーマは変更なし：新しいシステム設定 `push.kind.<kind>.enabled` と `.window` は `system_settings` の行です。
 
 ## 8. 呼び出し例
 

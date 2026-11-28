@@ -1254,7 +1254,7 @@ def _desktop_scenes(s, base, cookie, code, upload, with_log):
         adm.call('/api/users/push-settings', {'enabled': True})
         s.nav('#/users?tab=push', settle=2.6)
         print('  push tab:', s.js('(%s)(2)' % JS_USER_TABS))
-        s.page('desktop-30-user-push.png', cap=900)
+        s.page('desktop-30-user-push.png', cap=1500)
     if s.wanted('desktop-12-user-banks.png'):
         admin = seed.Session(base)
         admin.cookie[seed.COOKIE] = cookie

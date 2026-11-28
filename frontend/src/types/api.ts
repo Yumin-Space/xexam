@@ -481,15 +481,36 @@ export interface PushUserRow {
   pushDevices: number;
 }
 
+/** v3.2: the switchable notification kinds (the test notification is always on and not listed) */
+export type PushKindId = 'remind' | 'bank' | 'grant' | 'version';
+
+/** v3.2: one kind: on / off and its sending window in the user's time zone (whole hours: from 0..23, to 1..24, never equal; from > to runs past midnight; 0-24 = the whole day) */
+export interface PushKindSetting {
+  enabled: boolean;
+  from: number;
+  to: number;
+}
+
+export type PushKinds = Record<PushKindId, PushKindSetting>;
+
 /** v3.1: `GET /api/users/push` (administrators) */
 export interface PushUsersResponse extends PushSwitches {
+  /** v3.2: the per-kind settings (an older server omits them) */
+  kinds?: PushKinds;
   users: PushUserRow[];
+}
+
+/** v3.2: `POST /api/users/push-settings` answer */
+export interface PushSettingsResponse extends PushSwitches {
+  kinds?: PushKinds;
 }
 
 /** v3.1: `POST /api/users/push-settings` body: only the fields that change */
 export interface PushSettingsBody {
   enabled?: boolean;
   required?: boolean;
+  /** v3.2: changed kinds only; a window is sent as both bounds */
+  kinds?: Partial<Record<PushKindId, { enabled?: boolean; from?: number; to?: number }>>;
 }
 
 export interface AuthUserResponse {

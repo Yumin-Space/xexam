@@ -44,6 +44,7 @@ import { groupBanks, triState } from '../domain/categories.ts';
 import { signOutTargets } from '../domain/devices.ts';
 import { pager } from '../components/pager.ts';
 import { planeState } from '../domain/push-plane.ts';
+import { FROM_HOURS, PUSH_KINDS, TO_HOURS, hourLabel, kindView, windowChange, windowIsAllDay, windowWraps } from '../domain/push-kinds.ts';
 import { field, passwordLengthOk, usernameOk } from '../components/fields.ts';
 import { looksLikeEmail } from '../domain/user-name.ts';
 import { iconButton, shortLabel, withReason } from '../components/icon-button.ts';
@@ -73,7 +74,7 @@ import {
 import { aiStatus } from '../state/ai.ts';
 import { S } from '../state/store.ts';
 import { notePushSwitches, pushFeatureOn } from '../state/push.ts';
-import type { BankSummary, Device, GeoPlace, GeoPresetId, GeoSource, GeoState, PushUsersResponse, Role, UserDevicesResponse, UserRow } from '../types/api.ts';
+import type { BankSummary, Device, GeoPlace, GeoPresetId, GeoSource, GeoState, PushKindId, PushSettingsBody, PushUsersResponse, Role, UserDevicesResponse, UserRow } from '../types/api.ts';
 import { ask, dialogTitleId, formDialog } from '../utils/dialog.ts';
 import { h, scrollToY, type Child } from '../utils/dom.ts';
 import { PHONE_MQ, TOUCH_MQ, matches } from '../utils/media.ts';
@@ -2007,7 +2008,7 @@ async function loadPush(): Promise<void> {
  * "require" off too); its answer carries both values, and the users' data (the row planes) is read again because the effective
  * account setting of every user changed with them.
  */
-async function savePush(change: { enabled?: boolean; required?: boolean }, focusId: string): Promise<void> {
+async function savePush(change: PushSettingsBody, focusId: string): Promise<void> {
   if (pushBusy || !pushData) return;
   pushBusy = true;
   render();
@@ -2016,7 +2017,7 @@ async function savePush(change: { enabled?: boolean; required?: boolean }, focus
     // a read still running is older than this answer: drop it (and free the next read, which would otherwise wait forever)
     pushSeq += 1;
     pushLoading = false;
-    pushData = { ...pushData, enabled: r.enabled, required: r.required };
+    pushData = { ...pushData, enabled: r.enabled, required: r.required, ...(r.kinds ? { kinds: r.kinds } : {}) };
     pushWanted = true;
     // This administrator's own pages (Settings, the Home guide) follow at once, not only at the next session check
     notePushSwitches(r);
@@ -2057,10 +2058,65 @@ function pushSwitch(o: {
     o.note ? h('p', { class: 'us-push-note', id: `${o.id}-n` }, t(o.note)) : null);
 }
 
+/**
+ * v3.2: one row of the "Notification types" card: the name with the same small switch as a row's AI+ switch (blue when on),
+ * and under it the sending window "from ~ to" (two hour selects, always shown; greyed while the kind or the feature is off).
+ * The test notification: switch on and greyed, with a lock and "always on, all day".
+ */
+function kindRow(id: PushKindId | 'test', d: PushUsersResponse): HTMLElement {
+  const locked = id === 'test';
+  const cardOff = !d.enabled;
+  const cur = id === 'test' ? { enabled: true, from: 0, to: 24 } : kindView(id, d.kinds?.[id]);
+  const blocked = locked || cardOff;
+  const rid = `us-kind-${id}`;
+  const name = t(`users.kinds.${id}` as MsgKey);
+  const head = h('div', { class: 'us-kind-head' },
+    h('span', { class: 'us-kind-l', id: `${rid}-l` }, name),
+    miniSwitch({
+      id: `${rid}-sw`, checked: cur.enabled, labelledBy: `${rid}-l`, describedBy: locked ? `${rid}-n` : undefined,
+      blocked, disabled: pushBusy,
+      onToggle: (on) => {
+        if (id !== 'test') void savePush({ kinds: { [id]: { enabled: on } } }, `${rid}-sw`);
+      },
+    }));
+  if (id === 'test') {
+    return h('div', { class: 'us-kind locked', id: rid }, head,
+      h('p', { class: 'us-kind-n', id: `${rid}-n` }, miniIcon('lock', 'us-kind-lock'), t('users.kinds.alwaysOn')));
+  }
+  const dis = blocked || !cur.enabled || pushBusy;
+  // The other bound is not offered (equal hours are not a window); the server refuses them too
+  const hours = (side: 'from' | 'to'): HTMLElement => h('select', {
+    id: `${rid}-${side}`, class: 'us-kind-hour', disabled: dis, 'aria-label': t(side === 'from' ? 'users.kinds.from' : 'users.kinds.to', { kind: name }),
+    onchange: (e: Event) => {
+      const body = windowChange(cur, side, Number((e.target as HTMLSelectElement).value));
+      if (body) void savePush({ kinds: { [id]: body } }, `${rid}-${side}`);
+      else render();
+    },
+  }, ...(side === 'from' ? FROM_HOURS : TO_HOURS).filter((n) => n !== (side === 'from' ? cur.to : cur.from))
+    .map((n) => h('option', { value: String(n), selected: n === (side === 'from' ? cur.from : cur.to) }, hourLabel(n))));
+  const tag = windowIsAllDay(cur.from, cur.to) ? 'users.kinds.allDay' : windowWraps(cur.from, cur.to) ? 'users.kinds.nextDay' : null;
+  return h('div', { class: 'us-kind' + (cur.enabled && !cardOff ? '' : ' off'), id: rid }, head,
+    h('div', { class: 'us-kind-win' },
+      h('span', { class: 'us-kind-lbl', 'aria-hidden': 'true' }, t('users.kinds.window')),
+      h('span', { class: 'us-kind-pair' },
+        hours('from'), h('span', { class: 'us-kind-sep', 'aria-hidden': 'true' }, t('users.kinds.sep')), hours('to')),
+      tag ? h('span', { class: 'us-kind-tag' }, t(tag)) : null));
+}
+
+/** v3.2: the card under the two switches; shown greyed (nothing can be changed) while the notification feature is off */
+function kindsCard(d: PushUsersResponse): HTMLElement {
+  return h('section', { class: 'panel us-signin-box us-kinds-box' + (d.enabled ? '' : ' off'), 'aria-labelledby': 'us-kinds-t' },
+    h('h2', { id: 'us-kinds-t' }, t('users.kinds.title')),
+    h('p', { class: 'us-push-d us-kinds-d' }, t('users.kinds.desc')),
+    d.enabled ? null : h('p', { class: 'us-push-note' }, t('users.push.required.needFeature')),
+    ...PUSH_KINDS.map((k) => kindRow(k, d)),
+    kindRow('test', d));
+}
+
 function pushPanel(d: PushUsersResponse): HTMLElement {
   const featureOff = !d.enabled;
   const required = d.required && d.enabled;
-  return h('section', { class: 'panel us-signin-box us-push-box', 'aria-labelledby': 'us-push-t' },
+  return h('div', { class: 'us-push-wrap' }, h('section', { class: 'panel us-signin-box us-push-box', 'aria-labelledby': 'us-push-t' },
     h('h2', { id: 'us-push-t' }, t('users.push.title')),
     pushSwitch({
       id: 'us-push-enabled', label: 'users.push.enabled.label', desc: 'users.push.enabled.desc', on: d.enabled,
@@ -2070,7 +2126,7 @@ function pushPanel(d: PushUsersResponse): HTMLElement {
       id: 'us-push-required', label: 'users.push.required.label', desc: 'users.push.required.desc', on: required,
       icon: required ? 'lock' : 'unlock', blocked: featureOff, note: featureOff ? 'users.push.required.needFeature' : null,
       next: (v) => void savePush({ required: v }, 'us-push-required'),
-    }));
+    })), kindsCard(d));
 }
 
 /** The notification tab: the card, or (until its data is read, or when that failed) the same loading / error line as the list */

@@ -381,7 +381,10 @@
   "W-V311-EX-1|zh": 45.0,
   "W-V311-TAP-1|en": 45.0,
   "W-V311-TAP-1|ja": 45.0,
-  "W-V311-TAP-1|zh": 45.0
+  "W-V311-TAP-1|zh": 45.0,
+  "W-V312-PK-1|en": 45.0,
+  "W-V312-PK-1|ja": 45.0,
+  "W-V312-PK-1|zh": 45.0
  },
  "pageSeconds": {
   "@common|zh": 78.1,

@@ -1,7 +1,8 @@
-// v2.6 Home "most missed questions": the places stand on a hand-drawn parabola on a small black board (place 1 at the
-// vertex, 2 / 3 lower on either side, 4 / 5 lowest at the edges; no award symbols). The drawing is an aria-hidden SVG redrawn for
-// the board's real width (so texts and dots keep their size); the interaction is real <button>s laid over the points. The
-// strokes come from domain/sketch.ts (seeded, so a repaint draws the very same lines); the geometry from domain/dash.ts.
+// v2.6 Home "most missed questions": the places stand on a hand-drawn curve on a small black board (v3.2: slots 4 2 1 3 5,
+// each point as high as its miss count, the line a smooth curve through them; no award symbols). The drawing is an
+// aria-hidden SVG redrawn for the board's real width (so texts and dots keep their size); the interaction is real <button>s
+// laid over the points. The strokes come from domain/sketch.ts (seeded, so a repaint draws the very same lines); the
+// geometry from domain/dash.ts.
 // Mouse hover or visible keyboard focus shows a question, a tap / click pins it (again unpins), Escape clears a pin; the
 // detail region under the board is aria-live polite.
 import { htmlLang } from '../domain/language.ts';
@@ -110,10 +111,11 @@ export function chalkBoard(rows: readonly WrongRow[], stats: (row: WrongRow) => 
   const layers = pickLayers(rows, stats);
   detail.append(...layers.el);
   const labels: Record<number, string> = {};
-  for (const r of rows) labels[r.rank] = missesText(r.wrong);
+  const counts: Record<number, number> = {};
+  for (const r of rows) { labels[r.rank] = missesText(r.wrong); counts[r.rank] = r.wrong; }
   const buttons = new Map<string, HTMLButtonElement>();
   const rankOf = new Map(rows.map((r) => [r.id, r.rank]));
-  let lay = boardLayout(boardWidth, labels);
+  let lay = boardLayout(boardWidth, labels, counts);
   // The ring around the shown point lives in its own group: hover, focus and taps redraw only it (and the buttons' state)
   const ring = svg('g', { class: 'dash-chalk-ring' });
   const drawRing = (): void => {
@@ -149,7 +151,7 @@ export function chalkBoard(rows: readonly WrongRow[], stats: (row: WrongRow) => 
   const board = h('div', { class: 'dash-board' },
     art, h('ol', { class: 'dash-pts', 'aria-label': t('dash.wrong.podium') }, ...podiumOrder(rows).map(place)));
   const draw = (w: number): void => {
-    lay = boardLayout(w, labels);
+    lay = boardLayout(w, labels, counts);
     sizeBoard(board, art, lay);
     const lines = svg('g', {}, ...curvePaths(lay));
     const texts = svg('g', { class: 'dash-chalk-text' });

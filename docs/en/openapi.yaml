@@ -2631,7 +2631,9 @@ paths:
       summary: "(v3.1) Turn the notification feature on or off and require notifications (administrators)"
       x-access: Admin
       description: |
-        Writes `system_settings` `push.enabled` (default on) and `push.required` (default off). `required` can only be on while the
+        Writes `system_settings` `push.enabled` (default on), `push.required` (default off) and, with `kinds` (v3.2),
+        `push.kind.<kind>.enabled` and `push.kind.<kind>.window` (`H-H`) for `remind`, `bank`, `grant` and `version` (defaults: on;
+        remind `8-24`, the others `0-24`; the test is always on and always all day and is refused as a kind: 400). `required` can only be on while the
         feature is on (409 `push.requiresFeature`); `enabled: false` stores `required` as false, and turning `enabled` on again leaves
         `required` false. While `enabled` is false nothing is queued (reminders, bank news, grants, versions, tests; test answers 409
         `push.disabled`). While `required` is true plain users' `push` reads as true. Activity entry `users.pushSettings`. Origin-checked.
@@ -2645,17 +2647,19 @@ paths:
               properties:
                 enabled: { type: boolean }
                 required: { type: boolean }
+                kinds: { $ref: "#/components/schemas/PushKindsChange" }
       responses:
         "200":
-          description: The switches after the change
+          description: The switches and kinds after the change
           content:
             application/json:
               schema:
                 type: object
-                required: [enabled, required]
+                required: [enabled, required, kinds]
                 properties:
                   enabled: { type: boolean }
                   required: { type: boolean }
+                  kinds: { $ref: "#/components/schemas/PushKinds" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -2678,10 +2682,11 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [enabled, required, users]
+                required: [enabled, required, kinds, users]
                 properties:
                   enabled: { type: boolean }
                   required: { type: boolean }
+                  kinds: { $ref: "#/components/schemas/PushKinds" }
                   users:
                     type: array
                     items:
@@ -3943,7 +3948,7 @@ paths:
   /api/push/test:
     post:
       tags: [push]
-      summary: "(v3.1) Queue a test notification for this device at once (quiet hours do not apply)"
+      summary: "(v3.1) Queue a test notification for this device at once (sending hours do not apply: the test is always on and always all day)"
       x-access: SignedIn
       requestBody:
         required: false
@@ -4871,7 +4876,7 @@ components:
         questionLang: { type: string, enum: [ja, zh, en], default: en, description: "The default question language (every exam or practice starts in it); default en since v2.6 (ja before)" }
         answerFx: { type: boolean, default: true, description: "(v3.0) Practice only: confetti for a right answer and claw marks for a wrong one when an answer is checked" }
         push: { type: boolean, default: true, description: "(v3.1) Notifications for this account on every device. A missing row means on. Not reset by POST /api/settings/reset" }
-        tz: { type: string, default: auto, description: "(v3.1) `auto` (the zone the device reported) or an IANA zone name (1-64 characters of A-Z a-z 0-9 _ + - /, known to the server); the time zone of the quiet hours 00:00-08:00. Not reset by POST /api/settings/reset" }
+        tz: { type: string, default: auto, description: "(v3.1) `auto` (the zone the device reported) or an IANA zone name (1-64 characters of A-Z a-z 0-9 _ + - /, known to the server); the time zone of the notification sending hours. Not reset by POST /api/settings/reset" }
     SettingsPatch:
       type: object
       description: "(v0.5) Any subset of Settings; unknown keys are ignored"
@@ -4883,6 +4888,39 @@ components:
         answerFx: { type: boolean }
         push: { type: boolean }
         tz: { type: string }
+    PushKindSetting:
+      type: object
+      description: "(v3.2) One notification kind: its switch and sending window in whole hours of the user's time zone (from > to runs over midnight; 0 to 24 is the whole day)"
+      required: [enabled, from, to]
+      properties:
+        enabled: { type: boolean }
+        from: { type: integer, minimum: 0, maximum: 23 }
+        to: { type: integer, minimum: 1, maximum: 24, description: "Never equal to from" }
+    PushKinds:
+      type: object
+      description: "(v3.2) The switchable kinds in this order; the test notification is not listed (always on, always all day). Defaults: all on; remind 8-24, the others 0-24"
+      required: [remind, bank, grant, version]
+      properties:
+        remind: { $ref: "#/components/schemas/PushKindSetting" }
+        bank: { $ref: "#/components/schemas/PushKindSetting" }
+        grant: { $ref: "#/components/schemas/PushKindSetting" }
+        version: { $ref: "#/components/schemas/PushKindSetting" }
+    PushKindsChange:
+      type: object
+      description: "(v3.2) Changes per kind; an unknown kind (`test` included) or an invalid window is 400. One bound alone keeps the other"
+      additionalProperties: false
+      properties:
+        remind: { $ref: "#/components/schemas/PushKindChange" }
+        bank: { $ref: "#/components/schemas/PushKindChange" }
+        grant: { $ref: "#/components/schemas/PushKindChange" }
+        version: { $ref: "#/components/schemas/PushKindChange" }
+    PushKindChange:
+      type: object
+      additionalProperties: false
+      properties:
+        enabled: { type: boolean }
+        from: { type: integer, minimum: 0, maximum: 23 }
+        to: { type: integer, minimum: 1, maximum: 24 }
     CodedError:
       type: object
       description: "(v3.1) An error answer with a stable `code` next to the Chinese message"

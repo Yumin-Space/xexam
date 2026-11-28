@@ -178,7 +178,7 @@ function rankBody(): HTMLElement {
   const note = rankNote(top.length, me.rank);
   const noteKey = note === 'noneYou' ? 'dash.rank.noneYou' : 'dash.rank.empty';
   // v2.6 (owner): a hand-drawn rising line on the board (components/rank-board.ts); the viewer's own point follows the top
-  // three when they are ranked outside it
+  // five when they are ranked outside it (v3.2: the board shows the top 5)
   return h('div', null,
     top.length > 0
       ? h('div', null,
