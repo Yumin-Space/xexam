@@ -207,9 +207,10 @@ def board_answers(session, correct):
     return made
 
 
-def prepare(base, banks, stub_base):
+def prepare(base, banks, stub_base, board=False):
     """`banks`: {file name: path} from demo_banks.build(); `stub_base`: the base URL of the made-up AI provider as the AI
-    service reaches it."""
+    service reaches it. `board` (v3.2, the screenshot tool only): add the made-up leaderboard users and answers (the phone
+    walk keeps its own users, see tools/phone-walk/seed_extra.py)."""
     admin = Session(base).sign_in(ADMIN, DEFAULT_PASSWORD)
     admin.import_new(banks[demo_banks.GENERAL])
     general = next(b['id'] for b in admin.call('/api/banks')['banks'] if b['name'].startswith('General'))
@@ -218,7 +219,7 @@ def prepare(base, banks, stub_base):
     Session(base).sign_in('sam', INITIAL).import_new(banks[demo_banks.KITCHEN])
     for name in ('alex', 'kim'):
         admin.create_user(name, banks=[general])
-    for name in ('riley', 'jordan'):             # v3.2: two more made-up users for the Home leaderboard
+    for name in ('riley', 'jordan') if board else ():   # v3.2: two more made-up users for the Home leaderboard
         admin.create_user(name, banks=[general])
         board_answers(Session(base).sign_in(name, INITIAL), BOARD[name])
     categorize(admin)      # v3.1: Science holds General knowledge, Everyday life holds Kitchen basics
@@ -239,7 +240,8 @@ def prepare(base, banks, stub_base):
     # more than the administrator in it
     try:
         sam = Session(base).sign_in('sam', DEMO_PASSWORD)     # the first sign-in above chose it
-        board_answers(sam, BOARD['sam'])
+        if board:
+            board_answers(sam, BOARD['sam'])
         ai_chat(base, sam.cookie[COOKIE], 'What is a good way to plan a week of study?', 'en')
     except Exception as e:  # cosmetic only: the images do not depend on it
         print("  warning: the AI question of sam was not asked: %s" % e)
@@ -329,14 +331,15 @@ def delete_ai_chats(base, cookie):
     return s.call('/api/ai/chats/delete', {'all': True}).get('deleted', 0)
 
 
-def activity(base, pause=1.0):
+def activity(base, pause=1.0, board=False):
     """Run right after the backend restarted (its in-memory log is empty then). Returns the administrator's cookie."""
     admin = Session(base).sign_in(ADMIN, DEMO_PASSWORD)
     time.sleep(pause)
     Session(base).sign_in('sam', DEMO_PASSWORD)
     time.sleep(pause)
     alex = Session(base).sign_in('alex', INITIAL)   # alex's first sign-in: chooses the demo password
-    board_answers(alex, BOARD['alex'])
+    if board:
+        board_answers(alex, BOARD['alex'])
     time.sleep(pause)
     admin.create_user('lee', role='admin')
     time.sleep(pause)

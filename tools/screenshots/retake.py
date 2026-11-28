@@ -439,10 +439,10 @@ def main():
         backend.start()
         base = start_frontend(work, backend.url, backend.ai_url, cleanup, args.verbose)
         print('seeding the demo data ...')
-        seed.prepare(base, banks, backend.stub_base)
+        seed.prepare(base, banks, backend.stub_base, board=True)
         backend.restart()                            # the System log starts empty again
         wait_http(base + '/api/info', 30)
-        cookie = seed.activity(base)                 # ends when ai-service has reported to the restarted backend
+        cookie = seed.activity(base, board=True)                 # ends when ai-service has reported to the restarted backend
         seed.seed_exams(base, cookie)
         for lang in langs:
             out = os.path.join(out_root, lang) if out_root else os.path.join(REPO, 'docs', lang, 'screenshots')
