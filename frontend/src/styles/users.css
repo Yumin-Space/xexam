@@ -194,14 +194,20 @@ dialog .us-banklist { max-height: none; overflow: visible; }
   .us-tool .l-full { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 }
 
-/* Up to 400 px: with a gap, seven 44 px icons overflow the list panel; with no gap the boxes touch and 7 x 44 = 308 px fit from
-   360 px up. At 320 px (about 270 px available) a group of seven icons (a locked user: Unlock) is laid out as 4 + 3, so the
-   trash icon is never alone on a line; groups of six (264 px) stay one flex line */
-@media (max-width: 400px) {
-  .us-icons { gap: 0; }
+/* Phones (owner, v3.1): every icon of a row stays on ONE line. The group takes the whole action line with no gap; each icon is
+   44 px wide while they fit and shrinks evenly when they do not (a locked user has eight: 8 x 44 = 352 px, more than a 360 px
+   phone's 311 px list line, so they become 39 px there and 34 px at 320 px), never below 32 px. They stay 44 px tall, and the
+   boxes only touch, so tap areas never overlap. The greyed icons sit in a tip wrapper (.ibtn-reason) that shrinks the same way */
+@media (max-width: 480px) {
+  .us-icons { display: flex; flex: 1 1 100%; flex-wrap: nowrap; gap: 0; min-width: 0; max-width: 100%; justify-content: flex-end; }
+  .us-icons > .ibtn, .us-icons > .ibtn-reason { flex: 0 1 44px; min-width: 32px; }
+  .us-icons > .ibtn-reason > .ibtn { width: 100%; }
 }
-@media (max-width: 340px) {
-  .us-icons:has(> :nth-child(7)) { display: grid; grid-template-columns: repeat(4, 44px); justify-content: end; }
+/* Narrower than any phone (a side panel, a split screen): when even 32 px icons would not fit, the group wraps instead of
+   pushing icons out of sight, four 44 px icons a line */
+@media (max-width: 315px) {
+  .us-icons { flex-wrap: wrap; }
+  .us-icons > .ibtn, .us-icons > .ibtn-reason { flex: 0 0 44px; }
 }
 
 /* Touch screens: the options are 44 px to tap; the icon buttons bring their own 44 px hit area */
@@ -344,16 +350,19 @@ dialog.us-devdlg { max-width: 560px; }
 @media (pointer: coarse), (max-width: 480px) { .us-devdlg > .acts .btn { min-height: 44px; } }
 /* An author display value would beat the hidden attribute: a folded category hides its bank rows */
 .us-banklist li[hidden] { display: none; }
-.us-cat-row { display: flex; align-items: center; gap: 4px; margin: 4px 0 0; padding: 0 0 0 2px; border-bottom: 1px solid var(--line-soft); background: var(--fill); border-radius: 6px 6px 0 0; }
+.us-cat-row { display: flex; align-items: center; gap: 4px; margin: 8px 0 2px; padding: 0 0 0 4px; border-radius: 8px; background: var(--cat-head); color: var(--cat-ink); }
 .us-cat-l { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 6px; cursor: pointer; font-weight: 600; }
 .us-cat-box { margin: 0; flex: none; accent-color: var(--print); }
-.us-cat-n { min-width: 0; overflow-wrap: anywhere; color: var(--ink); }
-.us-cat-c { flex: none; font-size: 12.5px; font-weight: 400; color: var(--ink3); }
-.us-cat-fold { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border: 0; border-radius: 6px; background: transparent; color: var(--ink3); cursor: pointer; }
+.us-cat-n { min-width: 0; display: flex; align-items: center; gap: 6px; overflow-wrap: anywhere; color: inherit; }
+.us-cat-n.cat-folder::before { width: 16px; height: 16px; }
+.us-cat-c { flex: none; font-size: 12.5px; font-weight: 400; color: inherit; opacity: .85; }
+.us-cat-fold { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border: 0; border-radius: 6px; background: transparent; color: inherit; opacity: .85; cursor: pointer; }
 .us-cat-chev { width: 16px; height: 16px; transition: transform .12s ease; }
 .us-cat-fold[aria-expanded="false"] .us-cat-chev { transform: rotate(-90deg); }
-.us-cat-fold:focus-visible { outline: 2px solid var(--print); outline-offset: -2px; }
-@media (hover: hover) { .us-cat-fold:hover { background: var(--hover); } }
+.us-cat-fold:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+@media (hover: hover) { .us-cat-fold:hover { background: rgba(255, 255, 255, .14); opacity: 1; } }
+/* (owner) The banks of a category hang off a blue rail under its head */
+.us-banklist li.us-cat-member { margin-left: 10px; padding-left: 8px; border-left: 2px solid var(--cat-rail); }
 @media (pointer: coarse), (max-width: 480px) {
   .us-cat-l { min-height: 44px; }
   .us-cat-fold { width: 44px; height: 44px; }

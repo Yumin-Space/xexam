@@ -497,6 +497,8 @@ function bankChecklist(o: ChecklistOptions): Checklist {
     const ids = g.banks.map((b) => b.id);
     const name = g.category ? g.category.name : t('banks.cat.none' as MsgKey);
     const members = ids.map((id) => rowOf.get(id)).filter((li): li is HTMLElement => li != null);
+    // (owner) the banks of a category hang off a green rail under its head (styles/users.css)
+    for (const li of members) li.classList.add('us-cat-member');
     const box = h('input', {
       type: 'checkbox', class: 'us-cat-box', 'aria-label': t('banks.cat.selectAll' as MsgKey, { name }),
       onchange: () => {
@@ -518,7 +520,7 @@ function bankChecklist(o: ChecklistOptions): Checklist {
     }, miniIcon('chevDown', 'us-cat-chev'));
     const head = h('li', { class: 'us-cat-row' },
       h('label', { class: 'us-cat-l' }, box,
-        h('span', { class: 'us-cat-n' }, name),
+        h('span', { class: 'us-cat-n cat-folder' }, name),
         h('span', { class: 'us-cat-c' }, tn('banks.cat.count' as MsgKey, ids.length))),
       fold);
     return [head, ...members];

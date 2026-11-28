@@ -370,22 +370,30 @@ html[data-hand] :is(.home-go-exam, .home-go-practice) { display: inline-flex; al
 .hand-ico .dash-doodle-tick { stroke-width: 1.4; }
 .hand-ico .dash-doodle-shade { stroke-width: 1.2; }
 
-/* ---------- v3.1: bank categories in the exam & practice picker ---------- */
+/* ---------- v3.1: bank categories in the exam & practice picker ----------
+   (owner) Each category is one rounded blue group: the head bar (main.css --cat-*) over its bank cards, which hang off a blue rail.
+   The outline is drawn on top (::after) so the head's fill and the edge meet without a seam in the rounded corners. */
+.home-cat { position: relative; border-radius: 12px; background: var(--cat-body); overflow: hidden; }
+.home-cat::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--cat-edge); pointer-events: none; z-index: 2; }
 .home-cat + .home-cat { margin-top: 12px; }
-/* The box sits on the column of the bank boxes (card border 1 + row padding 12), the fold button on the column of their
-   expand buttons (card border 1 + head padding 6) */
-.home-cathead { display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 7px 0 13px; }
+.home-cathead { display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 7px 0 12px; background: var(--cat-head); color: var(--cat-ink); border-radius: 12px 12px 0 0; }
+.home-cat:has(> .home-catbody[hidden]) .home-cathead { border-radius: 12px; }
 .home-catfold {
   position: relative; flex: none; width: 44px; height: 44px; display: grid; place-items: center; padding: 0;
-  border: 0; border-radius: 6px; background: transparent; color: var(--ink2); cursor: pointer;
+  border: 0; border-radius: 6px; background: transparent; color: inherit; opacity: .85; cursor: pointer;
 }
-@media (hover: hover) { .home-catfold:hover { background-color: var(--hover); color: var(--ink); } }
-.home-catfold:focus-visible { outline: 2px solid var(--print); outline-offset: -2px; }
+@media (hover: hover) { .home-catfold:hover { background-color: rgba(255, 255, 255, .14); opacity: 1; } }
+.home-catfold:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 .home-catfold .ico { width: 18px; height: 18px; transition: transform .15s ease; }
 .home-catfold[aria-expanded="false"] .ico { transform: rotate(-90deg); }
 .home-catbox { accent-color: var(--print); flex: none; margin: 0; width: 20px; height: 20px; cursor: pointer; }
 .home-catlabel { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
-.home-catname { flex: 1; min-width: 0; font-weight: 700; font-size: 15px; overflow-wrap: anywhere; }
-.home-catcount { flex: none; font-size: 12.5px; color: var(--ink3); white-space: nowrap; }
+.home-catname { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; overflow-wrap: anywhere; }
+.home-catcount { flex: none; font-size: 12.5px; color: inherit; opacity: .85; white-space: nowrap; }
+.home-catbody { position: relative; padding: 10px 10px 10px 26px; }
 .home-catbody[hidden] { display: none; }
+/* The rail and one short branch to each bank card */
+.home-catbody::before { content: ""; position: absolute; left: 13px; top: 0; bottom: 30px; width: 2px; border-radius: 1px; background: var(--cat-rail); }
+.home-catbody .home-bank { position: relative; overflow: visible; background: var(--card); }
+.home-catbody .home-bank::before { content: ""; position: absolute; left: -13px; top: 26px; width: 12px; height: 2px; border-radius: 1px; background: var(--cat-rail); }
 @media (prefers-reduced-motion: reduce) { .home-catfold .ico { transition: none; } }

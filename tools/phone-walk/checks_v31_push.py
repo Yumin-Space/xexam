@@ -25,7 +25,7 @@ device sends an iPhone user agent under 400 px, an Android one from 400 px up, a
                                button on it; IP lines only while the sign-in info eye is open; "Sign out all other devices" is
                                there while another device is signed in (the walk signs sam in a second time with another
                                device cookie first) and signs it out
-  W-V31-DV-2  users (admin)    `#us-devices-<id>` in each row's `.us-icons`, >= 44 px on phones, opens the device dialog with no
+  W-V31-DV-2  users (admin)    `#us-devices-<id>` in each row's `.us-icons`, 44 px tall (>= 32 wide) on phones, opens the device dialog with no
                                notification control; signing one device of a second session out works; the per-user facts
                                lines are still there
   W-V31-TZ-1  profile (sam)    `#pf-tz`: the first option is Automatic, `UTC` is in the list; choosing `UTC` saves it (server
@@ -487,8 +487,9 @@ def dv2_case(rc, lang, theme, size):
         return
     if not r['inIcons']:
         p.append('the devices icon is not inside .us-icons')
-    if phone(size) and min(r['w'], r['h']) < 43.5:
-        p.append('the devices icon is %dx%d px (< 44)' % (round(r['w']), round(r['h'])))
+    # v3.1 (owner): a row's icons share one line on phones: 44 px tall, at least 32 px wide (styles/users.css)
+    if phone(size) and (r['h'] < 43.5 or r['w'] < 31.5):
+        p.append('the devices icon is %dx%d px (< 32 wide or < 44 tall)' % (round(r['w']), round(r['h'])))
     if not r['facts']:
         p.append('the per-user facts lines of the row are gone')
     d.tap_sel('#us-devices-%d' % riley, 0, 0.9)

@@ -302,7 +302,7 @@ function startPanel(nb: Notebook): HTMLElement {
     // The box lines up with the bank boxes below it and the fold button with their expand buttons (parent before child)
     return h('div', { class: 'home-cat' },
       h('div', { class: 'home-cathead' },
-        h('label', { class: 'home-catlabel' }, box, h('span', { class: 'home-catname', title: name }, name),
+        h('label', { class: 'home-catlabel' }, box, h('span', { class: 'home-catname cat-folder', title: name }, name),
           h('span', { class: 'home-catcount' }, tn('banks.cat.count', banks.length))),
         fold),
       body);

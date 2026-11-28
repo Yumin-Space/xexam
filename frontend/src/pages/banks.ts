@@ -1442,7 +1442,7 @@ function categorySection(g: BankGroup<BankSummary>): HTMLElement {
   return h('section', { class: 'bk-cat', 'aria-labelledby': `bk-catname-${id}` },
     h('div', { class: 'bk-cathead' },
       fold,
-      h('h3', { class: 'bk-catname', id: `bk-catname-${id}`, title: name, onclick: () => toggle() }, name),
+      h('h3', { class: 'bk-catname cat-folder', id: `bk-catname-${id}`, title: name, onclick: () => toggle() }, name),
       h('span', { class: 'bk-catcount' }, tn('banks.cat.count', g.banks.length))),
     cards);
 }
