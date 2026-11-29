@@ -848,6 +848,10 @@ export function chatAddress(id: number | 'new' | null, canWrite: boolean): strin
   return id === 'new' && canWrite ? '#/ai/new' : '#/ai';
 }
 
+/** v3.3: the phone drawer owns a history entry in a browser tab only; installed app mode makes no entries (it is a back layer:
+ *  open never pushes, close never goes back, a popstate is a foreign entry) */
+export const drawerUsesHistory = (appMode: boolean): boolean => !appMode;
+
 /** The state object of the history entry the phone drawer pushes (its marker tells a dead forward entry from a real page) */
 export const DRAWER_ENTRY = { aiDrawer: true } as const;
 

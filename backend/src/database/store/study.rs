@@ -117,6 +117,13 @@ pub const MAX_SAMPLE: usize = 70;
 /// to its fair share (see [`apply_budget`]).
 pub const TEXT_BUDGET: usize = 120_000;
 
+/// The answered-wrong items of one record (`?1`) with their question's id and bank: `INDEXED BY` keeps the lookup on the
+/// covering index (the planner would pick the id autoindex and read each question row).
+pub const RECORD_WRONG_SQL: &str =
+    "SELECT i.seq, i.question_id, i.answer, q.id, q.bank_id FROM attempt_items i \
+     LEFT JOIN questions q INDEXED BY idx_questions_bank_of ON q.id = i.question_id \
+     WHERE i.attempt_id = ?1 AND i.correct = 0 AND i.answer IS NOT NULL ORDER BY i.seq";
+
 // ---------------------------------------------------------------- pure parts
 
 /// `s` cut to at most `cap` characters; a cut text ends with `…` (so it has exactly `cap` characters). The flag says
@@ -727,11 +734,7 @@ impl Store {
         let mut wrong_rows: Vec<(i64, String, Option<String>)> = Vec::new();
         let mut wrong = 0_i64;
         {
-            let mut st = g.prepare(
-                "SELECT i.seq, i.question_id, i.answer, q.id, q.bank_id FROM attempt_items i \
-                 LEFT JOIN questions q ON q.id = i.question_id \
-                 WHERE i.attempt_id = ?1 AND i.correct = 0 AND i.answer IS NOT NULL ORDER BY i.seq",
-            )?;
+            let mut st = g.prepare(RECORD_WRONG_SQL)?;
             let mut rows = st.query(params![rec.id])?;
             while let Some(r) = rows.next()? {
                 wrong += 1;

@@ -57,6 +57,7 @@
 | `synchronous` | `FULL` | 每次提交都等数据写到磁盘上（WAL 模式下：对 `-wal` 文件做一次 fsync），所以已经提交的东西停电也不会丢 |
 | `foreign_keys` | `ON` | 从 schema 11 起主数据库声明了外键（第 3 节），并且强制执行：会留下子行的删除会失败，不会留下孤儿。升到 schema 11 的那一步只在它自己的事务期间把外键关掉，之后一定再打开（6.17） |
 | `busy_timeout` | 5000 ms | 别的连接持有锁时，最多等 5 秒 |
+| `cache_size` | `-32768`（32 MiB，v3.3 起） | SQLite 默认的页缓存只有 2 MiB，比很大的题目表反复读取的页要小。唯一的连接在后端运行期间一直存在，缓存不会被丢掉；内存只在真正读到页时才占用。这是每个连接的设置，不存进文件 |
 | 自动检查点 | SQLite 的默认值（每 1000 页） | 后端运行时让 `-wal` 文件保持小巧 |
 | 事务 | `BEGIN IMMEDIATE … COMMIT`，失败时 `ROLLBACK`（`COMMIT` 失败也会回滚） | 要么全部成功，要么什么都不变 |
 
@@ -135,7 +136,7 @@ erDiagram
 |---|---|---|---|
 | `bank_categories` | PK `id`; UNIQUE `(name NOCASE)` | — | — |
 | `banks` | PK `id` | `category_id` → `bank_categories(id)`; `owner_id` → `users(id)` | `idx_banks_category (category_id, sort)`<br>唯一 `idx_banks_ai_job (ai_job) WHERE ai_job IS NOT NULL`<br>`idx_banks_owner (owner_id)` |
-| `questions` | PK `id` | `bank_id` → `banks(id)` | `idx_questions_layout (bank_id, sheet, active, seq)`<br>`idx_questions_bank (bank_id, active)` |
+| `questions` | PK `id` | `bank_id` → `banks(id)` | `idx_questions_layout (bank_id, sheet, active, seq)`<br>`idx_questions_bank (bank_id, active)`<br>`idx_questions_bank_of (id, bank_id, active, seq)` |
 | `imports` | PK `id` | `bank_id` → `banks(id)` | `idx_imports_bank (bank_id)` |
 
 ### 3.2 学习
@@ -406,7 +407,7 @@ erDiagram
 - **v6**（v0.9）：列 `attempts.session_key TEXT`（保存这条记录的那次练习或考试会话的随机 key：32 位小写十六进制数字；AI 服务用它给那次会话的对话命名，第 8.2 节）和 `attempts.started_at INTEGER`（那次会话的开始时间，Unix 秒，按浏览器的时钟）。v0.9 之前保存的每条记录，以及浏览器没有发来有效值的那次保存，这两列都是 NULL：两个值各自单独判断，无效的存为 NULL，保存从不因此被拒绝。没有索引，也没有约束。这两列从不用来查找记录（记录始终按 `attempts.id` 找），也不保证 key 唯一：没有任何东西依赖这一点。主数据库里别的都没有变：AI 对话、它们的文字和标题都在 AI 数据库里。
 - **v11**（v2.0）：没有新列。九张表带上面的外键重建；新索引 `idx_user_stats_question (question_id)`、`idx_imports_bank (bank_id)` 和唯一的 `idx_users_uid ON users(uid) WHERE uid <> ''`；删除 `stats` 和 `settings`（6.17）。
 - **v12**（v2.6）：列 `users.display_name TEXT` 和唯一索引 `idx_users_display_name`（第 6.19 节）。
-- **v13**（v3.1）：表 `bank_categories`、`devices`、`push_subscriptions`、`saved_sessions` 和 `push_outbox`；列 `banks.category_id`、`banks.sort` 和 `sessions.device_id`；索引 `idx_banks_category`、`idx_sessions_device`、`idx_saved_sessions_device`、`idx_push_outbox_sub` 和 `idx_push_outbox_due`；五个索引 `idx_activity_refused`、`idx_saved_sessions_remind`、`idx_activity_action_ts`、`idx_devices_cookie` 和 `idx_push_outbox_done`（第 6.21 节）；并删除 `idx_questions_sheet`（第 6.21 节）。
+- **v13**（v3.1）：表 `bank_categories`、`devices`、`push_subscriptions`、`saved_sessions` 和 `push_outbox`；列 `banks.category_id`、`banks.sort` 和 `sessions.device_id`；索引 `idx_banks_category`、`idx_sessions_device`、`idx_saved_sessions_device`、`idx_push_outbox_sub` 和 `idx_push_outbox_due`；六个索引 `idx_activity_refused`、`idx_saved_sessions_remind`、`idx_activity_action_ts`、`idx_devices_cookie`、`idx_push_outbox_done` 和（v3.3）`idx_questions_bank_of`（第 6.21 节）；并删除 `idx_questions_sheet`（第 6.21 节）。
 
 v1 的建表语句作为历史保存在 `backend/src/database/schema.rs`（`SCHEMA`）里，后来新增的部分放在它旁边（`MIGRATE_V2_TABLES`、`V2_COLUMNS`、……、`MIGRATE_V4_INDEXES`、`V5_COLUMNS`、`V6_COLUMNS`，v2.0 起还有 `V11_REBUILDS`：九张表的定义和它们的索引）。`SCHEMA` 只在文件是新的或比 schema 11 旧时才在启动时执行（所以不会再在每次打开时重新建出 `stats`），然后执行升级的各步。全部用 `IF NOT EXISTS` 或先检查，所以打开一个已经是最新的数据库**什么都不写**（有测试：数据库文件连同它的 `-wal` 文件一字节都不变）。因为 SQLite 记录 `ALTER TABLE … ADD COLUMN` 的方式是把新列追加到已存的 `CREATE TABLE` 文本末尾，所以 `users` 存的文本是 v3 的文本加上后来加的列，而重建的九张表来自 `V11_REBUILDS` 里的常量，列顺序已规整；全新的数据库和升级来的数据库 schema 完全相同（在 `db_golden.rs` 里测试，从每个更老的 schema 升级的情形在 `v20_db.rs` 里测试）。 v13 的语句是 `MIGRATE_V13_CATEGORIES`、`V13_BANK_COLUMNS`、`V13_BANK_INDEX`、`MIGRATE_V13_DEVICES`、`V13_SESSION_COLUMNS`、`V13_SESSION_INDEX`、`MIGRATE_V13_PUSH` 和 `V13_DROP_INDEXES`。
 
@@ -468,6 +469,8 @@ sha1( 工作表名 + "\n" + 去空白(题干)[:300] + "|" + 去空白(第一个�
 ### 4.9 仪表盘的查询（v2.5，v2.6，只读）
 
 `GET /api/dashboard` 不写任何东西，也不改任何表。排行是 `user_stats` 联结 `users` 的一条汇总（至少答过一题的未停用用户，按答对数降序、再答题数升序、再用户 id 排序）；用逐题统计，是因为它在旧记录被清理到 500 条后依然保留。从 v2.6 起它也读 `users.display_name`：设置了的名字原样发出，为 NULL 时退回登录名（对别的查看者，邮箱登录名会隐去中间部分）。**最常错的题**（v2.6，取代了 v2.5 对 `attempts` 和 `attempt_items` 汇总的「最常练的题」）只读查看者自己在 `user_stats` 里的行（`user_id = 查看者 AND wrong > 0`），联结 `questions`（有效、有所属题库），按 `wrong` 降序、`correct` 升序、`attempts` 降序、再题库和位置排序，最多 5 道；`user_stats` 里从不存没有作答的考试项目。查看者的题库范围随后在代码里应用（所有题库都可见时，查询本身带 `LIMIT 5`）。返回的只有题目编号和次数，没有题目文字、用户 id 和邮箱域名。
+
+**排行缓存（v3.3）。** 所有用户的排名只算一次，放在后端的内存里；每次打开主页只从中取出前几名和查看者自己的名次。满足下面任何一条时重新计算：这个后端里发生了可能改变排名的写入（保存结果、重置进度、连同统计删除记录、删除题库或工作表、修改 / 停用 / 删除用户、修改用户名、旧进度的迁移）；`PRAGMA data_version` 变了（另一个连接的提交，例如在服务器旁边运行的 `reset-password`）；或者缓存已超过 60 秒（兜底）。最常错的题不缓存：它通过 `idx_questions_bank_of` 读 `user_stats`（第 6.21 节）。
 
 ### 4.10 登录会话和设备（v3.1）
 - **会话。** `sessions` 每个登录中的浏览器会话一行（每个用户最多保留 20 个，最旧的被删除）。`sessions.device_id` 把会话关联到它的设备；v3.1 之前或旧程序创建的会话里它是 NULL，在那个浏览器的下一次请求时被关联（升级后的第一个 `POST /api/devices/hello` 会把它们全部关联上）。
@@ -771,11 +774,11 @@ v2.5 的后端能原样打开 schema 12 的文件：它把更新的 schema 当�
 4. 表 `push_subscriptions`、`saved_sessions` 和 `push_outbox` 及它们的索引（`idx_saved_sessions_device`、`idx_push_outbox_sub`，以及部分索引 `idx_push_outbox_due ON push_outbox(next_at) WHERE state IN ('queued', 'leased')`）；
 5. 删除索引 `idx_questions_sheet`：没有任何查询在不带 `bank_id` 的情况下按 `sheet` 过滤，而 `idx_questions_layout (bank_id, sheet, active, seq)` 已经服务所有按 sheet 的过滤；
 6. `meta.schema` 变成 `13`。
-7. 新增五个索引：`idx_activity_refused ON activity_log(result, last_ts) WHERE action = 'auth.signin'`（每小时删除 90 天前被拒绝的登录）、`idx_saved_sessions_remind ON saved_sessions(remind_at) WHERE remind_at IS NOT NULL`（练习提醒的检查）和 `idx_activity_action_ts ON activity_log(action, ts)`（活动记录合并时的查找）、`idx_devices_cookie ON devices(cookie_hash)`（清除浏览器上其他用户的订阅）和 `idx_push_outbox_done ON push_outbox(done_at) WHERE done_at IS NOT NULL`（每小时清理已完成的发送队列行）。`push.enabled` 关闭期间不接受新订阅（`push.off`），提醒检查也不会推进任何提醒。已经是 schema 13 的数据库会在下次启动时补上缺少的索引（schema 不变）。
+7. 新增六个索引：`idx_activity_refused ON activity_log(result, last_ts) WHERE action = 'auth.signin'`（每小时删除 90 天前被拒绝的登录）、`idx_saved_sessions_remind ON saved_sessions(remind_at) WHERE remind_at IS NOT NULL`（练习提醒的检查）和 `idx_activity_action_ts ON activity_log(action, ts)`（活动记录合并时的查找）、`idx_devices_cookie ON devices(cookie_hash)`（清除浏览器上其他用户的订阅）和 `idx_push_outbox_done ON push_outbox(done_at) WHERE done_at IS NOT NULL`（每小时清理已完成的发送队列行），以及 v3.3 起的 `idx_questions_bank_of ON questions(id, bank_id, active, seq)`：所有“题目 id → 题库 / 是否有效”查找的覆盖索引，这些查询不再读很大的 `data` 列：`GET /api/progress` 的可见题目 id（每次保存结果时也会用到）、`GET /api/banks` 的已学数量、主页的最常错的题、保存结果时每道已答题目所属的题库，以及一条记录的错题（单行查找和管理员的已学数量用 `INDEXED BY` 指定这个索引，查询规划器不会选更慢的计划）。`push.enabled` 关闭期间不接受新订阅（`push.off`），提醒检查也不会推进任何提醒。已经是 schema 13 的数据库会在下次启动时补上缺少的索引（schema 不变）。
 
 不改动任何一行：每个题库的 `category_id` 是 NULL、`sort` 是 0，每个会话的 `device_id` 是 NULL。以后每次打开 schema 13 的文件，启动检查都会把被 v1.9 程序重新建出来的 `idx_questions_sheet` 再删掉一次；已经是最新的文件保持字节不变（有测试）。日志行是 `system.migrate`，内容 `{"from": 12, "to": 13}`（一行，用存储层时钟的时间写入，只在文件里有数据时才写；从更旧的 schema 升级时也是 `"to": 13`），日志里会写 `Upgraded the database to schema 13. A copy of the previous version was saved first: <路径> …`。和每次升级一样，它在一个事务里执行；出了意外，文件会停在 schema 12，备份已经写好。新的设置键 `push` 和 `tz` 以及 `meta` 的标记不需要迁移（第 4.14、4.15 节）。
 
-测试：`backend/tests/v31_migrate.rs`（全新的 schema 13 文件和从 schema 12 升上来的文件，连存储的 SQL 都相同；备份和日志行；第二次打开字节不变；更新的 schema 编号的文件原样打开；被删除的索引再次被删除；按 sheet 查询的执行计划；第 4.16 节的删除顺序）、`backend/tests/db_golden.rs`（56 个 schema 对象的清单）、`backend/tests/v20_db.rs`（所有更旧的 schema 现在都升到 13，17 个外键）和 `tests/integration/migrate_check.py`（CI 里，从每一种旧形态升级）。
+测试：`backend/tests/v31_migrate.rs`（全新的 schema 13 文件和从 schema 12 升上来的文件，连存储的 SQL 都相同；备份和日志行；第二次打开字节不变；更新的 schema 编号的文件原样打开；被删除的索引再次被删除；按 sheet 查询的执行计划；第 4.16 节的删除顺序）、`backend/tests/db_golden.rs`（62 个 schema 对象的清单）、`backend/tests/v33_db.rs`（v3.3：查询计划把 `idx_questions_bank_of` 当覆盖索引使用；没有它的 13 文件下次打开时补上；排行缓存跟随每次写入；`PRAGMA cache_size`）、`backend/tests/v20_db.rs`（所有更旧的 schema 现在都升到 13，17 个外键）和 `tests/integration/migrate_check.py`（CI 里，从每一种旧形态升级）。
 
 ### 6.22 回到 v3.0
 
@@ -819,7 +822,7 @@ ai-service 把 AI 的一切都放在它**自己的** SQLite 数据库里，只�
 
 ### 8.1 连接设置
 
-和主数据库一样：`busy_timeout` 5000 ms、`foreign_keys=ON`（这里的 schema 确实用了外键，见下文）、`synchronous=FULL`、WAL 模式（`XEXAM_AI_SQLITE_JOURNAL=delete` 保留回滚日志，规则和 2.1 一样），另外还有 **`secure_delete=ON`**。一个连接放在互斥锁后面，每次写入都在 `BEGIN IMMEDIATE … COMMIT` 里，锁从不跨 `.await` 持有。启动日志里会写 `AI database: /data/xexam-ai.db (journal: wal)`。
+和主数据库一样：`busy_timeout` 5000 ms、`foreign_keys=ON`（这里的 schema 确实用了外键，见下文）、`synchronous=FULL`、WAL 模式（`XEXAM_AI_SQLITE_JOURNAL=delete` 保留回滚日志，规则和 2.1 一样），另外还有 **`secure_delete=ON`**，以及 v3.3 起 16 MiB 的页缓存（`cache_size=-16384`，SQLite 默认 2 MiB）。一个连接放在互斥锁后面，每次写入都在 `BEGIN IMMEDIATE … COMMIT` 里，锁从不跨 `.await` 持有。启动日志里会写 `AI database: /data/xexam-ai.db (journal: wal)`。
 
 ### 8.2 AI 数据库的表（schema 11）
 

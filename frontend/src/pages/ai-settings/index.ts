@@ -18,6 +18,7 @@ import { holdTip } from '../../components/tooltip.ts';
 import { AI_TABS, hashOfTab, tabOfHash, type AiTab } from '../../domain/ai-settings.ts';
 import { errorText } from '../../i18n/errors.ts';
 import { t, type MsgKey } from '../../i18n/index.ts';
+import { goHash, noteUrl } from '../../state/app-back.ts';
 import { onRouteChange, onSignedIn, render } from '../../state/actions.ts';
 import { onClearUserData } from '../../state/store.ts';
 import { h, type Child } from '../../utils/dom.ts';
@@ -128,8 +129,9 @@ function selectTab(k: AiTab): void {
   if (tabOfHash(window.location.hash) === k && window.location.hash.includes('tab=')) return;
   try {
     window.history.replaceState(window.history.state, '', hashOfTab(k));
+    noteUrl();
   } catch {
-    window.location.hash = hashOfTab(k);
+    goHash(hashOfTab(k));
   }
   // A connection chosen in a model row with no model picked does not survive a category change
   forgetPending();

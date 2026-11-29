@@ -439,10 +439,13 @@ function onChevron(target: PanelOpenArgs | null): void {
 
 /** aria-expanded / aria-controls and the pressed look on the openers whose answer the expanded panel shows */
 function markOpeners(): void {
+  const shown = cur != null && !collapsed ? pairOf(cur) : null;
+  // The pressed look only when this question's answer exists or is being asked: a panel that followed to a never-asked question shows none
+  const asked = shown != null && !isNotAsked(viewOf());
   for (const el of document.querySelectorAll<HTMLElement>(OPENER)) {
-    const on = cur != null && !collapsed && el.getAttribute('data-aip-pair') === pairOf(cur);
+    const on = shown != null && el.getAttribute('data-aip-pair') === shown;
     el.setAttribute('aria-expanded', String(on));
-    el.classList.toggle('aip-on', on);
+    el.classList.toggle('aip-on', on && asked);
     if (on) el.setAttribute('aria-controls', 'aip-panel-in');
     else el.removeAttribute('aria-controls');
   }
@@ -524,6 +527,7 @@ function paint(): void {
   }
 
   const v = cur ? viewOf() : null;
+  markOpeners();
   const title = cur ? t(popTitleKey(cur.kind, cur.source), { n: cur.no }) : t('aiplus.panel.idleTitle');
   // The visible title is the kind plus a number span, which hides on phones (the top row already shows the position)
   const noText = cur ? t('aiplus.pop.no', { n: cur.no }) : '';

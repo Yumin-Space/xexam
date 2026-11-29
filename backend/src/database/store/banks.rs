@@ -67,6 +67,11 @@ pub const ATTEMPT_IDS_ALL_SQL: &str = "SELECT id, banks FROM attempts";
 /// The same for one user (`?1`).
 pub const ATTEMPT_IDS_USER_SQL: &str = "SELECT id, banks FROM attempts WHERE user_id=?1";
 
+/// Studied questions per bank, any user (administrators): `CROSS JOIN` + `INDEXED BY` keep the planner on the covering index.
+pub const STUDIED_ADMIN_SQL: &str = "SELECT q.bank_id, COUNT(*) FROM (SELECT DISTINCT question_id FROM user_stats) s CROSS JOIN questions q INDEXED BY idx_questions_bank_of ON q.id = s.question_id WHERE q.bank_id IS NOT NULL GROUP BY q.bank_id";
+/// Studied questions per bank of one user (`?1`).
+pub const STUDIED_USER_SQL: &str = "SELECT q.bank_id, COUNT(*) FROM user_stats s JOIN questions q ON q.id = s.question_id WHERE s.user_id=?1 AND q.bank_id IS NOT NULL GROUP BY q.bank_id";
+
 fn bank_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<BankRow> {
     Ok(BankRow {
         id: r.get(0)?,
@@ -494,17 +499,11 @@ fn banks_json(c: &Connection, viewer: &Viewer) -> Result<Value, DbError> {
     };
     let studied: HashMap<i64, i64> = if viewer.admin {
         // Shared numbers: a question counts once if any user has statistics for it
-        let mut st = c.prepare(
-            "SELECT q.bank_id, COUNT(*) FROM (SELECT DISTINCT question_id FROM user_stats) s JOIN questions q ON q.id = s.question_id \
-             WHERE q.bank_id IS NOT NULL GROUP BY q.bank_id",
-        )?;
+        let mut st = c.prepare(STUDIED_ADMIN_SQL)?;
         let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         rows.collect::<Result<_, _>>()?
     } else {
-        let mut st = c.prepare(
-            "SELECT q.bank_id, COUNT(*) FROM user_stats s JOIN questions q ON q.id = s.question_id \
-             WHERE s.user_id=?1 AND q.bank_id IS NOT NULL GROUP BY q.bank_id",
-        )?;
+        let mut st = c.prepare(STUDIED_USER_SQL)?;
         let rows = st.query_map(params![viewer.user], |r| Ok((r.get(0)?, r.get(1)?)))?;
         rows.collect::<Result<_, _>>()?
     };
@@ -844,6 +843,7 @@ impl Store {
         with_records: bool,
     ) -> Result<Option<DeletedBank>, DbError> {
         let g = self.lock();
+        self.bump_ranking();
         run_tx(&g, |c| {
             let Some(bank) = bank_by_id(c, id)? else {
                 return Ok(None);
@@ -965,6 +965,7 @@ impl Store {
         with_records: bool,
     ) -> Result<Option<DeletedBank>, DbError> {
         let g = self.lock();
+        self.bump_ranking();
         run_tx(&g, |c| {
             let Some(bank) = bank_by_id(c, id)? else {
                 return Ok(None);

@@ -16,6 +16,7 @@ import { limitHintArgs } from '../../domain/usage-bars.ts';
 import { t, type MsgKey } from '../../i18n/index.ts';
 import { holdTip } from '../../components/tooltip.ts';
 import { refreshAi } from '../../state/actions.ts';
+import { goHash, noteUrl } from '../../state/app-back.ts';
 import type { AiLimitsAnswer } from '../../types/api.ts';
 import { ask } from '../../utils/dialog.ts';
 import { h, type Child } from '../../utils/dom.ts';
@@ -67,8 +68,9 @@ export const currentSub = (): SafetySub => subOfHash(window.location.hash) ?? re
 function setSub(k: SafetySub): void {
   try {
     window.history.replaceState(window.history.state, '', hashOfSafety(k));
+    noteUrl();
   } catch {
-    window.location.hash = hashOfSafety(k);
+    goHash(hashOfSafety(k));
   }
   writeSafetySub(k);
   if (A.limitsFieldErr && subOfKey(A.limitsFieldErr.key) !== k) A.limitsFieldErr = null;

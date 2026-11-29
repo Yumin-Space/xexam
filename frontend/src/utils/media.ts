@@ -17,8 +17,20 @@ export const TOUCH_MQ = '(pointer: coarse)';
 /** v3.1: the page runs as an installed app (a Home Screen app, an installed web app) */
 export const STANDALONE_MQ = '(display-mode: standalone)';
 
+/**
+ * v3.3: the display modes an installed Xexam can have (`minimal-ui` is still a browser window and does not count).
+ * Not `fullscreen`: the manifest asks for `standalone`, and a plain tab in F11 / kiosk fullscreen reports `fullscreen` too.
+ */
+export const INSTALLED_MQ = '(display-mode: standalone), (display-mode: window-controls-overlay)';
+
 /** Whether the media query matches now; false where `matchMedia` does not exist (node tests, very old browsers) */
 export function matches(q: string): boolean {
   const mm = (globalThis as { matchMedia?: (query: string) => MediaQueryList }).matchMedia;
   return typeof mm === 'function' ? mm.call(globalThis, q).matches : false;
+}
+
+/** v3.3: the page runs as an installed app now: one of the app display modes, or the iOS `navigator.standalone` flag */
+export function installedNow(): boolean {
+  const nav = (globalThis as { navigator?: { standalone?: boolean } }).navigator;
+  return matches(INSTALLED_MQ) || nav?.standalone === true;
 }

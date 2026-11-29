@@ -66,6 +66,7 @@ import { SEARCH_FROM, aiLineKind, createAi, factPlan, isServiceOff, lockUntilLab
 import { secondsLeft } from '../domain/wait.ts';
 import { errorText } from '../i18n/errors.ts';
 import { t, tn, uiLang, type MsgKey } from '../i18n/index.ts';
+import { goHash, noteUrl } from '../state/app-back.ts';
 import { navigate, onRouteChange, onSignedIn, refreshAi, refreshLibrary, render } from '../state/actions.ts';
 import {
   accessChange, accessOf, accessView, deselectAllBanks, draftOf, editChange, isTicked, ownedBankNames, ownerView, toggleAll,
@@ -156,10 +157,32 @@ function resetAdd(): void {
   });
 }
 
+/** Scroll position of the list when an administrator drills into a user's records; restored once the rows are drawn again */
+let usersY: number | null = null;
+/** The user whose records icon takes the focus when the list comes back */
+let returnUser: number | null = null;
+/** The user dropped the saved position by scrolling on their own before the rows were back */
+const dropUsersY = (): void => { usersY = null; };
+
 onRouteChange((from, to) => {
   if (to.name === 'users') {
     wanted = true;
     pushWanted = true;
+  }
+  // The hooks run before render() and the scroll to the top, so scrollY is still the list's position here
+  if (from.name === 'users' && to.name === 'userRecords') {
+    usersY = window.scrollY;
+    returnUser = to.user;
+  }
+  // Back on the list with a saved position: a scroll by the user before the rows are drawn drops it
+  if (to.name === 'users' && from.name !== 'users' && usersY != null) {
+    window.addEventListener('wheel', dropUsersY, { once: true, passive: true });
+    window.addEventListener('touchmove', dropUsersY, { once: true, passive: true });
+  }
+  // Kept through users -> user's records -> record -> back; dropped once the users area is left
+  if (!inUsersArea(to.name)) {
+    usersY = null;
+    returnUser = null;
   }
   // v2.7: the list page, search and sort stay while an administrator looks into a user's study records and comes back
   if (!inUsersArea(to.name)) {
@@ -1660,15 +1683,17 @@ function removeUser(u: UserRow): Promise<void> {
  * not available for a rule the administrator must be able to read (your own account, the last administrator): the button is
  * greyed (aria-disabled), its tip says why and a tap shows it as a toast. `blocked`: a change of the list runs (really disabled).
  */
-function act(id: string, ic: MiniIcon, aria: string, blocked: boolean, reason: string | null, onclick: () => void, danger = false): HTMLElement {
+function act(id: string, ic: MiniIcon, aria: string, blocked: boolean, reason: string | null, onclick: () => void, danger = false, attrs?: Record<string, string>): HTMLElement {
   const tone = danger ? 'danger' : 'default';
   if (reason) {
     const b = iconButton({ icon: ic, label: aria, tone });
     b.id = id;
+    for (const [k, v] of Object.entries(attrs ?? {})) b.setAttribute(k, v);
     return withReason(b, reason);
   }
   const b = iconButton({ icon: ic, label: aria, tone, onClick: onclick });
   b.id = id;
+  for (const [k, v] of Object.entries(attrs ?? {})) b.setAttribute(k, v);
   b.disabled = blocked;
   return b;
 }
@@ -1869,7 +1894,7 @@ function userRow(u: UserRow, list: readonly UserRow[]): HTMLElement {
     h('div', { class: 'us-icons' },
       busy ? h('span', { class: 'us-busy', role: 'status' }, t('users.act.busy')) : null,
       act(`us-records-${u.id}`, 'book', t('users.act.recordsAria', { name: u.username }), blocked, u.records === 0 ? t('users.act.recordsNone') : null,
-        () => navigate({ name: 'userRecords', user: u.id })),
+        () => navigate({ name: 'userRecords', user: u.id }), false, { 'data-user-rec': String(u.id) }),
       ...bankIcon(u, blocked),
       act(`us-devices-${u.id}`, 'devices', t('users.act.devicesAria', { name: u.username, n: u.devices ?? 0 }), blocked, null, () => void openDevices(u)),
       ...planeIcon(u, blocked),
@@ -1962,6 +1987,28 @@ function aiHiddenNote(): HTMLElement | null {
   if (aiAvailable || !users || loadError) return null;
   const disconnected = aiStatus().state === 'unavailable';
   return h('p', { class: 'us-ainote', id: 'us-ainote', role: 'note' }, t(disconnected ? 'users.ai.hiddenDisconnected' : 'users.ai.hidden'));
+}
+
+/**
+ * Back from a user's records (all modes, no history effect): once the list has rows, scroll to where it was and focus that
+ * user's records icon. Both are kept until used (a draw before the rows arrive does nothing); a scroll by the user drops them.
+ */
+function restoreAfterRecords(root: HTMLElement): void {
+  if (usersY == null && returnUser == null) return;
+  if (userTabOfHash(window.location.hash) !== 'users' || !users || users.length === 0) return;
+  const y = usersY;
+  const uid = returnUser;
+  usersY = null;
+  returnUser = null;
+  window.removeEventListener('wheel', dropUsersY);
+  window.removeEventListener('touchmove', dropUsersY);
+  requestAnimationFrame(() => {
+    // a redraw before this frame (a background refresh) replaced the page: the state is used up, so it acts on the new one
+    const page = root.isConnected ? root : document.querySelector<HTMLElement>('#main .page-users');
+    if (!page || userTabOfHash(window.location.hash) !== 'users') return;
+    if (y != null && y > 0) window.scrollTo(0, y);
+    if (uid != null) page.querySelector<HTMLElement>(`[data-user-rec="${uid}"]`)?.focus({ preventScroll: true });
+  });
 }
 
 /** US-8: scroll the new user's row into view, highlight it for 2 s (CSS) and focus its name; once per created user */
@@ -2164,8 +2211,9 @@ function selectTab(k: UserTab): void {
   if (userTabOfHash(window.location.hash) === k && window.location.hash.includes('tab=')) return;
   try {
     window.history.replaceState(window.history.state, '', hashOfUserTab(k));
+    noteUrl();
   } catch {
-    window.location.hash = hashOfUserTab(k);
+    goHash(hashOfUserTab(k));
   }
   render();
   document.getElementById(`us-tab-${k}`)?.focus();
@@ -2198,5 +2246,6 @@ export function renderUsers(): HTMLElement {
   focusAfter(root);
   geoRestoreFocus(root, keepFocus);
   showNewRow(root);
+  restoreAfterRecords(root);
   return root;
 }

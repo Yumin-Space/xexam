@@ -2,12 +2,14 @@
 // PushManager and Notification. It keeps what this device knows (permission, subscription, the server's key, the install
 // prompt) and tells the pages when it changes (`onPushChange`). The pure rules (what state a device is in, which guide step
 // shows) live in domain/push-env.ts.
+import { goHash } from './app-back.ts';
 import { sayHello } from '../api/devices.ts';
 import { ApiError } from '../api/client.ts';
 import { fetchPushConfig, sendPushTest, subscribePush } from '../api/push.ts';
 import { detectEnv, devicePushState, pushGate, type DevicePushState, type GuideInputs, type PushEnv, type PushGate } from '../domain/push-env.ts';
 import type { Device, PushConfig, PushPermission, PushSwitches, PushTestResponse } from '../types/api.ts';
-import { PHONE_MQ, STANDALONE_MQ, TOUCH_MQ, matches } from '../utils/media.ts';
+import { isAppMode } from '../utils/app-mode.ts';
+import { PHONE_MQ, TOUCH_MQ, installedNow, matches } from '../utils/media.ts';
 import { noteDiscarded } from './saved-marker.ts';
 import { loadSaved, storedSessionKey } from './session-storage.ts';
 import { guideTestKey, paths, pushChoiceKey, pushConfirmKey, storageOwner } from './storage-keys.ts';
@@ -166,7 +168,7 @@ function currentEnv(): PushEnv {
   return detectEnv({
     ua: nav?.userAgent ?? '',
     maxTouchPoints: nav?.maxTouchPoints ?? 0,
-    standalone: matches(STANDALONE_MQ) || (nav as { standalone?: boolean } | undefined)?.standalone === true,
+    standalone: installedNow(),
     secure: win?.isSecureContext === true,
     sw: !!nav && 'serviceWorker' in nav,
     push: !!win && 'PushManager' in win && 'Notification' in win,
@@ -259,7 +261,9 @@ export function registerServiceWorker(): void {
   navigator.serviceWorker.addEventListener('message', (e: MessageEvent) => {
     const d = e.data as { type?: unknown; url?: unknown } | null;
     if (!d || d.type !== 'xexam.open' || typeof d.url !== 'string') return;
-    window.location.hash = d.url.startsWith('/#/') ? d.url.slice(1) : '#/';
+    // v3.3 installed app: a notification tap closes open dialogs (also when it lands on the same page)
+    if (isAppMode()) document.querySelectorAll<HTMLDialogElement>('dialog[open]').forEach((dl) => dl.close('cancel'));
+    goHash(d.url.startsWith('/#/') ? d.url.slice(1) : '#/');
   });
 }
 

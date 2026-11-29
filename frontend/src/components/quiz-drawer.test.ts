@@ -5,7 +5,9 @@ import { test } from 'node:test';
 type Fn = (e?: unknown) => void;
 const g = globalThis as unknown as Record<string, unknown>;
 
-function setup() {
+async function setup(force: 'tab' | 'ios' = 'tab') {
+  g.__XEXAM_NAV_FORCE__ = force;
+  (await import('../utils/app-mode.ts')).resetNavModeForTest();
   const listeners = new Map<string, Fn[]>();
   const add = (type: string, fn: Fn): void => { listeners.set(type, [...(listeners.get(type) ?? []), fn]); };
   const classes = new Set<string>();
@@ -34,6 +36,7 @@ function setup() {
     addEventListener: add,
     activeElement: null,
   };
+  g.HTMLElement = class {};
   g.location = loc;
   g.history = { pushState: () => { hist.pushed++; }, back: () => { hist.backs++; }, get state() { return hist.state; } };
   g.matchMedia = () => ({ matches: true, addEventListener: () => {} });
@@ -41,7 +44,7 @@ function setup() {
 }
 
 test('a hash change away from the quiz resets an open drawer', async () => {
-  const env = setup();
+  const env = await setup();
   const m = await import('./quiz-drawer.ts');
   m.installSheetListeners();
   m.openSheet();
@@ -62,7 +65,7 @@ test('a hash change away from the quiz resets an open drawer', async () => {
 });
 
 test('a page swap without a hash change (sign-in) resets an open drawer', async () => {
-  const env = setup();
+  const env = await setup();
   const m = await import('./quiz-drawer.ts');
   m.resetSheet();
   m.installSheetListeners();
@@ -75,7 +78,7 @@ test('a page swap without a hash change (sign-in) resets an open drawer', async 
 });
 
 test('a closed drawer is inert and has no dialog role', async () => {
-  const env = setup();
+  const env = await setup();
   const m = await import('./quiz-drawer.ts');
   m.resetSheet();
   m.applySheet();
@@ -89,4 +92,35 @@ test('a closed drawer is inert and has no dialog role', async () => {
   m.applySheet();
   assert.equal(env.attrs.has('role'), false);
   assert.equal(env.attrs.has('inert'), true);
+});
+
+test('app mode: open pushes nothing, close goes back nothing and runs `then` at once, popstate is ignored', async () => {
+  const env = await setup('ios');
+  const m = await import('./quiz-drawer.ts');
+  m.resetSheet();
+  m.installSheetListeners();
+  m.openSheet();
+  assert.equal(m.sheetOpen(), true);
+  assert.equal(env.hist.pushed, 0);
+  let ran = false;
+  m.closeSheet(() => { ran = true; });
+  assert.equal(ran, true);
+  assert.equal(m.sheetOpen(), false);
+  assert.equal(env.hist.backs, 0);
+  m.openSheet();
+  for (const fn of env.listeners.get('popstate') ?? []) fn();
+  assert.equal(m.sheetOpen(), true);
+  assert.equal(env.hist.backs, 0);
+  m.resetSheet();
+});
+
+test('tab mode: open pushes one entry and close goes back once', async () => {
+  const env = await setup('tab');
+  const m = await import('./quiz-drawer.ts');
+  m.resetSheet();
+  m.openSheet();
+  assert.equal(env.hist.pushed, 1);
+  m.closeSheet();
+  assert.equal(env.hist.backs, 1);
+  m.resetSheet();
 });

@@ -78,6 +78,7 @@ npm test               # （v2.7 から src/*.test.ts のファイル、ルー�
                        # ロックの説明と待ち時間、インポートの警告、システムログのバッファ、問題集の状態、問題集へのアクセス、保存した試験、
                        # 設定のキャッシュ、イベントストリームのパーサー、AI チャットの状態、回答の Markdown、メモの要求、
                        # AI 設定の規則（接続の原因とモデルの種類を含む）、AI の状態、バッジの状態、ユーザー管理の AI+ 機能の規則、ルーター（`#/ai/<id>`、`#/ai/new`）、UI カタログ（オーナーの文言の決定そのままの言葉）、サーバーメッセージの翻訳、更新履歴の解析、そして v0.9 の AI+ の学習機能（どのコントロールを誰に見せるか、回答の状態、偽のタイマーと通信を使うエンジン、ポップオーバーの規則、リクエストの組み立て、フォーカスの行き先、セッションのキー）
+                       # v3.3 から src/utils/*.test.ts も含みます。インストールしたアプリのナビゲーション：戻る深さ、1 回の戻る、スワイプの対象と戻るキー（domain/app-nav）、スワイプの計算（domain/edge-swipe）、HTML の仕様どおりに作った CloseWatcher を使う Android の戻るスタックと外部の履歴項目のガード（state/app-back）、ナビゲーションモードの判定（utils/app-mode）
 npm run build          # 型チェック + vite build → dist/
 npm run dev            # http://127.0.0.1:5173、/api は http://127.0.0.1:8765 へ、/api/ai/ は http://127.0.0.1:8766 へプロキシ
 ```
@@ -124,6 +125,7 @@ npm run dev            # http://127.0.0.1:5173、/api は http://127.0.0.1:8765 
 5. **文言**：新しいカタログ `src/i18n/catalog/<name>.ts` を、3 言語すべてで作ります（4.1 節）。
 6. **状態**：ページ同士は互いにインポートしません。共有する状態は `src/state/store.ts` に置き、変更は `src/state/actions.ts` の関数（`navigate(route)`、`render()` など）を通して行います。そのページだけが使う状態は、ページモジュールの変数に置きます。ユーザーがページを離れるときや開いたときに処理を実行するには、`onRouteChange()` を使います。
 7. **API**：新しいエンドポイントには、`backend/src/api/auth.rs` のルート表 `ROUTES` に 1 行（誰が使えるか）、`src/api/` に型付きのラッパー、`src/types/api.ts` にその型を追加し、[api.md](api.md) と [openapi.yaml](../en/openapi.yaml) に記載します。AI のルートは、代わりに `ai-service/src/api/mod.rs` の `ROUTES` に、そのアクセスレベルと一緒に加えます。
+8. **インストールしたアプリでの戻る（v3.3）**：ページの移動は `navigate()`（または `src/state/app-back.ts` の `goHash()`）だけで行い、`location.hash = …` は使いません。インストールしたアプリでは、すべての移動が 1 件だけの履歴項目を置き換える必要があります。自分で `history.replaceState` を呼んだ後は `noteUrl()` を呼びます。新しい下の階層（一覧に戻る画面上のリンクを持つページ）は、`src/domain/app-nav.ts` の `DEPTH` と `PARENT`（iOS のスワイプには `SWIPE_ROUTES` も）、`src/components/edge-swipe.ts` の `DRILL`、`PARENT`、`ROWS`、`KEEP` にそれぞれ 1 行です。載っていないページはすべてホームの 1 つ下の階層です。Android の戻るボタンやデスクトップの戻るキーで閉じるべきオーバーレイは `registerBackLayer()` で登録し、開閉のたびに `noteBackState()` を呼びます。
 
 ### 4.4 スマートフォン優先のルール（v1.0）
 
@@ -180,6 +182,7 @@ python tools/phone-walk/walk.py --out <dir> --chrome <path>
 - **出力**：`report.json`（確認ごとに 1 項目：ID、ページ、状態、ユーザー、サイズ、言語、テーマ、合否、詳細、スクリーンショット）と、`<check>-<page>-<user>-<lang>-<theme>-<w>x<h>.png` という名前のスクリーンショット。P1 の確認が 1 つでも失敗すると終了コードは 1 です。複数を同時に動かすときは、実行ごとに別の `--out` フォルダを指定してください。
 - **CI**：フルの確認は、`dev` へのプッシュのたびに `.github/workflows/ci.yml`（8 節）の一部として 機能ごとに最大 19 個の分割へ均等に分けて実行されます（`tools/phone-walk/ci_plan.py` が `tools/phone-walk/ci-timings.json` の実測秒数から計画します。各ランナーは 3 つの言語を 3 つの `walk.py` プロセスで同時に動かします）。`main` では実行しません。そこではイメージをビルドキャッシュから取ります。`XEXAM_WALK_BACKEND_IMAGE` と `XEXAM_WALK_AI_IMAGE` の**両方**が設定されているときは、`docker build` を行わず、その 2 つの既存イメージに、この実行専用の一意なタグを付けます（後始末で消すのは付けたタグだけです）。未設定なら従来どおりビルドします。`--skip` は `--only` と同じくカンマ区切りのパターンを取ります。ほかのすべての分割のパターンを `--skip` に並べた分割は、誰も挙げていない確認 ID を実行し、何も残らないときは終了コード 0 と項目 0 件の報告で終わります。
 - **データ**：架空のアカウントと問題集だけです（`seed_extra.py`、`seed.py`）。ほかのインスタンスには決して接続せず、キーを表示しません。v2.6 からは、架空のユーザーは全員 `sam@example.com` のようなメールアドレスでログインし、表示名を持ちます（`seed.LOGINS`、`seed.NAMES`）。`seed.Session.sign_in` は最初のログインのページ（新しいパスワードとユーザー名、またはユーザー名だけ）を通過します。v2.6 のチェック（`checks_v26.py`、ID は `W-V26-*`：ランキングとよく間違える問題のボード、評価のカード、タイル、プロフィール、中央に置いたページ、システムログのページ送り、最初のログイン）は `tools/phone-walk/README.md` に一覧があり、`--pages` は `profile` を知っています。`--lan` は自分の電話での短い試用用です。Ctrl+C までは、ネットワーク上のどの機器からもそのスタックに届きます。
+- **インストールしたアプリのナビゲーション（v3.3）**：走査はアプリをインストールできないので、`Device.set_nav_mode(mode)`（`device.py`。`ios`、`android`、`desktop`、`desktop-mac`、`tab`、`None` で解除）がページのスクリプトより先に走査専用のグローバル `__XEXAM_NAV_FORCE__` を入れて再読み込みします。ユーザーエージェントと `navigator.platform` もそのプラットフォームに合わせます。`src/utils/app-mode.ts` は起動時にこのグローバルを 1 回だけ読み、`html[data-nav-mode]`（`app-ios`、`app-android`、`app-desktop`、`tab`）とクラス `installed` を設定します。強制した `android` も、本物と同じく `CloseWatcher` が必要です。URL やストレージによる切り替えはありません。チェック `W-V33-*`（`checks_v33.py`：モード、履歴、iOS の左端スワイプとタップでのスライド、Android の戻る順序、デスクトップのキー、外部の履歴項目、アプリらしさの CSS、戻った後のフォーカスとスクロール、ブラウザーのタブでの修正）は専用の CI シャード **nav-installed**（`ci_plan.py` の `FUNCTIONS`）で実行します。一覧は `tools/phone-walk/README.md` にあります。単独では `--only 'W-V33-*'` で実行します。
 
 ## 6. 旧版との照合（回帰）
 

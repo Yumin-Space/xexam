@@ -57,6 +57,7 @@
 | `synchronous` | `FULL` | コミットのたびに、ディスクに書かれるまで待ちます（WAL モードでは `-wal` ファイルの fsync 1 回）。そのため、停電してもコミット済みのものは失われません |
 | `foreign_keys` | `ON` | スキーマ 11 からメインのデータベースは外部キーを宣言し（第 3 節）、それが強制されます。子の行を残してしまう削除は、孤児を残さずに失敗します。スキーマ 11 へのアップグレードは、自分のトランザクションの間だけこれをオフにし、必ずオンに戻します（6.17） |
 | `busy_timeout` | 5000 ms | 他の接続にロックされているとき、最大 5 秒待ちます |
+| `cache_size` | `-32768`（32 MiB、v3.3 から） | SQLite の既定のページキャッシュは 2 MiB で、大きな問題のテーブルが何度も読むページより小さいためです。接続は 1 つでバックエンドが動いている間ずっと使うので、キャッシュは捨てられません。メモリーは実際にページを読んだ分だけ使われます。接続ごとの設定で、ファイルには保存されません |
 | 自動チェックポイント | SQLite の既定（1000 ページごと） | バックエンドの動作中、`-wal` ファイルを小さく保ちます |
 | トランザクション | `BEGIN IMMEDIATE … COMMIT`、失敗時は `ROLLBACK`（`COMMIT` に失敗した場合もロールバック） | すべて成功するか、何も変わらないかのどちらかです |
 
@@ -135,7 +136,7 @@ erDiagram
 |---|---|---|---|
 | `bank_categories` | PK `id`; UNIQUE `(name NOCASE)` | — | — |
 | `banks` | PK `id` | `category_id` → `bank_categories(id)`; `owner_id` → `users(id)` | `idx_banks_category (category_id, sort)`<br>一意 `idx_banks_ai_job (ai_job) WHERE ai_job IS NOT NULL`<br>`idx_banks_owner (owner_id)` |
-| `questions` | PK `id` | `bank_id` → `banks(id)` | `idx_questions_layout (bank_id, sheet, active, seq)`<br>`idx_questions_bank (bank_id, active)` |
+| `questions` | PK `id` | `bank_id` → `banks(id)` | `idx_questions_layout (bank_id, sheet, active, seq)`<br>`idx_questions_bank (bank_id, active)`<br>`idx_questions_bank_of (id, bank_id, active, seq)` |
 | `imports` | PK `id` | `bank_id` → `banks(id)` | `idx_imports_bank (bank_id)` |
 
 ### 3.2 学習
@@ -406,7 +407,7 @@ erDiagram
 - **v6**（v0.9）：列 `attempts.session_key TEXT`（その記録を保存した練習または試験のセッションのランダムなキー。小文字の 16 進数 32 桁。AI サービスはこれでそのセッションのチャットに名前を付けます。8.2 節）と `attempts.started_at INTEGER`（そのセッションが始まった時刻。ブラウザーの時計での unix 秒）。v0.9 より前に保存したすべての記録と、ブラウザーが有効な値を送らなかった保存では、どちらも NULL です。2 つはそれぞれ別に判定され、無効なほうは NULL として保存し、そのために保存を拒否することはありません。インデックスも制約もありません。この列で記録を探すことはなく（記録は常に `attempts.id` で見つかります）、キーが一意であることも保証しません：それに頼る処理はありません。メインのデータベースで変わったのはそれだけです：AI のチャットとその文、タイトルは AI のデータベースにあります。
 - **v11**（v2.0）：新しい列はありません。上の外部キー付きで 9 つのテーブルを作り直し、新しいインデックス `idx_user_stats_question (question_id)`、`idx_imports_bank (bank_id)`、ユニークな `idx_users_uid ON users(uid) WHERE uid <> ''` を加え、`stats` と `settings` を削除します（6.17）。
 - **v12**（v2.6）：列 `users.display_name TEXT` と一意インデックス `idx_users_display_name`（6.19 節）。
-- **v13**（v3.1）：テーブル `bank_categories`、`devices`、`push_subscriptions`、`saved_sessions`、`push_outbox`。列 `banks.category_id`、`banks.sort`、`sessions.device_id`。インデックス `idx_banks_category`、`idx_sessions_device`、`idx_saved_sessions_device`、`idx_push_outbox_sub`、`idx_push_outbox_due`。インデックス `idx_activity_refused`、`idx_saved_sessions_remind`、`idx_activity_action_ts`、`idx_devices_cookie`、`idx_push_outbox_done` も加わります（6.21 節）。そして `idx_questions_sheet` を削除します（6.21 節）。
+- **v13**（v3.1）：テーブル `bank_categories`、`devices`、`push_subscriptions`、`saved_sessions`、`push_outbox`。列 `banks.category_id`、`banks.sort`、`sessions.device_id`。インデックス `idx_banks_category`、`idx_sessions_device`、`idx_saved_sessions_device`、`idx_push_outbox_sub`、`idx_push_outbox_due`。6 つのインデックス `idx_activity_refused`、`idx_saved_sessions_remind`、`idx_activity_action_ts`、`idx_devices_cookie`、`idx_push_outbox_done`、（v3.3）`idx_questions_bank_of` も加わります（6.21 節）。そして `idx_questions_sheet` を削除します（6.21 節）。
 
 v1 のテーブル作成文は `backend/src/database/schema.rs`（`SCHEMA`）に履歴として残してあり、その後の追加分はそのすぐ隣にあります（`MIGRATE_V2_TABLES`、`V2_COLUMNS`、…、`MIGRATE_V4_INDEXES`、`V5_COLUMNS`、`V6_COLUMNS`。v2.0 からは `V11_REBUILDS`：9 つのテーブルの定義とそのインデックス）。`SCHEMA` は、ファイルが新しいか、スキーマ 11 より古いときだけ起動時に実行されます（そのため、開くたびに `stats` を作り直すことはありません）。そのあとアップグレードの手順が走ります。どれも `IF NOT EXISTS` を使うか、先に確認してから実行するため、最新のデータベースを開いても**何も書き込みません**（テスト済み：データベースファイルとその `-wal` ファイルは、どちらも 1 バイトも変わりません）。SQLite は `ALTER TABLE … ADD COLUMN` を、保存済みの `CREATE TABLE` の文の末尾に列を書き足す形で記録します。そのため `users` の保存された文は v3 の文に追加した列が付いたものになり、作り直した 9 つのテーブルは `V11_REBUILDS` の定数から、列の順を整えて作られます。新しく作ったデータベースとアップグレードしたデータベースのスキーマは完全に同じです（`db_golden.rs` と、古い各スキーマからの `v20_db.rs` でテスト済み）。 v13 の文は `MIGRATE_V13_CATEGORIES`、`V13_BANK_COLUMNS`、`V13_BANK_INDEX`、`MIGRATE_V13_DEVICES`、`V13_SESSION_COLUMNS`、`V13_SESSION_INDEX`、`MIGRATE_V13_PUSH`、`V13_DROP_INDEXES` です。
 
@@ -468,6 +469,8 @@ sha1( ワークシート名 + "\n" + 空白除去(問題文)[:300] + "|" + 空�
 ### 4.9 ダッシュボードのクエリ（v2.5、v2.6、読み取り専用）
 
 `GET /api/dashboard` は何も書き込まず、どのテーブルも変えません。ランキングは `user_stats` と `users` を結合した 1 つの集計です（解答が 1 件以上ある有効なユーザーを、正解数の降順、次に解答数の昇順、次にユーザー ID の順に並べます）。古い記録が 500 件に整理されても残る問題ごとの統計を使うのは、そのためです。v2.6 からは `users.display_name` も読みます：設定済みの名前はそのまま送り、NULL のときはログイン ID を使います（メールアドレスなら、他の閲覧者には伏せた形）。**よく間違える問題** の一覧（v2.6。v2.5 の `attempts` と `attempt_items` を対象にした「よく練習された問題」の集計に代わるもの）は、閲覧者自身の `user_stats` の行（`user_id = 閲覧者 AND wrong > 0`）と `questions`（有効で、持ち主の問題集があるもの）を結合したものだけを読み、`wrong` の降順、`correct` の昇順、`attempts` の降順、次に問題集と位置の順に、最大 5 問を返します。`user_stats` に未解答の試験項目が入ることはありません。閲覧者の問題集の範囲はコードで適用します（すべての問題集が見える場合は、クエリ自体に `LIMIT 5` が付きます）。返すのは問題の ID と回数だけで、問題文、ユーザー ID、メールのドメインは含みません。
+
+**ランキングのキャッシュ（v3.3）。** 全ユーザーの順位は 1 回だけ計算してバックエンドのメモリーに置き、ホームを開くたびにそこから上位と閲覧者自身の順位を取り出すだけです。次のどれかに当てはまると作り直します：このバックエンドで順位が変わりうる書き込みがあった（結果の保存、進捗のリセット、統計ごとの記録の削除、問題集やシートの削除、ユーザーの変更・無効化・削除、ユーザー名の変更、旧形式の進捗の移行）。`PRAGMA data_version` が変わった（別の接続のコミット。例えばサーバーの横で実行した `reset-password`）。作ってから 60 秒を過ぎた（安全網）。よく間違える問題はキャッシュせず、`idx_questions_bank_of` を通して `user_stats` を読みます（6.21 節）。
 
 ### 4.10 ログインのセッションと端末（v3.1）
 - **セッション。** `sessions` はログイン中のブラウザーのセッションごとに 1 行です（1 人のユーザーは最大 20 まで。いちばん古いものが削除されます）。`sessions.device_id` がセッションをその端末に結び付けます。v3.1 より前、または古いバイナリで作られたセッションでは NULL で、そのブラウザーの次のリクエストで結び付けられます（アップグレード後の最初の `POST /api/devices/hello` がすべてを結び付けます）。
@@ -770,11 +773,11 @@ v2.5 のバックエンドはスキーマ 12 のファイルをそのまま開�
 4. テーブル `push_subscriptions`、`saved_sessions`、`push_outbox` とそのインデックス（`idx_saved_sessions_device`、`idx_push_outbox_sub`、部分インデックス `idx_push_outbox_due ON push_outbox(next_at) WHERE state IN ('queued', 'leased')`）。
 5. インデックス `idx_questions_sheet` を削除します。`bank_id` なしで `sheet` を絞り込むクエリはなく、`idx_questions_layout (bank_id, sheet, active, seq)` がシートの絞り込みをすべて受け持つからです。
 6. `meta.schema` が `13` になります。
-7. インデックスが 5 つ加わります：`idx_activity_refused ON activity_log(result, last_ts) WHERE action = 'auth.signin'`（拒否されたログインを 90 日後に 1 時間ごとに削除）、`idx_saved_sessions_remind ON saved_sessions(remind_at) WHERE remind_at IS NOT NULL`（練習のリマインダーの確認）、`idx_activity_action_ts ON activity_log(action, ts)`（操作履歴のまとめの検索）、`idx_devices_cookie ON devices(cookie_hash)`（ブラウザの他ユーザーの購読の削除）、`idx_push_outbox_done ON push_outbox(done_at) WHERE done_at IS NOT NULL`（完了した送信キューの行を 1 時間ごとに削除）。`push.enabled` がオフの間は新しい購読を受け付けず（`push.off`）、リマインダーの確認もリマインダーを進めません。すでにスキーマ 13 のデータベースは、足りないものを次の起動で受け取ります（スキーマの変更はありません）。
+7. インデックスが 6 つ加わります：`idx_activity_refused ON activity_log(result, last_ts) WHERE action = 'auth.signin'`（拒否されたログインを 90 日後に 1 時間ごとに削除）、`idx_saved_sessions_remind ON saved_sessions(remind_at) WHERE remind_at IS NOT NULL`（練習のリマインダーの確認）、`idx_activity_action_ts ON activity_log(action, ts)`（操作履歴のまとめの検索）、`idx_devices_cookie ON devices(cookie_hash)`（ブラウザの他ユーザーの購読の削除）、`idx_push_outbox_done ON push_outbox(done_at) WHERE done_at IS NOT NULL`（完了した送信キューの行を 1 時間ごとに削除）、そして v3.3 から `idx_questions_bank_of ON questions(id, bank_id, active, seq)`。「問題の ID → 問題集・有効かどうか」を調べるすべての検索のためのカバリングインデックスで、これらのクエリは大きな `data` 列を読みません：`GET /api/progress` の見える問題の ID（結果を保存するたびにも使います）、`GET /api/banks` の学習済みの数、ホームのよく間違える問題、結果を保存するときの各問題の問題集、記録の間違えた問題（1 行の検索と管理者の学習済みの数は `INDEXED BY` でインデックスを指定し、クエリプランナーが遅いプランを選ばないようにしています）。`push.enabled` がオフの間は新しい購読を受け付けず（`push.off`）、リマインダーの確認もリマインダーを進めません。すでにスキーマ 13 のデータベースは、足りないものを次の起動で受け取ります（スキーマの変更はありません）。
 
 行は変わりません。どの問題集も `category_id` は NULL、`sort` は 0、どのセッションも `device_id` は NULL になります。スキーマ 13 のファイルを開くたびに、起動時の確認が、v1.9 のバイナリが作り直していた `idx_questions_sheet` を再び削除します。最新のファイルはバイト単位で同じままです（テスト済み）。ログの行は `system.migrate` で `{"from": 12, "to": 13}` です（1 行。ストアの時計の時刻で書かれ、ファイルにデータがあったときだけ。古いスキーマからの場合も `"to": 13`）。ログには `Upgraded the database to schema 13. A copy of the previous version was saved first: <パス> …` と出ます。ほかのアップグレードと同じく 1 つのトランザクションで実行され、想定外のことがあればファイルはスキーマ 12 のままバックアップだけが残ります。新しい設定のキー `push` と `tz`、`meta` の印には移行は要りません（4.14 節、4.15 節）。
 
-テスト：`backend/tests/v31_migrate.rs`（新規のスキーマ 13 のファイルと、スキーマ 12 から上げたファイルが、保存された SQL まで同じであること。バックアップとログの行。2 回目に開いてもバイト単位で同じであること。新しいスキーマ番号のファイルがそのまま開くこと。削除したインデックスが再び削除されること。シートのクエリのプラン。4.16 の削除の順序）、`backend/tests/db_golden.rs`（スキーマのオブジェクト 56 個の一覧）、`backend/tests/v20_db.rs`（すべての古いスキーマが 13 になること、外部キー 17 個）、`tests/integration/migrate_check.py`（CI での、すべての古い形からのアップグレード）。
+テスト：`backend/tests/v31_migrate.rs`（新規のスキーマ 13 のファイルと、スキーマ 12 から上げたファイルが、保存された SQL まで同じであること。バックアップとログの行。2 回目に開いてもバイト単位で同じであること。新しいスキーマ番号のファイルがそのまま開くこと。削除したインデックスが再び削除されること。シートのクエリのプラン。4.16 の削除の順序）、`backend/tests/db_golden.rs`（スキーマのオブジェクト 62 個の一覧）、`backend/tests/v33_db.rs`（v3.3：クエリプランが `idx_questions_bank_of` をカバリングインデックスとして使うこと、それがない 13 のファイルが次に開いたときに受け取ること、ランキングのキャッシュがすべての書き込みに追従すること、`PRAGMA cache_size`）、`backend/tests/v20_db.rs`（すべての古いスキーマが 13 になること、外部キー 17 個）、`tests/integration/migrate_check.py`（CI での、すべての古い形からのアップグレード）。
 
 ### 6.22 v3.0 に戻す
 
@@ -818,7 +821,7 @@ ai-service は、AI のものをすべて **専用の** SQLite データベー�
 
 ### 8.1 接続の設定
 
-メインのデータベースと同じです：`busy_timeout` 5000 ms、`foreign_keys=ON`（ここではスキーマが実際に外部キーを使います。下を参照）、`synchronous=FULL`、WAL モード（`XEXAM_AI_SQLITE_JOURNAL=delete` でロールバックジャーナルのまま。規則は 2.1 節と同じ）、それに加えて **`secure_delete=ON`**。接続は 1 つでミューテックスの後ろに置き、書き込みはどれも `BEGIN IMMEDIATE … COMMIT` で行い、ロックは `.await` をまたぎません。起動時のログには `AI database: /data/xexam-ai.db (journal: wal)` と出ます。
+メインのデータベースと同じです：`busy_timeout` 5000 ms、`foreign_keys=ON`（ここではスキーマが実際に外部キーを使います。下を参照）、`synchronous=FULL`、WAL モード（`XEXAM_AI_SQLITE_JOURNAL=delete` でロールバックジャーナルのまま。規則は 2.1 節と同じ）、それに加えて **`secure_delete=ON`** と、v3.3 からは 16 MiB のページキャッシュ（`cache_size=-16384`、SQLite の既定は 2 MiB）。接続は 1 つでミューテックスの後ろに置き、書き込みはどれも `BEGIN IMMEDIATE … COMMIT` で行い、ロックは `.await` をまたぎません。起動時のログには `AI database: /data/xexam-ai.db (journal: wal)` と出ます。
 
 ### 8.2 AI データベースのテーブル（スキーマ 11）
 

@@ -23,7 +23,7 @@ export interface EnvInputs { ua: string; maxTouchPoints: number; standalone: boo
 /** The first iOS / iPadOS version that can show web push (Home Screen apps only) */
 export const IOS_PUSH_MIN = 16.4;
 
-function platformOf(ua: string, maxTouchPoints: number): Platform {
+export function platformOf(ua: string, maxTouchPoints: number): Platform {
   if (/iPhone|iPad|iPod/.test(ua)) return 'ios';
   // iPadOS 13+ reports a desktop Mac user agent; only the touch screen tells it apart from a Mac
   if (/Macintosh/.test(ua) && maxTouchPoints > 1) return 'ios';

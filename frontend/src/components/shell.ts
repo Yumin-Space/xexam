@@ -11,6 +11,7 @@ import { barStep, initialBar } from '../domain/top-bar.ts';
 import { t, type MsgKey } from '../i18n/index.ts';
 import { routeHash, sectionOf, type NavSection, type Route } from '../router.ts';
 import { navigate, render, setNavOpen, signOut } from '../state/actions.ts';
+import { registerBackLayer } from '../state/app-back.ts';
 import { isDark, updateSettings } from '../state/preferences.ts';
 import { toast } from '../utils/toast.ts';
 import { aiStatus } from '../state/ai.ts';
@@ -461,10 +462,21 @@ export function shell(content: HTMLElement): HTMLElement {
 
 /** Installs the closing behaviour of the menu (once): Esc, a click outside it. */
 export function installShellHandlers(): void {
+  // v3.3: the open menu is a back layer of installed app mode (Back key / system back closes it, focus returns to its button)
+  registerBackLayer({
+    id: 'menu',
+    isOpen: () => S.navOpen,
+    close: () => {
+      setNavOpen(false);
+      queueMicrotask(() => document.getElementById(opener)?.focus());
+    },
+  });
   // iOS applies :active (the pressed shade on menu items) only when the page has a touch listener
   document.addEventListener('touchstart', () => {}, { passive: true });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && S.navOpen && !document.querySelector('dialog[open]')) {
+      // Handled here: desktop Chrome would turn an unhandled Esc into a close request too (v3.3 installed app)
+      e.preventDefault();
       setNavOpen(false);
       // Back to the button that opened the menu
       queueMicrotask(() => document.getElementById(opener)?.focus());

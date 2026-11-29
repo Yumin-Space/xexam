@@ -48,7 +48,7 @@ pub(super) fn snapshot_ids(text: &str) -> Vec<i64> {
 pub(super) fn bank_snapshot(c: &Connection, results: &[AttemptResult]) -> Result<String, DbError> {
     let mut seen: HashSet<i64> = HashSet::new();
     let mut out = Vec::new();
-    let mut bank_of = c.prepare("SELECT bank_id FROM questions WHERE id=?1")?;
+    let mut bank_of = c.prepare(super::BANK_OF_SQL)?;
     let mut name_of = c.prepare("SELECT name FROM banks WHERE id=?1")?;
     for r in results {
         let bank_id: Option<i64> = bank_of
@@ -327,6 +327,7 @@ impl Store {
     /// notebook).
     pub fn delete_all_records(&self, user: i64, with_stats: bool) -> Result<(), DbError> {
         let g = self.lock();
+        self.bump_ranking();
         run_tx(&g, |c| delete_user_records(c, user, with_stats))
     }
 }

@@ -1,0 +1,43 @@
+/* App-feel rules for the installed app (display-mode standalone / fullscreen / window-controls-overlay).
+   `html.installed` follows the media query live (see utils/app-mode.ts); the browser tab keeps today's values.
+   Controls stop acting like web content (no callout, no text selection); reading text stays selectable.
+   Never put callout rules on bare img / svg or content links: question, explanation and AI images keep save / copy. */
+html.installed, html.installed body { overscroll-behavior: none; }
+
+html.installed :is(button, summary, label, [role="button"], [role="tab"], .btn, .ibtn, .dash-tile, .nav-link, .rec-back),
+html.installed :is(button, .btn, .ibtn, .dash-tile, .nav-link) :is(img, svg) { -webkit-touch-callout: none; }
+/* The app's own route links (list rows, date links): a long press would offer "Open in Safari"; content links are never
+   hash routes (AI markdown, About), so they keep the callout */
+html.installed a[href^="#/"] { -webkit-touch-callout: none; }
+
+html.installed :is(button, .btn, .dash-tile, .nav-link, .seg button, .rec-back):not(.opt) { -webkit-user-select: none; user-select: none; }
+
+/* touch-action does not apply to table rows: the cells take it (wide screens keep .rec-table rows as table rows) */
+html.installed :is(.dash-tile, [role="button"], .rec-table tr, .rec-table td) { touch-action: manipulation; }
+
+/* Reading text and inputs stay selectable (also inside a control-like card) */
+html.installed :is(.stem, .md, .ai-md, .ai-msgs, .vw-mems, .lg-row, input, textarea) { -webkit-user-select: text; user-select: text; }
+
+/* iOS edge swipe and tap slides (components/edge-swipe.ts): the moving page, the parent underneath and its dim layer.
+   The shadow uses the --shadow token (light .15, dark .5); dark adds a hairline, since a black shadow on black shows nothing. */
+.swipe-under { position: fixed; z-index: 0; overflow: hidden; pointer-events: none; background: var(--sheet); }
+.swipe-under > :first-child { will-change: transform; }
+/* The leaving page of a tap back: above the page, below the (unmoved) top bar's line */
+.swipe-over { position: fixed; z-index: 2; overflow: hidden; pointer-events: none; }
+.swipe-dim { position: absolute; inset: 0; background: #000; opacity: .12; pointer-events: none; }
+:root .is-swiping { position: relative; z-index: 1; background: var(--sheet); will-change: transform; box-shadow: -4px 0 16px var(--shadow); }
+:root[data-theme="dark"] .is-swiping { box-shadow: -1px 0 0 var(--line), -4px 0 16px var(--shadow); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .is-swiping { box-shadow: -1px 0 0 var(--line), -4px 0 16px var(--shadow); } }
+/* A copy of a page: its top bar keeps its room but is not seen (the real bar stays in place above) */
+.swipe-copy > .main-body > header { visibility: hidden; }
+/* Fixed elements inside a moving page would follow the moved page (the record's question-number button) */
+#main.is-swiping .rec-fab, .swipe-copy .rec-fab { visibility: hidden; }
+:root dialog.dlg-viewer.is-swiping { position: fixed; z-index: auto; background: var(--card); box-shadow: var(--shadow-pop), -4px 0 16px var(--shadow); }
+dialog.dlg-viewer.is-swiping::backdrop { opacity: var(--swipe-bd, 1); }
+/* The viewer's chat pane slides over the chat list (one-pane layout): both panes share one grid cell */
+.vw-panes.vw-swiping { grid-template-columns: minmax(0, 1fr); }
+.vw-panes.vw-swiping.on-chat .vw-list, .vw-panes.vw-swiping.on-chat .vw-chat { display: block; grid-area: 1 / 1; }
+.vw-panes.vw-swiping .vw-list { position: relative; }
+:root .vw-panes.vw-swiping .vw-chat.is-swiping { background: var(--card); min-height: 100%; }
+/* The memory card on wide screens is a card (ai.css): it keeps its card colour while it moves */
+:root .ai-memwrap.is-swiping { background: var(--card); }

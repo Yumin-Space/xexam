@@ -25,7 +25,7 @@
 .aip-bar-btn .lbl { display: inline; }
 .aip-bar-btn .aip-ai-mark { display: none; }
 .aip-bar-btn:not([aria-disabled="true"]):focus-visible { outline: 2px solid var(--print); outline-offset: 2px; }
-/* The pressed one (its answer is the one the expanded panel shows, spec 2.3): the same edge as a card's pressed AI 解析 */
+/* The pressed one (its answer is the one the expanded panel shows and it was asked, spec 2.3): the same edge as a card's pressed AI 解析 */
 .aip-bar-btn.aip-on { border-color: var(--ai-3); background: var(--hover-strong); box-shadow: inset 0 0 0 1px var(--ai-3); }
 /* Not BAR_MQ = wider than 880 px and not a short landscape (a screen wider than 880 px with 500 px or less height is always landscape) */
 @media (min-width: 881px) and (min-height: 501px) {

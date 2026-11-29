@@ -1,6 +1,7 @@
 // App entry: applies the cached settings (first paint), maps the route to a page inside the shell, registers the redraw function, and starts.
 // Before anything else, the sign-in pages: while S.authView is set, only the sign-in page, "choose a new password" or (v2.6) "set a username" is drawn.
 import './styles/main.css';
+import './styles/app.css';
 import { applyHandMode } from './components/hand-mode.ts';
 import { studyTransport } from './api/ai.ts';
 import { isTooManyRequests } from './api/client.ts';
@@ -31,7 +32,11 @@ import { renderResult } from './pages/result.ts';
 import { renderSettings } from './pages/settings.ts';
 import { renderStudy } from './pages/study.ts';
 import { renderUsers } from './pages/users.ts';
-import { boot, isRetryingStart, refreshAi, retryStartup, setRenderer } from './state/actions.ts';
+import { installAppNav, noteBackState } from './state/app-back.ts';
+import { onSwipeRelease, setViewerSource, swipeHoldsRender, swipeRouteHook } from './components/edge-swipe.ts';
+import { activeViewer } from './pages/ai-settings/viewer.ts';
+import { initAppMode } from './utils/app-mode.ts';
+import { boot, isRetryingStart, leaveQuiz, navigate, onRouteChange, refreshAi, retryStartup, setRenderer } from './state/actions.ts';
 import { aiStatus, onCallBlockChange } from './state/ai.ts';
 import { captureInstallPrompt, gateIsShown, noteGateShown, pushGateNow, pushGatePending, registerServiceWorker } from './state/push.ts';
 import { closeAllDialogs } from './utils/dialog.ts';
@@ -143,9 +148,16 @@ function render(): void {
     renderWaiting = true;
     return;
   }
+  // v3.3 (iOS app): a page held by the finger or sliding is not rebuilt under it; drawn when the hold ends
+  if (swipeHoldsRender()) {
+    renderWaiting = true;
+    return;
+  }
   composingIn = null;
   renderWaiting = false;
   keepFocus(draw);
+  // v3.3: every exit of draw() ends here: remember the URL, resolve route waiters, rebuild the back depth
+  noteBackState();
 }
 
 function draw(): void {
@@ -266,6 +278,25 @@ document.addEventListener('visibilitychange', () => {
   document.documentElement.classList.toggle('is-hidden', document.hidden);
 });
 installTooltips();
+// v3.3: the nav mode (tab / installed app) and the app-feel classes on <html>, decided before anything is drawn
+initAppMode();
+// v3.3 (iOS app): the edge swipe and tap slides keep a copy of a list before its detail is drawn, and find the open viewer
+onRouteChange(swipeRouteHook);
+setViewerSource(activeViewer);
+onSwipeRelease(() => {
+  if (!renderWaiting) return;
+  renderWaiting = false;
+  window.setTimeout(render, 0);
+});
+// the installed app's own back handling (a no-op in a browser tab); before the quiz keys
+installAppNav({
+  route: () => S.route,
+  ready: () => S.phase === 'ready',
+  authView: () => !!S.authView,
+  gate: () => pushGateNow() !== 'none',
+  go: (r, opts) => navigate(r, opts),
+  leaveQuiz: () => leaveQuiz({ byBack: true }),
+});
 installQuizKeys();
 // v3.1: the install prompt is kept for the guide, and the push-only service worker is registered (secure contexts only)
 captureInstallPrompt();

@@ -20,6 +20,7 @@ import { chatTitleEl, chatTitleText, reasoningEl, userBody, whoLine } from '../a
 import { jobTime } from '../../domain/ai-settings.ts';
 import { aiDown } from './status.ts';
 import { num, when } from './state.ts';
+import { registerBackLayer, syncBack } from '../../state/app-back.ts';
 
 /** A message that has other versions (2 or more): previous / next, "Version 2 of 3"; only this view changes */
 function versionSwitch(m: AiMessage, show: (at: number) => void): HTMLElement | null {
@@ -57,6 +58,41 @@ function viewerMessage(m: AiMessage, show: (at: number) => void, open: Map<numbe
     foot ? h('p', { class: 'ai-foot' + (m.status === 'error' ? ' bad' : '') }, foot) : null);
 }
 
+/** One-pane layout (below 720 px): the chat pane hides the list, so the chat is its own level */
+const ONE_PANE_MQ = '(max-width: 719.98px)';
+
+/** What the edge swipe and the back core need from the open viewer (one at a time) */
+export interface ViewerHandle {
+  dialog: HTMLDialogElement;
+  /** 'chat' only where the pane hides the list (one-pane, Chats tab, a chat open); else 'list' */
+  level: () => 'list' | 'chat';
+  /** Chat level to list level (no-op at list level) */
+  backToList: () => void;
+  /** The viewer's own menu is open: a swipe would only close the menu, so there is none */
+  busy: () => boolean;
+  /** The panes for the swipe (null while the detail is not drawn or no chat pane exists); `listScroll` = the list's saved scroll */
+  panes: () => { body: HTMLElement; list: HTMLElement; chat: HTMLElement; listScroll: number } | null;
+}
+
+let current: ViewerHandle | null = null;
+
+/** The open viewer, or null */
+export function activeViewer(): ViewerHandle | null {
+  return current;
+}
+
+// v3.3: the chat level of a one-pane viewer is a back-handled layer (back = chat list)
+registerBackLayer({
+  id: 'viewerChat',
+  isOpen: () => current?.level() === 'chat',
+  close: () => current?.backToList(),
+});
+
+/** Level changes, opening and closing reach the back core (Android depth, iOS swipe arming) */
+function notifyViewer(): void {
+  syncBack();
+}
+
 /** The read-only viewer of a user's chats and memories (every view is written to the System log by the AI service) */
 export async function openViewer(u: AiAdminUserRow, onChanged: () => void): Promise<void> {
   const titleId = dialogTitleId();
@@ -74,6 +110,11 @@ export async function openViewer(u: AiAdminUserRow, onChanged: () => void): Prom
   let menuOpen = false;
   const phoneMq = typeof window.matchMedia === 'function' ? window.matchMedia(PHONE_MQ) : null;
   const d = h('dialog', { class: 'dlg-viewer', 'aria-labelledby': titleId });
+  const onePaneMq = typeof window.matchMedia === 'function' ? window.matchMedia(ONE_PANE_MQ) : null;
+  // The list scroll position when a chat is opened, restored on the way back
+  let listScroll = 0;
+  const bodyEl = (): HTMLElement | null => d.querySelector<HTMLElement>('.vw-body');
+  const level = (): 'list' | 'chat' => (onePaneMq?.matches === true && vtab === 'chats' && chatId != null && detail != null ? 'chat' : 'list');
 
   const loadDetail = async (): Promise<void> => {
     try {
@@ -94,6 +135,7 @@ export async function openViewer(u: AiAdminUserRow, onChanged: () => void): Prom
   };
   // `at`: the version whose branch is shown (null = the branch the user is viewing)
   const openChat = async (id: number, at: number | null = null): Promise<void> => {
+    if (chatId == null) listScroll = bodyEl()?.scrollTop ?? 0;
     chatId = id;
     chat = null;
     chatErr = null;
@@ -150,10 +192,18 @@ export async function openViewer(u: AiAdminUserRow, onChanged: () => void): Prom
     chatId = null;
     chat = null;
     draw();
-    if (was != null) document.getElementById(`vw-c-${was}`)?.focus();
+    const b = bodyEl();
+    if (b) b.scrollTop = listScroll;
+    if (was != null) document.getElementById(`vw-c-${was}`)?.focus({ preventScroll: true });
   };
 
   function draw(): void {
+    drawNow();
+    d.dataset.vwLevel = level();
+    notifyViewer();
+  }
+
+  function drawNow(): void {
     const dt = detail;
     const phone = matches(PHONE_MQ);
     const closeBtn = iconButton({ icon: 'x', label: t('common.close'), onClick: () => d.close() });
@@ -267,6 +317,8 @@ export async function openViewer(u: AiAdminUserRow, onChanged: () => void): Prom
     draw();
   };
   phoneMq?.addEventListener('change', onMq);
+  // the chat level depends on the one-pane width (720 px): a turn across it redraws, so back depth and swipe follow
+  onePaneMq?.addEventListener('change', onMq);
   // A tap outside the menu closes it; so does Escape (before it closes the sheet)
   d.addEventListener('click', (e) => {
     if (menuOpen && !(e.target as Element | null)?.closest('.vw-menu, .vw-more')) {
@@ -275,14 +327,41 @@ export async function openViewer(u: AiAdminUserRow, onChanged: () => void): Prom
     }
   });
   d.addEventListener('cancel', (e) => {
-    if (!menuOpen) return;
-    e.preventDefault();
-    menuOpen = false;
-    draw();
-    document.getElementById('vw-more')?.focus();
+    if (menuOpen) {
+      e.preventDefault();
+      menuOpen = false;
+      draw();
+      document.getElementById('vw-more')?.focus();
+      return;
+    }
+    // Esc at chat level goes back to the chat list; the sheet stays
+    if (level() === 'chat') {
+      e.preventDefault();
+      backToList();
+    }
   });
+  const handle: ViewerHandle = {
+    dialog: d,
+    level,
+    backToList: () => {
+      if (level() === 'chat') backToList();
+    },
+    busy: () => menuOpen,
+    panes: () => {
+      const body = bodyEl();
+      const list = d.querySelector<HTMLElement>('.vw-list');
+      const chatPane = d.querySelector<HTMLElement>('.vw-chat');
+      return body && list && chatPane ? { body, list, chat: chatPane, listScroll } : null;
+    },
+  };
+  current = handle;
   d.addEventListener('close', () => {
+    if (current === handle) {
+      current = null;
+      notifyViewer();
+    }
     phoneMq?.removeEventListener('change', onMq);
+    onePaneMq?.removeEventListener('change', onMq);
     d.remove();
     document.getElementById(`ais-view-${u.id}`)?.focus();
   });
@@ -290,6 +369,8 @@ export async function openViewer(u: AiAdminUserRow, onChanged: () => void): Prom
   document.body.append(d);
   if (typeof d.showModal === 'function') d.showModal();
   else d.setAttribute('open', '');
+  // the first draw ran before the dialog was open: arm the swipe / count the level now, not only after the detail loads
+  notifyViewer();
   d.querySelector<HTMLElement>('.vw-close')?.focus();
   await loadDetail();
 }

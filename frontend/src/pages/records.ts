@@ -57,8 +57,15 @@ let pendingFocus: number | null | undefined;
 /** The observer of the record detail's floating question-number button (RC-9) */
 let jumpWatch: IntersectionObserver | null = null;
 
+/** Drilled in from a list (users -> records, list -> record): the page heading takes the focus once the page is drawn */
+let focusHeading = false;
+/** Back from a record (its link) or from Wrong answers (the button that opened it): what takes the focus once the list is drawn */
+let returnSel: string | null = null;
+
 const isListRoute = (r: Route): boolean => r.name === 'records' || r.name === 'userRecords';
 const isDetailRoute = (r: Route): boolean => r.name === 'record' || r.name === 'userRecord';
+/** v3.3: Wrong answers is a drill-down of Study records too (owner decision 1): the list keeps its place behind it */
+const isDrillRoute = (r: Route): boolean => isDetailRoute(r) || r.name === 'wrong';
 const sameDetail = (a: Route, b: Route): boolean =>
   (a.name === 'record' && b.name === 'record' && a.id === b.id)
   || (a.name === 'userRecord' && b.name === 'userRecord' && a.id === b.id && a.user === b.user);
@@ -72,13 +79,18 @@ onRouteChange((from, to) => {
   const toUser = targetOf(to);
   if (toUser != null) enterUserRecords(toUser);
   else if (targetOf(from) != null) clearUserRecords();
+  // Focus (all modes, no history effect): drill-in -> heading, back to a list -> the record's link
+  focusHeading = (from.name === 'users' && to.name === 'userRecords') || (isListRoute(from) && isDrillRoute(to));
+  returnSel = !isListRoute(to) ? null
+    : from.name === 'record' || from.name === 'userRecord' ? `a[data-rec="${from.id}"]`
+      : from.name === 'wrong' ? '[data-wrong-open]' : null;
   if (isDetailRoute(to) && !sameDetail(from, to)) uiOf(targetOf(to)).detailFilter = null;
   // Back from an exam to the list: return to where the list was (same page: the page number is kept too). The hooks run
   // before render() and the scroll to the top, so scrollY is still the list's position here, and the animation frame
   // comes after both.
-  if (isListRoute(from) && isDetailRoute(to)) {
+  if (isListRoute(from) && isDrillRoute(to)) {
     uiOf(targetOf(from)).listY = window.scrollY;
-  } else if (isDetailRoute(from) && !isDetailRoute(to)) {
+  } else if (isDrillRoute(from) && !isDrillRoute(to)) {
     // (the target state may just have been cleared: a fresh one is harmless here)
     const ui = uiOf(targetOf(from));
     const y = ui.listY;
@@ -384,7 +396,7 @@ const targetNote = (): HTMLElement => h('p', { class: 'dim rec-target-note' }, t
 function listHead(tg: number | null): HTMLElement {
   if (tg == null) {
     return pageHead(t('records.title'),
-      h('button', { class: 'btn', type: 'button', onclick: () => navigate({ name: 'wrong' }) }, t('records.reviewWrong')));
+      h('button', { class: 'btn', type: 'button', 'data-wrong-open': '', onclick: () => navigate({ name: 'wrong' }) }, t('records.reviewWrong')));
   }
   const who = UR.uid === tg ? UR.list?.user : undefined;
   return pageHead(who ? t('records.target.title', { name: nameOf(who) }) : t('records.title'), backButton(t('records.target.back'), { name: 'users' }));
@@ -852,6 +864,35 @@ function renderWrong(): HTMLElement {
 // ---------------------------------------------------------------- entry
 
 export function renderRecords(route: Route): HTMLElement {
+  const page = drawRecords(route);
+  applyRouteFocus(page);
+  return page;
+}
+
+/**
+ * The focus after a route change (kept until the page is really drawn, i.e. no loading line): the heading after a
+ * drill-in, the record's link after coming back (the heading when that record is not on the shown list page). A delete's
+ * own focus (RC-11) goes first.
+ */
+function applyRouteFocus(page: HTMLElement): void {
+  if (!focusHeading && returnSel == null) return;
+  if (pendingFocus !== undefined || page.querySelector('p.dim[role="status"]')) return;
+  const sel = returnSel;
+  focusHeading = false;
+  returnSel = null;
+  requestAnimationFrame(() => {
+    // a redraw before this frame replaced the page: the focus target is looked up on the new one
+    const cur = page.isConnected ? page : document.querySelector<HTMLElement>('#main .page-records');
+    if (!cur) return;
+    const link = sel == null ? null : cur.querySelector<HTMLElement>(sel);
+    const el = link ?? cur.querySelector<HTMLElement>('.page-head h1');
+    if (!el) return;
+    if (!link) el.tabIndex = -1;
+    el.focus({ preventScroll: true });
+  });
+}
+
+function drawRecords(route: Route): HTMLElement {
   // The administrator's read-only view of a user (v2.7): its own state, never S.records / S.recordCache
   if (route.name === 'userRecord') {
     enterUserRecords(route.user);

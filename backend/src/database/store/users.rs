@@ -1129,6 +1129,7 @@ impl Store {
     ) -> Result<PasswordChange, DbError> {
         let at = self.clock.now();
         let g = self.lock();
+        self.bump_ranking();
         run_tx(&g, |c| {
             let Some(before) = user_by_id(c, user_id)? else {
                 return Ok(PasswordChange::Stale);
@@ -1190,6 +1191,7 @@ impl Store {
         name: &str,
     ) -> Result<UserChange<(Option<String>, SessionUser)>, DbError> {
         let g = self.lock();
+        self.bump_ranking();
         run_tx(&g, |c| {
             let Some(before) = user_by_id(c, user_id)?.filter(|u| !u.disabled) else {
                 return Ok(UserChange::NotFound);
@@ -1370,6 +1372,7 @@ impl Store {
     ) -> Result<UserChange<UpdatedUser>, DbError> {
         let now = self.clock.unix();
         let g = self.lock();
+        self.bump_ranking();
         run_tx(&g, |c| {
             let Some(u) = user_by_id(c, id)? else {
                 return Ok(UserChange::NotFound);
@@ -1470,6 +1473,7 @@ impl Store {
     /// assignments; the banks they own now belong to `actor`. Returns the deleted user's name (read in the same transaction).
     pub fn delete_user(&self, actor: i64, id: i64) -> Result<UserChange<String>, DbError> {
         let g = self.lock();
+        self.bump_ranking();
         run_tx(&g, |c| {
             let Some(u) = user_by_id(c, id)? else {
                 return Ok(UserChange::NotFound);
@@ -1495,6 +1499,7 @@ impl Store {
         let at = self.clock.now();
         let now = self.clock.unix();
         let g = self.lock();
+        self.bump_ranking();
         run_tx(&g, |c| {
             let Some(u) = user_by_name(c, username)? else {
                 return Ok(None);

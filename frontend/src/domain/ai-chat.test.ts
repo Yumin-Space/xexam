@@ -7,7 +7,7 @@ import test from 'node:test';
 import {
   applyEvent, atEnd, beginEdit, canEdit, canRegenerate, chatOf, clearsComposer, composerLayout, composerLines, composerMaxLines, composerStatus, emptyChat, fmtAiTime, footerOf, ignoreSendClick, isBusyElsewhere, isTerminal, isThinking, localFail, MIN_MSGS_PX,
   localEdit, localRegenerate, modelArg, chatMenu, chatShown, pickerView, chooseValue, regenerateLabelKey, editValid, versionInfo, TEMP_ID,
-  effortArg, keepEffort, strengthView, slotRoute, groupChats, filterChats, entryTarget, drawerBack, localDayKey, latestChat, chatAddress, DRAWER_ENTRY, isDrawerEntry, staleDrawerEntry,
+  effortArg, keepEffort, strengthView, slotRoute, groupChats, filterChats, entryTarget, drawerBack, drawerUsesHistory, localDayKey, latestChat, chatAddress, DRAWER_ENTRY, isDrawerEntry, staleDrawerEntry,
   localSend, localStop, locksDocument, noAccessKey, pollResult, questionOf, readOnlyReason, retryBody, sendBody, shouldSend, showsEmptyHint, showsTwoPanes, startOf, STOP_GUARD_MS, suggestBody,
   type ChatView, type KeyLike, type ViewMessage,
 } from './ai-chat.ts';
@@ -826,4 +826,9 @@ test('composerLayout: compact for one fitting line, expanded for a newline or a 
   assert.equal(composerLayout('a\r\nb', 44, 24, 20), 'expanded');
   assert.equal(composerLayout('x'.repeat(200), 68, 24, 20), 'expanded');
   assert.equal(composerLayout('x', 56, 24, 20), 'compact');
+});
+
+test('drawerUsesHistory: a browser tab pushes / pops an entry, installed app mode neither', () => {
+  assert.equal(drawerUsesHistory(false), true);
+  assert.equal(drawerUsesHistory(true), false);
 });

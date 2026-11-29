@@ -30,6 +30,7 @@
 - [17. AI settings](#17-ai-settings)
 - [18. On an iPhone](#18-on-an-iphone)
 - [19. When a page says "Too many requests"](#19-when-a-page-says-too-many-requests)
+- [20. The installed app](#20-the-installed-app-v33)
 
 ## 1. Your first exam
 
@@ -1070,3 +1071,22 @@ Screenshots on an iPhone (390 px wide):
 Xexam's Nginx limits how many requests reach the backend per second from one address (section 9 of [security.md](security.md)). Behind a tunnel such as Cloudflare Tunnel every user arrives from the tunnel's address, so all of them share that limit. When it is reached, the page retries what it was reading by itself (three tries in all, a second or two apart); a save or any other change is not retried. If the request is still refused, the page says **Too many requests**: wait a few seconds, then reload the page or try again. This is different from the sign-in lock after wrong passwords, which says how long to wait.
 
 AI Chat has a limit of its own in Nginx: starting answers (**Send** and **Retry** in AI Chat, and **AI hint**, **AI analysis**, **AI summary** and their **Regenerate**) is limited per signed-in browser, to 20 a minute after a burst of 10, all together. A refused start is not retried; the message box keeps your text and says that there were too many requests, and an AI window says **Too many requests in a short time. Wait a few seconds, then try again.** This can happen when you open AI analysis on one card after another on a long result page; wait a few seconds. Separately, every AI request counts toward the per-user limits of [section 17](#17-ai-settings) (per minute, per hour and per day); when one is used up, the message names it and says when AI is available again, and nothing is sent.
+
+## 20. The installed app (v3.3)
+
+Installed on a phone or tablet (**Install as an app** in [section 9](#9-settings); on iPhone and iPad **Add to Home Screen**, [section 18](#18-on-an-iphone)) or on a computer (the browser's install button), Xexam behaves like an app, not like a browser tab: it keeps a single page history, there is no browser back or forward swipe and no forward, and a page does not bounce when you pull at its top or bottom. Back always goes up one level. In a browser tab nothing changes: the browser's back and forward work as before.
+
+- **iPhone and iPad: swipe from the left edge.** It goes back one level on these seven pages only:
+  - a study record → **Study records**;
+  - **Wrong answers** → **Study records**;
+  - a user's study records (administrators) → **User management**;
+  - one record of that user → that user's study records;
+  - the AI data viewer of **AI settings** (**AI data of sam**, for example) → closed;
+  - a chat in that viewer → its chat list (phone layout);
+  - the **Memory** page of **AI Chat** → the chat.
+
+  The page follows your finger and the page it returns to shows underneath; let go past about a third of the width (or with a quick flick) to go back, earlier to stay. Everywhere else (Home, Exam & practice, an exam or practice, the result page, the menu, Settings …) and while a menu or a dialog is open, the swipe moves nothing. Tapping into those pages, and their on-screen back button, slide the same way (the AI data viewer opens and closes as before). With **Reduce Motion** on (iOS Settings → Accessibility → Motion) pages change at once. **VoiceOver**: one-finger swipes belong to VoiceOver, so use the back button at the top of the page (it is named after the page it leads to, for example **Study records**) or the viewer's close button.
+- **Android: the back button.** Each press does one thing, in this order: it closes what is open (a dialog, the menu, the **Answer sheet** of an exam or practice, the **All chats** drawer of AI Chat), otherwise it goes up one level (from the drill-down pages above to their list, from the **Memory** page to the chat), otherwise it goes to Home, and on Home it closes the app. During an exam or practice it is **Save and exit**: you land on **Exam & practice** with the message **Progress saved. Continue it from Exam & practice.**, and the exam time does not run while you are away. This needs a current Chrome; on an older Android browser the installed app keeps the browser-tab behaviour.
+- **Computer (installed window): the back keys.** Alt+Left (Cmd+[ on a Mac), the keyboard's back key and the mouse's back button go up one level, in the same order as on Android, but on Home they do nothing. Forward keys and buttons do nothing. Inside a text field Alt+Left keeps its text meaning, and Esc still only closes dialogs and drawers.
+- **Links**: a long press on a button or a list row no longer opens the browser's link menu, and buttons do not select their text. Questions, explanations, AI replies and links inside them can still be selected and copied.
+- **Right after the update to v3.3**: an app window that was open before the update may still hold its old page history. If back on Home seems to step through old pages, close the app once and open it again.

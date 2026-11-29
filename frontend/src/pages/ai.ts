@@ -40,9 +40,12 @@ import { fillMarkdown, markdownEl } from '../components/ai-render.ts';
 import { iconButton } from '../components/icon-button.ts';
 import { miniIcon, type MiniIcon } from '../components/mini-icons.ts';
 import { holdTip } from '../components/tooltip.ts';
+import { copyMemoryView, setMemoryUnder, slideInMemory, slideOutMemory } from '../components/edge-swipe.ts';
+import { noteBackState, noteUrl, registerBackLayer } from '../state/app-back.ts';
+import { isAppMode } from '../utils/app-mode.ts';
 import { EFFORT_PARAM } from '../components/provider-icons.ts';
 import {
-  drawerBack, entryTarget, filterChats, groupChats, type ChatGroup, localDayKey, latestChat, chatAddress, DRAWER_ENTRY, staleDrawerEntry, applyEvent, atEnd, beginEdit, canEdit, canRegenerate, chatOf, clearsComposer, composerLayout, composerLines, composerStatus, editValid, emptyChat, END_PX, fmtAiTime,
+  drawerBack, drawerUsesHistory, entryTarget, filterChats, groupChats, type ChatGroup, localDayKey, latestChat, chatAddress, DRAWER_ENTRY, staleDrawerEntry, applyEvent, atEnd, beginEdit, canEdit, canRegenerate, chatOf, clearsComposer, composerLayout, composerLines, composerStatus, editValid, emptyChat, END_PX, fmtAiTime,
   footerOf, reasoningView, ignoreSendClick, isTerminal, localEdit, localFail, localRegenerate, chatShowsModel, chatMenu, chatShown, chooseValue, modelArg, pickerView, effortArg, keepEffort, strengthView, EFFORT_DEFAULT, type StrengthView, regenerateLabelKey, startOf, versionInfo, whoParts,
   isBusyElsewhere, isThinking, localSend, localStop, LOCK_MAX_WIDTH, locksDocument, MIN_MSGS_PX, noAccessKey, pollResult, readOnlyReason, questionOf,
   sendBody, shouldSend, showsEmptyHint, showsTwoPanes, TWO_PANES_MIN_WIDTH, type ChatDefault, type ChatMenu, type ChatView, type EditState, type ViewMessage,
@@ -218,6 +221,7 @@ function setChatInUrl(id: number | 'new' | null): void {
   const want = chatAddress(id, full());
   if (location.hash === want) return;
   history.replaceState(history.state, '', want);
+  noteUrl();
 }
 
 /** One column on a phone (up to 719 px): the sidebar is a drawer there; from 720 px it is the left column */
@@ -241,11 +245,15 @@ function openDrawer(): void {
   if (drawerOpen || !onePane()) return;
   drawerOpen = true;
   headMenu = false;
-  // One history entry (the same address, marked as the drawer's): the system back gesture closes the drawer (drawerBack)
-  history.pushState(DRAWER_ENTRY, '', location.hash);
-  drawerPushed = true;
+  // One history entry (the same address, marked as the drawer's): the system back gesture closes the drawer (drawerBack).
+  // v3.3 installed app mode: no entry; the drawer is a back layer (`aiDrawer`) instead
+  if (drawerUsesHistory(isAppMode())) {
+    history.pushState(DRAWER_ENTRY, '', location.hash);
+    drawerPushed = true;
+  }
   paint();
   applyDrawer();
+  noteBackState();
   // The focus goes to the drawer itself, never to the search box (no keyboard pops up on a phone)
   drawerEl()?.focus({ preventScroll: true });
 }
@@ -259,6 +267,7 @@ function closeDrawer(after?: () => void, focusBack = true): void {
   drawerOpen = false;
   applyDrawer();
   if (wasOpen && focusBack) focusDrawerButton();
+  if (wasOpen) noteBackState();
   if (!drawerPushed) {
     after?.();
     return;
@@ -364,6 +373,7 @@ function limits(): { messageChars: number; memoryTokens: number; memories: numbe
 }
 
 function resetAll(): void {
+  setMemoryUnder(null);
   detachStream();
   stopPolling();
   watchBusy(false);
@@ -459,6 +469,8 @@ function installOnce(): void {
   // v2.3: the phone's back gesture with the drawer open closes the drawer (the entry it pushed); otherwise it leaves AI Chat
   // like any page (the router follows the hash). A back made by this page to drop the entry is not the user's
   window.addEventListener('popstate', () => {
+    // App mode makes no entries and never traverses: a popstate is a foreign entry (the guard in app-back.ts handles it)
+    if (isAppMode()) return;
     if (drawerPopping) {
       finishDrawerPop();
       return;
@@ -505,8 +517,12 @@ function installOnce(): void {
         }
       }
       render();
+      noteBackState();
     });
   }
+  // v3.3: back layers of installed app mode (the phone drawer, the memory view); the Back key / swipe closes the top one
+  registerBackLayer({ id: 'aiDrawer', isOpen: () => onPage() && drawerOpen && onePane(), close: () => closeDrawer() });
+  registerBackLayer({ id: 'aiMemory', isOpen: () => onPage() && tab === 'memory', close: () => backToChat() });
   // A-OWNER-83: the title row is measured again when the width changes and once the web fonts are in
   window.addEventListener('resize', queueFitHead);
   void document.fonts?.ready.then(queueFitHead);
@@ -546,6 +562,7 @@ function installOnce(): void {
     if (e.key !== 'Escape' || !rowMenu || !onPage()) return;
     // The Esc that closes the menu is not the drawer's (the drawer's handler runs after this one)
     e.stopImmediatePropagation();
+    e.preventDefault();
     closeRowMenu(true);
   });
   // The model picker's popover: a press outside it or Esc closes it (the focus returns to the brain button)
@@ -562,14 +579,17 @@ function installOnce(): void {
   });
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || !effortPop || !onPage() || e.isComposing) return;
+    e.preventDefault();
     closeEffortPop(true);
   });
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || !modelPop || !onPage() || e.isComposing) return;
+    e.preventDefault();
     closeModelPop(true);
   });
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || !headMenu || !onPage()) return;
+    e.preventDefault();
     headMenu = false;
     paint();
     document.getElementById('ai-chat-more')?.focus();
@@ -972,6 +992,7 @@ function showChats(): void {
   memEdit = null;
   memFormError = null;
   render();
+  noteBackState();
 }
 
 async function openChat(id: number): Promise<void> {
@@ -1839,9 +1860,14 @@ function openMemory(): void {
     // Wide screens: the memory card takes the height the conversation card has now, so the layout does not jump
     const conv = document.querySelector('.ai-conv');
     memH = conv && !phoneScreen() ? Math.round(conv.getBoundingClientRect().height) : 0;
+    // v3.3 iOS app: a copy of the conversation column (with the message list's scroll) shows under the memory view while
+    // it slides in and while it is swiped back
+    if (isAppMode('ios')) setMemoryUnder(conv as HTMLElement | null, document.getElementById('ai-scroll')?.scrollTop ?? 0);
     tab = 'memory';
     memEdit = null;
     render();
+    noteBackState();
+    slideInMemory();
     document.getElementById('ai-mem-h')?.focus({ preventScroll: true });
   };
   if (drawerOpen) closeDrawer(go, false);
@@ -3324,7 +3350,11 @@ function memoryPane(): HTMLElement {
 
 /** Back to the conversation that was open (a new one when none is) */
 function backToChat(): void {
+  // v3.3 iOS app: a tap on Back slides the memory view off (a swipe has already moved it: no copy then)
+  const leaving = copyMemoryView();
   showChats();
+  setMemoryUnder(null);
+  slideOutMemory(leaving);
   if (view.chatId == null && !view.messages.length) {
     if (window.matchMedia('(pointer: fine)').matches) document.getElementById('ai-input')?.focus({ preventScroll: true });
   }

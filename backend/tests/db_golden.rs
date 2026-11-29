@@ -409,7 +409,7 @@ fn sqlite_master(path: &Path) -> Vec<Value> {
 }
 
 /// The type and name of every object a schema-13 database has, in `sqlite_master` rowid order (v2.0; v2.6 and v3.1 append).
-const SCHEMA_13_OBJECTS: [(&str, &str); 61] = [
+const SCHEMA_13_OBJECTS: [(&str, &str); 62] = [
     ("table", "meta"),
     ("index", "sqlite_autoindex_meta_1"),
     ("table", "sqlite_sequence"),
@@ -471,6 +471,7 @@ const SCHEMA_13_OBJECTS: [(&str, &str); 61] = [
     ("index", "idx_activity_action_ts"),
     ("index", "idx_devices_cookie"),
     ("index", "idx_push_outbox_done"),
+    ("index", "idx_questions_bank_of"),
 ];
 
 #[test]

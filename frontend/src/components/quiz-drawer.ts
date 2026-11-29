@@ -1,7 +1,10 @@
 // Phone answer sheet as a left drawer (v2.7). The state lives here (module level) because the quiz page is rebuilt on most
 // actions; a rebuilt drawer that already has `.open` does not animate. The pattern is the AI Chat history drawer's
-// (pages/ai.ts): one pushed history entry so the Back gesture closes it, left swipe, Esc, Tab trap, focus rules.
+// (pages/ai.ts): one pushed history entry so the Back gesture closes it, left swipe, Esc, Tab trap, focus rules. v3.3 installed
+// app mode: no history entry at all (open never pushes, close never goes back); the drawer is a back layer (`qzSheet`) instead.
 // The DOM is the quiz page's own `aside.rail` (same DOM at every width); only under PHONE_MQ does it act as a drawer.
+import { noteBackState, registerBackLayer } from '../state/app-back.ts';
+import { isAppMode } from '../utils/app-mode.ts';
 import { PHONE_MQ, matches } from '../utils/media.ts';
 
 export const RAIL_ID = 'qz-rail';
@@ -83,9 +86,14 @@ function lockPage(on: boolean): void {
 export function openSheet(): void {
   if (open || !matches(PHONE_MQ)) return;
   open = true;
-  history.pushState(SHEET_ENTRY, '', location.hash);
-  pushed = true;
+  if (!isAppMode()) {
+    // the quiz entry's own state (where it was pushed from) is carried along, so leaving the quiz from here still finds it
+    const base = typeof history.state === 'object' && history.state !== null ? history.state as object : {};
+    history.pushState({ ...base, ...SHEET_ENTRY }, '', location.hash);
+    pushed = true;
+  }
   applySheet();
+  if (isAppMode()) noteBackState();
   // The focus goes to the drawer itself (no keyboard pops up); the current tile is brought into view inside it
   rail()?.focus({ preventScroll: true });
   rail()?.querySelector<HTMLElement>('.tile.cur')?.scrollIntoView({ block: 'nearest' });
@@ -100,6 +108,7 @@ export function closeSheet(then?: () => void, focusBack = true): void {
   open = false;
   applySheet();
   if (was && focusBack) focusTrigger();
+  if (was && isAppMode()) noteBackState();
   if (!pushed) {
     then?.();
     return;
@@ -184,9 +193,12 @@ function trapTab(e: KeyboardEvent): void {
 
 /** Once at startup: Back gesture, Esc / Tab, leaving the quiz, crossing the PHONE line */
 export function installSheetListeners(): void {
+  registerBackLayer({ id: 'qzSheet', isOpen: sheetOpen, close: () => closeSheet() });
   document.addEventListener('pointerdown', () => { pointerInput = true; }, true);
   document.addEventListener('keydown', () => { pointerInput = false; }, true);
   window.addEventListener('popstate', () => {
+    // App mode makes no entries and never traverses: a popstate here is a foreign entry (the guard in app-back.ts handles it)
+    if (isAppMode()) return;
     if (popping) {
       finishPop();
       return;

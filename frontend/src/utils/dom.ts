@@ -124,11 +124,32 @@ function caretOf(el: Element | null): Caret | null {
  * anew with the same text also gets its caret or selection back, so typing goes on where it was (without this the caret
  * jumps to the end when a background load redraws the page).
  */
+/**
+ * v3.3: elements without an id that the navigation focuses (a page heading after a drill-in, the row link / icon / button
+ * after coming back): a selector that finds the same element in the redrawn page
+ */
+function focusKey(el: Element): string | null {
+  if (el.matches('.page-head h1')) return '.page-head h1';
+  for (const a of ['data-rec', 'data-user-rec']) {
+    const v = el.getAttribute(a);
+    if (v != null) return `[${a}="${v.replace(/"/g, '')}"]`;
+  }
+  return el.hasAttribute('data-wrong-open') ? '[data-wrong-open]' : null;
+}
+
 export function keepFocus(draw: () => void): void {
   const before = document.activeElement;
   const id = before instanceof HTMLElement && before !== document.body ? before.id : '';
+  const key = !id && before instanceof HTMLElement && before !== document.body ? focusKey(before) : null;
   const caret = caretOf(before);
   draw();
+  if (key && (document.activeElement === document.body || document.activeElement === null || !document.activeElement.isConnected)) {
+    const el = document.querySelector<HTMLElement>(key);
+    if (el) {
+      if (el.tagName === 'H1' && !el.hasAttribute('tabindex')) el.tabIndex = -1;
+      el.focus({ preventScroll: true });
+    }
+  }
   if (!id) return;
   const again = document.getElementById(id);
   if (!again) return;

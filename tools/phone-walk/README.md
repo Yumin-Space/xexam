@@ -389,3 +389,41 @@ a large screen a desktop browser, so the three platforms of the guide are all re
 The CI plan puts `W-V31-CAT-*` into "banks and AI import", `W-V31-GD-*` into "home dashboard", `W-V31-DV-2` into "users, logs and
 records" and `W-V31-NT-*`, `W-V31-IN-*`, `W-V31-DV-1`, `W-V31-TZ-*`, `W-V31-SW-*` into "sign-in, profile and settings"; hand estimates of 45 s per id
 and language are in `ci-timings.json` until the first CI run refreshes them (`ci_plan.py --update-from`).
+
+## v3.3 checks (`checks_v33.py`)
+
+One group, registered at the end of `checks.py` (`GROUPS_V33`); run alone with `--only 'W-V33-*'`. The CI plan gives it its own
+runner, **nav-installed** (`FUNCTIONS` in `ci_plan.py`; setup estimate in `ci-timings.json`). Made-up data only.
+
+The walk cannot see a real installed app, so `Device.set_nav_mode(mode)` (`device.py`) tells the page which platform it runs on:
+`ios`, `android`, `desktop`, `desktop-mac` or `tab` (`None` clears it). It adds a script that sets the walk-only global
+`__XEXAM_NAV_FORCE__` before the page script runs (`desktop-mac` sets `desktop`), switches the user agent and `navigator.platform`
+to the platform (the Mac agent needs `MacIntel` for Cmd+[) and reloads; touch and the viewport stay as the size gives them.
+`frontend/src/utils/app-mode.ts` reads the global once at boot and sets `html[data-nav-mode]` (`app-ios`, `app-android`,
+`app-desktop` or `tab`) and `html.installed`; a forced `android` still needs `CloseWatcher`. The app also exposes `html[data-back-depth]`
+(Android back depth), `html[data-edge-guard]` (iOS edge guard on) and `html[data-hist]` (history length at boot), which
+`Device.nav_probe()` reads together with the DevTools navigation history. Back is Esc (an Android close request), Alt+Left /
+Meta+[ / the mouse's back button (`Device.key_mod`, `Device.mouse_nav`; desktop) or a one-finger drag from the left edge
+(`Device.drag_from`, `hold=True` keeps the finger down until `Device.release()`; iPhone).
+
+| Check | What |
+|---|---|
+| W-V33-MODE | Records: `data-nav-mode` / `html.installed` are `app-ios`, `app-android` or `app-desktop` when forced, `tab` when not |
+| W-V33-H1 | Records, per app mode (ios, android, desktop): a tour (records, a user's records, the viewer, ...) never changes the browser's history entry count, current index or `history.state`; the on-screen Back controls return to the parent |
+| W-V33-SW | Records, iOS at 390, 320, 768 and 1024 px: an edge drag to 70 % on each of the seven drill-downs lands on the parent (same page, same scroll, no transform left), a 20 % drag springs back; during a page drag the parent's copy is underneath and the top bar stays where it is |
+| W-V33-NS | Records, iOS: the same drag on every other screen (and with the menu or a delete dialog open, and from the right edge) moves nothing, not even while the finger is down |
+| W-V33-TAP | Records, iOS: a tap into a record / Wrong answers and the on-screen Back slide like the swipe (layers come and go, nothing left behind); the memory view too; with reduced motion nothing slides |
+| W-V33-AB | Records, Android: Esc order record -> list -> Home, the menu closes first, the quiz leaves to Exam & practice with the toast, a cold start on a user's record steps userRecord -> userRecords -> users -> Home |
+| W-V33-DT | Records, desktop (Windows and Mac agent): Alt+Left / Meta+[ / mouse back = one level; Alt+Left in a text field does not navigate, key repeat is ignored, forward input and Esc on a bare page do nothing |
+| W-V33-FT | Records, iOS and Android: a foreign history entry (`pushState`) does not change the route or the DOM after `history.back()` |
+| W-V33-CSS | Quiz: installed = `overscroll-behavior: none`, buttons without callout / selection, question text selectable; browser tab = today's values |
+| W-V33-BK | Records, iOS, every language, at 320, 390 and 844x390: the on-screen Back controls of the drill-downs are visible, at least 44 px high, inside the screen |
+| W-V33-DLG | Records, iOS and Android: a notification tap (the worker's `xexam.open` message) with a dialog open closes it and opens the page |
+| W-V33-ESC | AI settings, browser tab and desktop app, 390 px: Esc at the viewer's chat level goes back to the chat list, the sheet stays open |
+| W-V33-SCR | Users, browser tab and iOS: back from a user's records restores the users list's scroll (users fetch delayed) and focuses that user's records icon; the viewer's list scroll survives a chat and back |
+| W-V33-FOC | Records, browser tab and iOS: a drill-in focuses the page heading; Back (and the iOS swipe) focuses the record's row link, back from Wrong answers its button |
+| W-V33-TB | Quiz, browser tab: back after Save and exit and back from a failed-save result never open the quiz again; the first Back after Save and exit and after a retake's result already leaves the page (no dead press); an open dialog does not survive a page change |
+| W-V33-MEM | AI Chat, iOS phone: the memory view swipes back to the chat with the AI page's touch guard active |
+
+The walk drives Chrome, not WebKit: how the swipe feels on a real iPhone, Reduce Motion, VoiceOver and the real Android back button
+are device checks, not walk checks.

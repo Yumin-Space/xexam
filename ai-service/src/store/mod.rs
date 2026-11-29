@@ -26,6 +26,9 @@ pub const DB_FILE: &str = "xexam-ai.db";
 /// Directory (inside the AI data directory) of the copies made before a schema upgrade.
 pub const BACKUP_DIR: &str = "backups";
 
+/// `PRAGMA cache_size` of the connection (negative = KiB).
+const PAGE_CACHE_KIB: i64 = -16384;
+
 /// The AI database.
 pub struct Store {
     conn: Mutex<Connection>,
@@ -485,6 +488,9 @@ impl Store {
             .map_err(fail)?;
         conn.pragma_update(None, "synchronous", "FULL")
             .map_err(fail)?;
+        // 16 MiB page cache (the default 2 MiB is smaller than the chat history a busy install reads)
+        conn.pragma_update(None, "cache_size", PAGE_CACHE_KIB)
+            .map_err(fail)?;
         let mode = apply_journal(&conn, journal);
         let store = Store {
             conn: Mutex::new(conn),
@@ -921,6 +927,17 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_cache_is_16_mib() {
+        let dir = tempfile::tempdir().expect("dir");
+        let store = Store::open(dir.path(), JournalMode::Delete).expect("open store");
+        let size: i64 = store
+            .lock()
+            .query_row("PRAGMA cache_size", [], |r| r.get(0))
+            .expect("pragma");
+        assert_eq!(size, -16384);
+    }
 
     fn has_column(c: &Connection, table: &str, column: &str) -> bool {
         c.query_row(

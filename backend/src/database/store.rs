@@ -49,6 +49,7 @@ use serde::de::Error as _;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -75,7 +76,8 @@ pub use ai_gen::{
     AiQuestion, GenCorpus, GenCorpusReq, GenFound, GenItem, GenKind, GenSeeds, GenSource,
     GenSourceReq, GenStratum, Tri, AI_BANKS_AUTO_SHARE, AI_SHEET,
 };
-pub use banks::scoped_id;
+pub use banks::{scoped_id, STUDIED_ADMIN_SQL, STUDIED_USER_SQL};
+pub use dashboard::wrong_top_sql;
 // v3.1: the store halves of bank categories, devices and web push (functions are `pub(super)` or methods of `Store`)
 #[allow(unused_imports)]
 pub use categories::*;
@@ -84,7 +86,7 @@ pub use devices::*;
 pub use migrate::{MigrationReport, BACKUP_DIR};
 #[allow(unused_imports)]
 pub use push::*;
-pub use study::{QuestionAsk, StudyLang, MAX_SAMPLE, TEXT_BUDGET};
+pub use study::{QuestionAsk, StudyLang, MAX_SAMPLE, RECORD_WRONG_SQL, TEXT_BUDGET};
 pub use system_settings::{
     KindChange, KindSetting, PushSettingsChange, ACTIVITY_RETENTION_DAYS, ACTIVITY_USER_VISITS,
     DEFAULT_RETENTION_DAYS, GEO_SOURCE, MAX_RETENTION_DAYS, MIN_RETENTION_DAYS, PUSH_ENABLED,
@@ -114,6 +116,15 @@ const OLD_LAYOUT_SQL: &str =
 /// Maximum number of placeholders in one `IN (?,…)` (SQLite's default limit is 32766; this leaves plenty of headroom).
 const IN_CHUNK: usize = 500;
 
+/// Every question id with its bank (the progress scan); a covering scan of `idx_questions_bank_of`.
+pub const VISIBLE_IDS_SQL: &str = "SELECT id, bank_id FROM questions";
+/// The bank of one question (`?1`), pinned to the covering index so the large `data` column is never read.
+pub const BANK_OF_SQL: &str =
+    "SELECT bank_id FROM questions INDEXED BY idx_questions_bank_of WHERE id=?1";
+
+/// `PRAGMA cache_size` of the connection (negative = KiB).
+pub(crate) const PAGE_CACHE_KIB: i64 = -32768;
+
 pub struct Store {
     conn: Mutex<Connection>,
     clock: Arc<dyn Clock>,
@@ -127,6 +138,12 @@ pub struct Store {
     migration_report: MigrationReport,
     /// The journal mode SQLite reported after the open (lower case)
     journal_mode: String,
+    /// Bumped by every writer of `user_stats`, `users.disabled` / `username` / `display_name` and user delete in this
+    /// process; the Home ranking cache is valid only for the generation it was built at. Writes from other processes (the
+    /// `reset-password` / `migrate-progress` commands) are seen through `PRAGMA data_version`, and every cache expires after
+    /// [`dashboard::RANKING_TTL`] seconds.
+    ranking_gen: AtomicU64,
+    ranking_cache: Mutex<Option<dashboard::RankingCache>>,
 }
 
 /// Whether the stored JSON text of a cleaned answer says "nothing was chosen" ([`is_empty_answer`]); text that is not JSON is
@@ -644,7 +661,7 @@ fn visible_question_ids(
     if scope.is_all() {
         return Ok(None);
     }
-    let mut st = conn.prepare("SELECT id, bank_id FROM questions")?;
+    let mut st = conn.prepare(VISIBLE_IDS_SQL)?;
     let rows = st.query_map([], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?))
     })?;
@@ -762,6 +779,8 @@ impl Store {
         conn.busy_timeout(Duration::from_millis(5000))?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "synchronous", "FULL")?;
+        // 32 MiB page cache (the default 2 MiB is smaller than the hot set of a large question table)
+        conn.pragma_update(None, "cache_size", PAGE_CACHE_KIB)?;
         // The v1 text only for a new file or one older than 11: running it on an up-to-date file would re-create `stats`
         if migrate::needs_v1_schema(&conn)? {
             conn.execute_batch(SCHEMA)?;
@@ -781,6 +800,8 @@ impl Store {
             converted_prerelease: upgrade.converted_prerelease,
             migration_report: upgrade.report,
             journal_mode,
+            ranking_gen: AtomicU64::new(0),
+            ranking_cache: Mutex::new(None),
         })
     }
 
@@ -878,6 +899,18 @@ impl Store {
             }
             Ok(out)
         })
+    }
+
+    /// Invalidates the cached Home ranking; called (under the store lock) by every writer that can change it.
+    fn bump_ranking(&self) {
+        self.ranking_gen.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// `PRAGMA cache_size` as the connection reports it (negative = KiB); read back by tests.
+    pub fn page_cache_size(&self) -> Result<i64, DbError> {
+        Ok(self
+            .lock()
+            .query_row("PRAGMA cache_size", [], |r| r.get(0))?)
     }
 
     fn lock(&self) -> MutexGuard<'_, Connection> {
@@ -1218,6 +1251,7 @@ impl Store {
         });
         let t = self.clock.now();
         let g = self.lock();
+        self.bump_ranking();
         let (not_counted, record_id, duplicate) = run_tx(&g, |c| {
             users::ensure_active(c, user)?;
             // v1.3, idempotent save: a record of this session (same key, start time and kind) already exists, so a retry
@@ -1262,7 +1296,7 @@ impl Store {
             let mut gone = Vec::new();
             {
                 // Some(bank) = the question exists (bank None: a row without a bank, from an older binary)
-                let mut bank_of = c.prepare("SELECT bank_id FROM questions WHERE id=?1")?;
+                let mut bank_of = c.prepare(BANK_OF_SQL)?;
                 for (r, answer) in attempt.results.iter().zip(&answer_texts) {
                     let bank: Option<Option<i64>> = bank_of
                         .query_row(params![r.id], |row| row.get(0))
@@ -1357,6 +1391,7 @@ impl Store {
     /// `/api/reset`: empties `user`'s per-question stats and every exam record of theirs (with its detail).
     pub fn reset_progress(&self, user: i64) -> Result<Value, DbError> {
         let g = self.lock();
+        self.bump_ranking();
         run_tx(&g, |c| records::delete_user_records(c, user, true))?;
         progress_from(&g, user, &BankScope::All)
     }
@@ -1372,6 +1407,7 @@ impl Store {
     /// [`Store::migrate_legacy_progress`], returning what happened (the command-line program prints it in English).
     pub fn migrate_legacy_progress_outcome(&self, path: &Path) -> Result<LegacyMigration, DbError> {
         let g = self.lock();
+        self.bump_ranking();
         if get_meta(&g, "legacy_migrated")?.is_some_and(|v| !v.is_empty()) {
             return Ok(LegacyMigration::AlreadyMigrated);
         }

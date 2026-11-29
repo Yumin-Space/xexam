@@ -44,6 +44,11 @@ ANDROID_UA = ('Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTM
 IPHONE_UA = scenes.IPHONE_UA
 DESKTOP_UA = scenes.DESKTOP_UA
 PRELUDE = scenes.PRELUDE
+MAC_UA = ('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15')
+# user agent per forced nav mode (v3.3, set_nav_mode); 'tab' keeps the size's own agent
+NAV_UA = {'ios': IPHONE_UA, 'android': ANDROID_UA, 'desktop': DESKTOP_UA, 'desktop-mac': MAC_UA}
+# navigator.platform per forced nav mode: the app reads it for the Mac keys (Cmd+[), so a Mac agent needs a Mac platform
+NAV_PLATFORM = {'ios': 'iPhone', 'android': 'Linux armv8l', 'desktop': 'Win32', 'desktop-mac': 'MacIntel'}
 # Named sizes (portrait, CSS pixels): the iPhone 16 family; a '-land' suffix (walk.parse_size) swaps width and height
 NAMED_SIZES = {'iphone16': (393, 852), 'iphone16pro': (402, 874), 'iphone16plus': (430, 932), 'iphone16promax': (440, 956)}
 KEYBOARD_SHARE = 0.55          # the simulated on-screen keyboard leaves 55 % of the viewport height (spec 5.4)
@@ -120,6 +125,9 @@ class Device:
         self.scale = scale
         self.kb_open = False
         self.safe_area_supported = True
+        self.ua_force = None           # set_nav_mode: the user agent of the forced platform
+        self.platform_force = None     # set_nav_mode: navigator.platform of the forced platform
+        self.nav_script = None         # id of the script that sets __XEXAM_NAV_FORCE__
         self.w, self.h = width, height
         try:
             # a second connection to the same tab that keeps the events (the Chrome class's own one drops them)
@@ -155,10 +163,11 @@ class Device:
         scale = self.scale or (3 if mobile else 2)
         if mobile:
             self.cdp.call('Emulation.setTouchEmulationEnabled', enabled=True, maxTouchPoints=5)
-            self.cdp.call('Emulation.setUserAgentOverride', userAgent=IPHONE_UA if min(self.w, self.h) < 400 else ANDROID_UA)
+            self.cdp.call('Emulation.setUserAgentOverride',
+                          userAgent=self.ua_force or (IPHONE_UA if min(self.w, self.h) < 400 else ANDROID_UA), **self._platform())
         else:
             self.cdp.call('Emulation.setTouchEmulationEnabled', enabled=False)
-            self.cdp.call('Emulation.setUserAgentOverride', userAgent=DESKTOP_UA)
+            self.cdp.call('Emulation.setUserAgentOverride', userAgent=self.ua_force or DESKTOP_UA, **self._platform())
         orient = {'type': 'landscapePrimary', 'angle': 90} if landscape else {'type': 'portraitPrimary', 'angle': 0}
         self.cdp.call('Emulation.setDeviceMetricsOverride', width=self.w, height=height, deviceScaleFactor=scale,
                       mobile=mobile, screenWidth=self.w, screenHeight=self.h, screenOrientation=orient)
@@ -173,6 +182,67 @@ class Device:
             self.safe_area_supported = True
         except RuntimeError:
             self.safe_area_supported = False
+
+    def set_nav_mode(self, mode, settle=1.6):
+        """v3.3: forces the app's nav mode for the next documents ('ios' | 'android' | 'desktop' | 'desktop-mac' | 'tab';
+        None clears it), then reloads. The user agent follows the platform. Touch / viewport stay as the size gives them."""
+        if self.nav_script:
+            self.cdp.call('Page.removeScriptToEvaluateOnNewDocument', identifier=self.nav_script)
+            self.nav_script = None
+        self.ua_force = NAV_UA.get(mode)
+        self.platform_force = NAV_PLATFORM.get(mode)
+        if mode:
+            force = 'desktop' if mode == 'desktop-mac' else mode
+            r = self.cdp.call('Page.addScriptToEvaluateOnNewDocument',
+                              source='globalThis.__XEXAM_NAV_FORCE__ = %s;' % json.dumps(force))
+            self.nav_script = r.get('identifier')
+        self._metrics(round(self.h * KEYBOARD_SHARE) if self.kb_open else self.h)
+        self.reload(settle)
+
+    def _platform(self):
+        return {'platform': self.platform_force} if self.platform_force else {}
+
+    def nav_probe(self):
+        """What the walk reads about navigation: mode, installed class, back depth, edge guard and the history."""
+        h = self.cdp.call('Page.getNavigationHistory')
+        st = self.js("""({mode: document.documentElement.dataset.navMode || null,
+          installed: document.documentElement.classList.contains('installed'),
+          depth: document.documentElement.dataset.backDepth || document.body.dataset.backDepth || null,
+          guard: document.documentElement.hasAttribute('data-edge-guard') ? 'on' : null, hist: document.documentElement.dataset.hist || null,
+          length: history.length, state: history.state, hash: location.hash, scrollY})""")
+        st['entries'] = len(h.get('entries', []))
+        st['index'] = h.get('currentIndex')
+        return st
+
+    def drag_from(self, x, y, dx, dy=0, steps=10, hold=False, wait=0.5):
+        """A one-finger touch drag from (x, y) by (dx, dy). With hold=True the finger stays down; call release()."""
+        def pt(a, b):
+            return [{'x': a, 'y': b, 'radiusX': 6, 'radiusY': 6, 'force': 1, 'id': 1}]
+        self._finger = (x + dx, y + dy)
+        self.cdp.call('Input.dispatchTouchEvent', type='touchStart', touchPoints=pt(x, y))
+        for i in range(1, steps + 1):
+            self.cdp.call('Input.dispatchTouchEvent', type='touchMove', touchPoints=pt(x + dx * i / steps, y + dy * i / steps))
+            time.sleep(0.016)
+        if not hold:
+            self.release(wait)
+
+    def release(self, wait=0.5):
+        self.cdp.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
+        time.sleep(wait)
+
+    def key_mod(self, key, code, vk, alt=False, meta=False, ctrl=False, repeat=False, wait=0.4):
+        """A key press with modifiers (Alt = 1, Ctrl = 2, Meta = 4); repeat=True marks the keyDown as an auto-repeat."""
+        mods = (1 if alt else 0) | (2 if ctrl else 0) | (4 if meta else 0)
+        self.cdp.call('Input.dispatchKeyEvent', type='rawKeyDown', key=key, code=code, windowsVirtualKeyCode=vk,
+                      modifiers=mods, autoRepeat=repeat)
+        self.cdp.call('Input.dispatchKeyEvent', type='keyUp', key=key, code=code, windowsVirtualKeyCode=vk, modifiers=mods)
+        time.sleep(wait)
+
+    def mouse_nav(self, button='back', wait=0.4):
+        """The mouse's back / forward side button at the middle of the viewport."""
+        for t in ('mousePressed', 'mouseReleased'):
+            self.cdp.call('Input.dispatchMouseEvent', type=t, x=self.w / 2, y=self.h / 2, button=button, clickCount=1)
+        time.sleep(wait)
 
     def set_theme(self, theme):
         self.theme = theme

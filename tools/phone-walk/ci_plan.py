@@ -54,6 +54,7 @@ FUNCTIONS = [
                         'W-V26-TL', 'W-V26-DSK', 'W-V31-GD-*', 'W-V311-*']),
     ('result pages', ['W-RS-*', 'W-RC-*', 'W-V13-RS', 'W-V25-RB']),
     ('users, logs and records', ['W-US-*', 'W-V13-US', 'W-V13-LG', 'W-LG-*', 'W-V26-LOG', 'W-V27-PG', 'W-V27-UR', 'W-V31-DV-2', 'W-V31-PR-*', 'W-V312-*']),
+    ('nav-installed', ['W-V33-*']),
     ('sign-in, profile and settings', ['W-SI-1', 'W-V13-SI', 'W-V26-NAME', 'W-V26-PRF', 'W-V26-CTR', 'W-ST-1', 'W-FT-1', 'W-V22-FT',
                                        'W-V22-AB', 'W-FX-1', 'W-V31-NT-*', 'W-V31-IN-*', 'W-V31-DV-1', 'W-V31-TZ-*', 'W-V31-SW-*']),
 ]

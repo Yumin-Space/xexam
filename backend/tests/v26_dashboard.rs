@@ -403,7 +403,8 @@ async fn names_prefer_the_display_name_and_mask_only_the_fallback() {
     assert_eq!(own["ranking"]["top"][1]["self"], json!(false));
     assert_eq!(own["ranking"]["top"][1]["name"], json!("b***"));
     // with a display name the own row shows it, never the login; others see it unmasked too
-    set_display(&c, e1.id, "Ali");
+    // through the store (a raw write would not invalidate the cached ranking)
+    a.store.set_display_name(e1.id, "Ali").expect("name");
     let own = a.store.dashboard_as(&Viewer::admin(e1.id)).expect("own");
     assert_eq!(own["ranking"]["top"][0]["name"], json!("Ali"));
     assert!(!own.to_string().contains("example"), "{own}");

@@ -78,6 +78,7 @@ npm test               # （从 v2.7 起包括 src/*.test.ts 文件，即路由�
                        # 锁定说明和等待时间、导入提醒、系统日志缓冲、题库状态、题库权限、暂存的考试、
                        # 设置缓存、事件流解析、AI 对话的状态、回答的 Markdown、记忆的请求、
                        # AI 设置的规则（包括连接原因和模型种类）、AI 状态、徽章状态、用户管理的 AI+ 功能规则、路由（`#/ai/<id>`、`#/ai/new`）、界面文字目录（所有者的措辞决定里的确切用词）、服务器提示的翻译、更新日志解析，以及 v0.9 的 AI+ 学习功能（谁看到哪个控件、一个回答的状态、带假定时器和假传输层的引擎、弹出框的规则、请求的构造、焦点目标、会话 key）
+                       # 从 v3.3 起也包括 src/utils/*.test.ts；安装后应用的导航：返回深度、一次返回、滑动目标和返回键（domain/app-nav），滑动的计算（domain/edge-swipe），按 HTML 规范模拟 CloseWatcher 的 Android 返回栈和外来历史条目的守卫（state/app-back），导航模式的判断（utils/app-mode）
 npm run build          # 类型检查 + vite build → dist/
 npm run dev            # http://127.0.0.1:5173，/api 代理到 http://127.0.0.1:8765，/api/ai/ 代理到 http://127.0.0.1:8766
 ```
@@ -124,6 +125,7 @@ npm run dev            # http://127.0.0.1:5173，/api 代理到 http://127.0.0.1
 5. **文字**：新的文字目录 `src/i18n/catalog/<名字>.ts`（第 4.1 节），三种语言都要写。
 6. **状态**：页面之间从不互相 import。共享状态放在 `src/state/store.ts` 里；修改都通过 `src/state/actions.ts` 里的函数（`navigate(route)`、`render()` 等）。只有这个页面需要的状态放在页面模块的变量里。用户离开或进入一个页面时，`onRouteChange()` 会运行代码。
 7. **API**：新的接口要在 `backend/src/api/auth.rs` 的路由表 `ROUTES` 里加一行（谁能用它），在 `src/api/` 里加一个带类型的封装，在 `src/types/api.ts` 里加它的类型，并写进 [api.md](api.md) 和 [openapi.yaml](../en/openapi.yaml)。AI 路由则加进 `ai-service/src/api/mod.rs` 的 `ROUTES`，带它的访问级别。
+8. **安装后应用里的返回（v3.3）**：页面之间只用 `navigate()`（或 `src/state/app-back.ts` 的 `goHash()`）跳转，不要写 `location.hash = …`：在安装后的应用里，每次跳转都必须替换唯一的那条历史记录。自己调用 `history.replaceState` 之后要调用 `noteUrl()`。新的下级页面（有返回列表的屏幕链接的页面）在 `src/domain/app-nav.ts` 的 `DEPTH` 和 `PARENT` 里各加一行（iOS 滑动还要加进 `SWIPE_ROUTES`），在 `src/components/edge-swipe.ts` 的 `DRILL`、`PARENT`、`ROWS` 和 `KEEP` 里各加一行；没有列出的页面都是主页下一级。Android 返回键或桌面返回键应该关闭的浮层用 `registerBackLayer()` 登记，并在打开和关闭时调用 `noteBackState()`。
 
 ### 4.4 手机优先的规则（v1.0）
 
@@ -181,6 +183,7 @@ python tools/phone-walk/walk.py --out <dir> --chrome <path>
 - **输出**：`report.json`（每项检查一个条目：编号、页面、状态、用户、尺寸、语言、主题、是否通过、详情、截图），以及名为 `<check>-<page>-<user>-<lang>-<theme>-<w>x<h>.png` 的截图。当 P1 检查失败时退出码为 1。同时运行多次时，每次给一个自己的 `--out` 文件夹。
 - **CI**：完整的走查在每次推送到 `dev` 时作为 `.github/workflows/ci.yml`（第 8 节）的一部分运行，按功能均衡地分成最多 19 个分片（由 `tools/phone-walk/ci_plan.py` 根据 `tools/phone-walk/ci-timings.json` 中实测的秒数来规划；每个 runner 把三种语言作为三个 `walk.py` 进程同时运行）；`main` 不运行它。在那里镜像来自构建缓存：当 `XEXAM_WALK_BACKEND_IMAGE` 和 `XEXAM_WALK_AI_IMAGE` **两个都**设置时，走查不再执行 `docker build`，而是给这两个现成的镜像打上这次运行专用的唯一标签（清理时只删它加的标签）；不设置就和以前一样构建。`--skip` 和 `--only` 一样接受逗号分隔的模式；把其他所有分片的模式都写进 `--skip` 的那个分片，会运行没有任何人列出的检查编号，什么都不剩时以退出码 0 结束，报告里是 0 个条目。
 - **数据**：只有虚构的账户和题库（`seed_extra.py`、`seed.py`）；它从不连接到其他实例，也从不打印密钥。从 v2.6 起，每个虚构的用户都用 `sam@example.com` 这样的邮箱登录，并有一个显示名（`seed.LOGINS`、`seed.NAMES`）；`seed.Session.sign_in` 会走完第一次登录的页面（新密码和用户名，或只有用户名）。v2.6 的检查（`checks_v26.py`，编号 `W-V26-*`：学习排行和最常错的题两张图、评估卡片、入口、个人资料、居中的页面、系统日志的翻页和第一次登录）列在 `tools/phone-walk/README.md` 里；`--pages` 认识 `profile`。`--lan` 只用于在自己的手机上短暂试用：局域网里的每台设备都能访问那个栈，直到 Ctrl+C。
+- **安装后应用的导航（v3.3）**：走查没法安装应用，所以 `Device.set_nav_mode(mode)`（`device.py`；`ios`、`android`、`desktop`、`desktop-mac` 或 `tab`，`None` 取消）在页面脚本运行之前注入只给走查用的全局变量 `__XEXAM_NAV_FORCE__` 并重新加载；用户代理和 `navigator.platform` 跟着平台变。`src/utils/app-mode.ts` 在启动时只读一次这个变量，设置 `html[data-nav-mode]`（`app-ios`、`app-android`、`app-desktop` 或 `tab`）和类名 `installed`；强制的 `android` 和真的一样需要 `CloseWatcher`。没有 URL 或存储里的开关。检查 `W-V33-*`（`checks_v33.py`：模式、历史记录、iOS 左边缘滑动和点按滑动、Android 返回顺序、桌面按键、外来历史条目、应用感的 CSS、返回后的焦点和滚动位置、浏览器标签页的修正）在单独的 CI 分片 **nav-installed**（`ci_plan.py` 的 `FUNCTIONS`）里运行；清单见 `tools/phone-walk/README.md`。单独运行用 `--only 'W-V33-*'`。
 
 
 ## 6. 和旧版对照（回归）

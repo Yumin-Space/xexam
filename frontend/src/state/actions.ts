@@ -31,6 +31,7 @@ import { ask, closeAllDialogs } from '../utils/dialog.ts';
 import { toast } from '../utils/toast.ts';
 import { refreshAiStatus } from './ai.ts';
 import { gateIsShown, initDevice, notePushSwitches, onPushChange, resetPushState } from './push.ts';
+import { goHash, whenRouteApplied } from './app-back.ts';
 import { flushSaved, noteDiscarded, noteFinished, noteSaved, pauseSaved, resumeSaved } from './saved-marker.ts';
 import { loadSettings, migrateBrowserQuestionLang, showCachedSettings, updateSettings } from './preferences.ts';
 import { adoptLegacySession, clearSaved, loadSaved, newSessionKey, saveSession as persist, type SavedSession } from './session-storage.ts';
@@ -178,6 +179,8 @@ function switchTo(next: Route): void {
     S.session = null;
   }
   cancelAdvance();
+  // v3.3: a page change closes open dialogs (they would survive on the new page; owner decision 3, every mode)
+  if (from.name !== next.name) closeDialogs();
   S.route = next;
   S.navOpen = false;
   for (const fn of routeHooks) fn(from, next);
@@ -198,9 +201,12 @@ function onHashChange(): void {
   scrollTop();
 }
 
-/** Go to a page. Same page: just re-render. */
-export function navigate(r: Route): void {
-  const hash = routeHash(r);
+/**
+ * Go to a page. Same page: just re-render. `url` keeps a `?tab=` query of a clicked link. `replace`: the current entry is
+ * replaced in a browser tab too (leaving the quiz; the installed app always replaces).
+ */
+export function navigate(r: Route, opts?: { url?: string; replace?: boolean }): void {
+  const hash = opts?.url ?? routeHash(r);
   if (location.hash === hash || (hash === '#/' && (location.hash === '' || location.hash === '#'))) {
     if (!sameRoute(S.route, r)) {
       switchTo(settle(r));
@@ -210,7 +216,12 @@ export function navigate(r: Route): void {
     render();
     return;
   }
-  location.hash = hash; // -> hashchange -> onHashChange
+  // -> hashchange -> onHashChange (a replace in the installed app, `location.hash` in a tab). The back depth follows at the
+  // end of that render (`noteBackState`), still inside the tap's activation. A browser tab marks the quiz's entry when it is
+  // pushed and, leaving the quiz for the page it came from, goes back over that entry (app-back.ts goHash).
+  const replace = opts?.replace === true;
+  const quiz = r.name === 'quiz' && !replace ? 'enter' : replace && S.route.name === 'quiz' ? 'leave' : undefined;
+  goHash(hash, { replace, quiz });
 }
 
 export function setNavOpen(open: boolean): void {
@@ -796,10 +807,15 @@ export function resumeAndSubmit(): void {
 }
 
 /** "Save and exit" on the quiz page */
-export function leaveQuiz(): void {
+export function leaveQuiz(opts?: { byBack?: boolean }): void {
   // v3.1: the page may go away right after; the server hears about the saved session now
   flushSaved();
-  navigate({ name: 'study' });
+  // v3.3 (owner decision 3): the quiz's entry is replaced (a browser tab goes back over it when it was pushed from Exam &
+  // practice), so the browser's back does not open the quiz again and the first Back leaves Exam & practice
+  navigate({ name: 'study' }, { replace: true });
+  // v3.3: back (Android / desktop installed app) saves without asking; say so once Exam & practice is drawn (the toast sits
+  // above the quiz's action bar otherwise). The click handler passes an event, not options.
+  if (opts?.byBack === true) void whenRouteApplied('study').then(() => toast(t('quiz.leftSaved'), 5000));
 }
 
 export function go(i: number): void {
@@ -1134,7 +1150,9 @@ export async function submit(opts: SubmitOptions = {}): Promise<void> {
       ...(unsavedBody ? { unsaved: { body: unsavedBody, state: 'unsaved' as const } } : {}),
     };
     S.rvFilter = defaultFilter(resultCounts(counted));
-    navigate({ name: 'result' });
+    // v3.3 (owner decision 3): the finished quiz's entry is replaced, so back from the result never opens it again (a quiz
+    // started from a result page in a browser tab: back over its entry to that result entry, which shows the new result)
+    navigate({ name: 'result' }, { replace: S.route.name === 'quiz' });
     // Some questions were deleted meanwhile: the banks in memory are out of date too
     if (notCounted) refreshLibrary().then(render, () => {});
     // The save answered with the record's id (v0.9); the list of records is refreshed for the pages that show it
