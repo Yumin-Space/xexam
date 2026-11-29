@@ -614,7 +614,7 @@ jobs:
   #          with its own throw-away stack (random container names and free ports, own vite build folder, own Chrome profiles)
   #          and its own output folder; ci_plan.py --merge then writes one report.json (the artifacts below) for the shard.
   #        - The artifact walk-<shard> holds the output folder (report.json + one screenshot per entry, 7 days) and
-  #          walkreport-<shard> report.json alone (what the summary reads, so it does not download every screenshot).
+  #          walkreport-<shard>--attempt-<n> report.json alone (what the summary reads, so it does not download every screenshot).
   #      The job fails when a walk process exits non-zero (a P1 check failed) or a process left no report.
   phone-walk-plan:
     name: phone walk · plan
@@ -751,7 +751,9 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: walkreport-${{ matrix.slug }}
+          # the attempt number keeps a re-run's report apart from the first one (both stay in the run); the summary reads
+          # the newest attempt of each shard
+          name: walkreport-${{ matrix.slug }}--attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/walk/report.json
           retention-days: 7
           if-no-files-found: warn
@@ -782,6 +784,28 @@ jobs:
         with:
           name: walkplan
           path: plan
+      - name: Keep the newest attempt of each shard
+        run: |
+          python3 -I - <<'PY'
+          import glob, os, re, shutil
+          newest = {}
+          for d in glob.glob('reports/walkreport-*'):
+              m = re.fullmatch(r'walkreport-(.+?)(?:--attempt-(\d+))?', os.path.basename(d))
+              if not m:
+                  continue
+              n = int(m.group(2) or 0)
+              if m.group(1) not in newest or n > newest[m.group(1)][0]:
+                  newest[m.group(1)] = (n, d)
+          for d in glob.glob('reports/walkreport-*'):
+              if d not in {v[1] for v in newest.values()}:
+                  print('older attempt dropped:', os.path.basename(d))
+                  shutil.rmtree(d)
+          for slug, (n, d) in newest.items():
+              target = os.path.join('reports', 'walkreport-' + slug)
+              if d != target:
+                  os.rename(d, target)
+              print('%s: attempt %d' % (slug, n))
+          PY
       - name: Merge the reports
         run: |
           python3 -I - <<'PY'
