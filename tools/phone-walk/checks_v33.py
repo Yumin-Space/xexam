@@ -591,8 +591,12 @@ def dt_case(rc, lang, theme, size):
         # Alt+Left inside a text field moves the caret, the route stays (desktop agent)
         d.set_nav_mode('desktop')
         goto(d, '#/users', 1.8)
-        until(d, "document.querySelector('input[type=search], input[type=text]')", 8.0)
-        d.js("(() => { const i = document.querySelector('input[type=search], input[type=text]'); i.focus(); return 1 })()")
+        until(d, "document.querySelector('.us-search, #main h1')", 8.0)
+        # the search box shows only above SEARCH_FROM users (shard data varies): any text field in the page tests the rule
+        d.js("(() => { let i = document.querySelector('input[type=search], input[type=text]');"
+             " if (!i) { i = document.createElement('input'); i.type = 'text'; i.id = 'v33-dt-field';"
+             " document.querySelector('#main').append(i); }"
+             " i.focus(); return document.activeElement === i })()")
         before = d.js('location.hash')
         d.key_mod('ArrowLeft', 'ArrowLeft', 37, alt=True)
         if d.js('location.hash') != before:
