@@ -118,6 +118,19 @@ fn category_exists(c: &Connection, id: i64) -> Result<bool, DbError> {
     .is_some())
 }
 
+/// v3.4: puts the new bank `bank` at the end of `category` (`sort = 0` = not placed yet, so it sorts after the placed banks, by
+/// id). Returns false, writing nothing, when the category no longer exists (the bank stays uncategorised).
+pub(super) fn place_new_bank(c: &Connection, bank: i64, category: i64) -> Result<bool, DbError> {
+    if !category_exists(c, category)? {
+        return Ok(false);
+    }
+    c.execute(
+        "UPDATE banks SET category_id=?1, sort=0 WHERE id=?2",
+        params![category, bank],
+    )?;
+    Ok(true)
+}
+
 /// Every category id in `(sort, id)` order.
 fn category_ids(c: &Connection) -> Result<Vec<i64>, DbError> {
     let mut st = c.prepare("SELECT id FROM bank_categories ORDER BY sort, id")?;
@@ -239,6 +252,12 @@ impl Store {
             let _ = write!(out, "{b:02x}");
         }
         Ok(out)
+    }
+
+    /// v3.4: whether the category `id` exists (read only).
+    pub fn category_exists(&self, id: i64) -> Result<bool, DbError> {
+        let g = self.lock();
+        category_exists(&g, id)
     }
 
     /// Runs one operation of `POST /api/banks/categories` in a single transaction. Returns the category name for the activity

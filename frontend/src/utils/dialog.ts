@@ -204,6 +204,8 @@ export interface FormDialogOptions {
   submit: () => Promise<string | null>;
   /** The element that gets the focus when the dialog opens (default: the first field) */
   focus?: HTMLElement | null;
+  /** v3.4: extra class(es) on the dialog element (styling hook of one dialog) */
+  className?: string;
 }
 
 /**
@@ -230,7 +232,7 @@ export function formDialog(o: FormDialogOptions): Promise<boolean> {
     o.content,
     err,
     h('div', { class: 'acts' }, cancelBtn, okBtn));
-    const d = h('dialog', { class: 'dlg dlg-wide', 'aria-labelledby': titleId }, form);
+    const d = h('dialog', { class: 'dlg dlg-wide' + (o.className ? ' ' + o.className : ''), 'aria-labelledby': titleId }, form);
 
     async function run(): Promise<void> {
       if (busy) return;

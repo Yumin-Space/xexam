@@ -153,6 +153,9 @@ export const MINI = {
   excel: [{ x: 2.5, y: 2.5, w: 11, h: 11, rx: 1.5 }, { d: 'M2.5 6.2h11' }, { d: 'M2.5 9.8h11' }, { d: 'M6.5 2.5v11' }],
   /** v1.6: a page with lines: the Word format */
   word: [{ d: 'M4 1.8h5.5L12 4.3v9.9H4z' }, { d: 'M6 7h4' }, { d: 'M6 9.3h4' }, { d: 'M6 11.6h2.5' }],
+  /** v3.4: a folder with a right arrow: move one bank to another category. No path may start with the prefixes the v3.1
+   *  category walk uses to find the up / down / rename / delete buttons (`M8 13V3.5`, `M8 3v9.5`, `M10.6 2.6`, `M2.8 4.3h10.4`) */
+  folderMove: [{ d: 'M2 4.5a1 1 0 0 1 1-1h3.2l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z' }, { d: 'M5.2 9h5.4' }, { d: 'M8.8 7.2 10.6 9l-1.8 1.8' }],
 } satisfies Record<string, Shape[]>;
 
 export type MiniIcon = keyof typeof MINI;

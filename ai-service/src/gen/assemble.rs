@@ -104,6 +104,7 @@ pub fn payload(
     goal: usize,
     at: &str,
     questions: &[FinalQuestion],
+    category: Option<i64>,
 ) -> Value {
     let list: Vec<Value> = questions
         .iter()
@@ -131,6 +132,10 @@ pub fn payload(
     m.insert("at".into(), json!(at));
     m.insert("sheet".into(), json!(SHEET));
     m.insert("questions".into(), Value::Array(list));
+    // v3.4: the chosen category goes last, and only when there is one (the body stays as before otherwise)
+    if let Some(c) = category {
+        m.insert("categoryId".into(), json!(c));
+    }
     Value::Object(m)
 }
 
@@ -150,9 +155,20 @@ pub fn payload_file(
     goal: usize,
     at: &str,
     questions: &[FinalQuestion],
+    category: Option<i64>,
 ) -> Value {
-    let Value::Object(base) = payload(job, user, stamp, name, "file", &[], goal, at, questions)
-    else {
+    let Value::Object(base) = payload(
+        job,
+        user,
+        stamp,
+        name,
+        "file",
+        &[],
+        goal,
+        at,
+        questions,
+        category,
+    ) else {
         return Value::Null;
     };
     let mut m = Map::new();
@@ -282,6 +298,7 @@ mod tests {
             1,
             "2026-11-12 09:30:00",
             std::slice::from_ref(&q),
+            None,
         );
         let keys: Vec<&str> = v.as_object().unwrap().keys().map(|k| k.as_str()).collect();
         assert_eq!(
@@ -315,5 +332,37 @@ mod tests {
             v["questions"][0]["options"][0],
             json!({"en": q.options[0].en, "zh": q.options[0].zh, "ja": q.options[0].ja})
         );
+    }
+
+    #[test]
+    fn payload_has_category_key_only_when_some() {
+        let s = slot(Kind::Single, 4, vec![1]);
+        let q = place(&raw_for(&s, 3), &s);
+        let make = |c| {
+            payload(
+                "0123456789abcdef0123456789abcdef",
+                12,
+                "fedcba9876543210fedcba9876543210",
+                "Sample",
+                "bank",
+                &[3],
+                1,
+                "2026-11-12 09:30:00",
+                std::slice::from_ref(&q),
+                c,
+            )
+        };
+        let none = make(None);
+        assert!(none.get("categoryId").is_none());
+        let some = make(Some(4));
+        let keys: Vec<&str> = some
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(|k| k.as_str())
+            .collect();
+        assert_eq!(keys.last(), Some(&"categoryId"));
+        assert_eq!(some["categoryId"], 4);
+        assert_eq!(keys.len(), none.as_object().unwrap().len() + 1);
     }
 }

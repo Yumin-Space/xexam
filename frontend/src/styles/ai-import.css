@@ -26,6 +26,8 @@
 
 /* The bank name box of the confirm dialog (A-OWNER-57): 44 px on phones, the reason under it, a server refusal in red */
 .gen-cfm .fld { margin: 8px 0 2px; }
+/* No top margin: the reserved (often empty) reason line above already spaces it from the name box */
+.gen-cfm .catpick { margin: 0 0 2px; }
 .gen-cfm .gen-cfm-name { min-height: 44px; font-size: 16px; }
 .gen-cfm .gen-cfm-need { min-height: 1.4em; margin: 0; color: var(--danger); }
 .gen-cfm .gen-cfm-err { margin: 6px 0 0; }

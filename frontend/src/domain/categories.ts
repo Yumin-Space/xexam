@@ -44,3 +44,48 @@ export function moveInList(ids: readonly number[], id: number, delta: -1 | 1): n
   [out[i], out[j]] = [out[j]!, out[i]!];
   return out;
 }
+
+// ---------------------------------------------------------------- v3.4: the category picker
+
+/** The cleaned form of a category name (the server cleans the same way): whitespace runs become one space, trimmed */
+export const cleanCategoryName = (raw: string): string => raw.replace(/\s+/g, ' ').trim();
+
+/** A category name has 1-60 code points (same rule as the backend `clean_category_name`) */
+export const validCategoryName = (name: string): boolean => {
+  const n = [...name].length;
+  return n >= 1 && n <= 60;
+};
+
+const foldAscii = (s: string): string => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+
+/** Whether a category with this name exists already; only ASCII case is folded (as SQLite NOCASE does) */
+export function nameTakenLocally(name: string, cats: readonly BankCategory[]): boolean {
+  const n = foldAscii(name);
+  return cats.some((c) => foldAscii(c.name) === n);
+}
+
+/** The picker's options: categories by (sort, id), then "Uncategorised" (cat null, value ""). A value that is not in `cats`
+ *  selects "Uncategorised". */
+export function pickerOptions(cats: readonly BankCategory[],
+  value: number | null): { options: Array<{ value: string; cat: number | null }>; selected: string } {
+  const sorted = [...cats].sort((a, b) => a.sort - b.sort || a.id - b.id);
+  const options: Array<{ value: string; cat: number | null }> = sorted.map((c) => ({ value: String(c.id), cat: c.id }));
+  options.push({ value: '', cat: null });
+  const known = value != null && sorted.some((c) => c.id === value);
+  return { options, selected: known ? String(value) : '' };
+}
+
+/** The category the given banks share. A category missing from `cats` counts as uncategorised. All in one category: that id;
+ *  in different categories (also some uncategorised): `{ id: null, mixed: true }`; all uncategorised or none: not mixed. */
+export function commonCategory(bankIds: readonly number[], banks: readonly { id: number; categoryId: number | null }[],
+  cats: readonly BankCategory[]): { id: number | null; mixed: boolean } {
+  const known = new Set(cats.map((c) => c.id));
+  const seen = new Set<number | null>();
+  for (const id of bankIds) {
+    const b = banks.find((x) => x.id === id);
+    if (!b) continue;
+    seen.add(b.categoryId != null && known.has(b.categoryId) ? b.categoryId : null);
+  }
+  if (seen.size === 1) return { id: [...seen][0] ?? null, mixed: false };
+  return { id: null, mixed: seen.size > 1 };
+}

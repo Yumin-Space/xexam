@@ -513,16 +513,19 @@ pub async fn apply_import(
 }
 
 /// [`apply_import`] as the signed-in `viewer`: a bank it creates is owned by them, an update needs that they may manage the
-/// bank (`Err(DbError::NotBankOwner)` otherwise, nothing written), and the returned `/api/bank` is the one they see.
-pub async fn apply_import_as(
+/// bank (`Err(DbError::NotBankOwner)` otherwise, nothing written), and the returned `/api/bank` is the one they see. A new bank
+/// goes into `category` (v3.4, administrators only; `None` = uncategorised; ignored for updates).
+pub async fn apply_import_placed(
     engine: Arc<dyn Engine>,
     viewer: Viewer,
     item: PendingImport,
+    category: Option<i64>,
 ) -> Result<Option<AppliedImport>, DbError> {
     tokio::task::spawn_blocking(move || {
-        let Some((result, bank_id)) = engine.apply_import_as(
+        let Some((result, bank_id)) = engine.apply_import_placed(
             &viewer,
             item.target,
+            category,
             &item.filename,
             &item.sheets,
             &item.questions,

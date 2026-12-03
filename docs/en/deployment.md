@@ -336,6 +336,12 @@ The step-by-step checklists, the checks afterwards and the rollbacks are in [mig
 
 After the upgrade, `/api/info` shows the version of the images you pulled (`"version": "1.1"` for this release). Later starts do not migrate again; the retirement of old-layout questions writes nothing when there is nothing left to retire. **Rolling back** means restoring the copy from `backups/` and running the older images (from v0.9 to v0.8 only the AI database needs its copy: a v0.8 backend opens the schema-6 main database as it is, while a v0.8 ai-service refuses the schema-3 AI database and everything AI wrote after the upgrade is lost with the restore); never run an older version on the migrated database for longer than an emergency. The exact commands are in [migration.md](migration.md); the background is in section 6 of [database.md](database.md).
 
+### v3.4 notes: upgrade the three images together
+
+- **Same version for all three images**: pull and start `xexam-frontend`, `xexam-backend` and `xexam-ai-service` of the same release (`docker compose pull && docker compose up -d` does that). v3.4 has no schema change and no new variable.
+- **A new ai-service with an older backend**: the category an administrator chose for an AI import or AI generation is sent to the backend with the new bank. A backend older than v3.4 refuses that key; ai-service then logs one INFO line and saves the bank again without it, so the bank is created uncategorised. Upgrade the backend to keep the chosen category.
+- **The activity log of a database from an early release**: if the backend log of v3.1.1 to v3.3 showed `activity log retention failed` with `no such index: idx_activity_prune`, the database lacks that index. At its first start v3.4 adds every missing activity log index (no schema change, no backup copy), and the hourly clean-up runs again: its first run can remove many rows at once, the rows over the 500 000-row cap and refused sign-ins older than 90 days (the log says `activity log: removed <n> old rows`). Section 6.6 of [database.md](database.md).
+
 ### v1.1 notes: the import upload, memory and settings
 
 - **The upload route**: Nginx accepts a body of up to 20 MB on `/api/ai/import/upload` only, and the rest of `/api/ai/` keeps its small limit. A reverse proxy in front of the stack must allow the same size on that path, or the upload is refused with 413 before it reaches Xexam.

@@ -6,7 +6,7 @@ import { ApiError, getJson, postJson } from './client.ts';
 
 export type StartBody =
   | { source: 'bank'; bankId: number }
-  | { source: 'scope' | 'wrong'; sheets: Array<{ bank: number; sheet: string }>; name: string };
+  | { source: 'scope' | 'wrong'; sheets: Array<{ bank: number; sheet: string }>; name: string; categoryId?: number };
 
 export interface StartAnswer {
   job: GenJob;

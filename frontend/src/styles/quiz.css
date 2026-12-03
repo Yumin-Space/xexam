@@ -166,6 +166,7 @@
 .legend i.part { background: linear-gradient(90deg, var(--graphite) 50%, var(--card) 50%); border-color: var(--graphite); }
 .legend i.flag { border-radius: 3px; background: var(--mark); border-color: var(--mark); }
 .keys { margin-top: 12px; font-size: 12.5px; color: var(--ink3); line-height: 1.7; }
+.keys .kh { white-space: nowrap; } /* one hint never splits (v3.4: the pick line got longer) */
 /* Keyboard shortcut hints are meaningless on devices without a keyboard */
 @media (hover: none) { .keys { display: none; } }
 /* Partly answered hotspot tile (often the current one): the number sits on a card-coloured disc inside the half-filled ring,
@@ -494,3 +495,47 @@ html[data-hand]:lang(zh-CN) .qz :where(.stem, .opt .t, .hs-item p),
 html[data-hand] .qz :is(.stem, .opt, .hs-item) [lang|="zh"] { font-family: 'Xexam Hand', var(--zh); }
 html[data-hand]:lang(ja) .qz :where(.stem, .opt .t, .hs-item p),
 html[data-hand] .qz :is(.stem, .opt, .hs-item) [lang="ja"] { font-family: 'Xexam Hand', var(--jp); }
+
+/* v3.4 strike-out, revised (owner, 2026-12-03): the cross-out control is a small "ab" link that follows the end of the
+   option text, about two spaces after it (span.strike-mark, purely visual, the app's link colour --print, the UI font even
+   in hand-written mode); when the last line is full it wraps to the next line whole. The option keeps its full width. The
+   real control is button.strike-btn, a transparent sibling of the option that components/strike-mark.ts lays over the mark
+   (>= 40 x 40, 44 on phones, inside the row, off the bubble); its focus ring is drawn around the "ab" only.
+   Crossed: text, letter and the "ab" itself --ink3 (both themes, set on the text; owner: the whole option reads as crossed
+   out), line-through, slashed bubble; the border stays as on an open option (owner: no dashed border). The "ab" is an
+   inline-block, so the text's line-through does not run through it. */
+.opt-row { position: relative; }
+.strike-mark {
+  display: inline-block; margin-left: 1.6em; white-space: nowrap; vertical-align: baseline;
+  font: 500 13px/1 var(--en); letter-spacing: .02em; color: var(--print);
+  text-decoration: line-through; text-decoration-thickness: 1.5px; text-decoration-skip-ink: none;
+  pointer-events: none; user-select: none; -webkit-user-select: none;
+}
+/* phone layout: an "ab" that wrapped under the floated bubble starts where the first line's text starts (set by strike-mark.ts) */
+.opt-row.ab-indent .strike-mark { margin-left: var(--ab-in, 1.6em); }
+.strike-btn {
+  position: absolute; top: 0; right: 0; z-index: 1; width: 40px; height: 40px; margin: 0; padding: 0;
+  border: 0; border-radius: 0; background: transparent; color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent;
+}
+.strike-btn:focus-visible { outline: none; }
+.strike-btn::before {
+  content: ''; position: absolute; display: none; pointer-events: none; border-radius: 4px;
+  left: calc(var(--mx, 12px) - 3px); top: calc(var(--my, 13px) - 3px);
+  width: calc(var(--mw, 16px) + 6px); height: calc(var(--mh, 14px) + 6px);
+  outline: 2px solid var(--print); outline-offset: 0;
+}
+.strike-btn:focus-visible::before { display: block; }
+@media (hover: hover) { .opt-row:has(> .strike-btn:hover) .strike-mark { text-decoration-line: line-through underline; } }
+.opt-row.is-struck .opt, .opt-row.is-struck .opt .t { color: var(--ink3); }
+.opt-row.is-struck .opt .t { text-decoration: line-through; text-decoration-thickness: 1.5px; text-decoration-skip-ink: none; }
+.opt-row.is-struck .opt .t .strike-mark { color: var(--ink3); }
+.opt-row.is-struck .bubble { position: relative; border-color: var(--ink3); color: var(--ink3); background: var(--card); }
+.opt-row.is-struck .bubble::after {
+  content: ''; position: absolute; top: -3px; bottom: -3px; left: calc(50% - .75px); width: 1.5px;
+  border-radius: 1px; background: currentColor; transform: rotate(45deg);
+}
+@media (forced-colors: active) {
+  .strike-mark { color: LinkText; }
+  .opt-row.is-struck .opt .t .strike-mark { color: GrayText; outline: 1px solid GrayText; outline-offset: 2px; }
+  .strike-btn::before { outline-color: Highlight; }
+}

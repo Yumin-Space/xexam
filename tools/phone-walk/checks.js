@@ -122,8 +122,22 @@
   };
   // Size of the area around the centre in which a tap lands on `el`: scans elementFromPoint in four directions. This is
   // what a thumb gets, so it covers the box, an invisible ::after and anything that overlaps a neighbour.
-  const hitSize = (el, r) => {
+  // v3.4: a quiz option (button.opt in div.opt-row) carries its own cross-out control, button.strike-btn, laid over the small
+  // "ab" link at the end of its text (owner design). Where that box covers the option's centre or sits within a thumb's
+  // half width (22 px) of it (a short option on a narrow card), the option is probed at the middle of the wider free part of
+  // its centre line instead.
+  const probeOf = (el, r) => {
     const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    const row = el.classList && el.classList.contains('opt') ? el.parentElement : null;
+    const sb = row && row.classList.contains('opt-row') ? row.querySelector(':scope > .strike-btn') : null;
+    if (!sb) return { x: cx, y: cy };
+    const b = sb.getBoundingClientRect();
+    if (cx < b.left - 22 || cx > b.right + 22 || cy < b.top || cy > b.bottom) return { x: cx, y: cy };
+    const left = b.left - r.left, right = r.right - b.right;
+    return { x: left >= right ? r.left + left / 2 : b.right + right / 2, y: cy };
+  };
+  const hitSize = (el, r) => {
+    const { x: cx, y: cy } = probeOf(el, r);
     const inside = (x, y) => { const h = document.elementFromPoint(x, y); return !!h && (el === h || el.contains(h)); };
     if (!inside(cx, cy)) return null;
     const reach = (dx, dy) => { let n = 0; while (n < 40 && inside(cx + dx * (n + 1), cy + dy * (n + 1))) n++; return n; };
@@ -188,7 +202,7 @@
       const free = pinned || (r.top >= top - 1 && r.bottom <= bottom + 1);
       if (r.bottom <= 0 || r.top >= innerHeight) { res.skipped++; continue; }
       const hs = hitSize(e, r);
-      const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+      const { x: cx, y: cy } = probeOf(e, r);
       const hit = document.elementFromPoint(cx, cy);
       const ok = !!hit && (e === hit || e.contains(hit) || hit.contains(e) ||
         (hit.closest('label') && hit.closest('label') === e.closest('label')) ||

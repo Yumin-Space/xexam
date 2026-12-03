@@ -234,6 +234,22 @@ pub trait Engine: Send + Sync + 'static {
             Err(DbError::Unsupported)
         }
     }
+    /// v3.4: [`Engine::apply_import_as`] that also puts a new bank into `category`. The default keeps wrapping engines working:
+    /// without a category it is `apply_import_as`, with one it is unsupported. Only the store engine overrides it.
+    fn apply_import_placed(
+        &self,
+        v: &Viewer,
+        target: ImportTarget,
+        category: Option<i64>,
+        filename: &str,
+        sheets: &[ParsedSheet],
+        questions: &[Question],
+    ) -> Result<Option<(Value, i64)>, DbError> {
+        match category {
+            None => self.apply_import_as(v, target, filename, sheets, questions),
+            Some(_) => Err(DbError::Unsupported),
+        }
+    }
     /// `POST /api/banks/delete` as `v` (a bank manager: only their own banks, and only their own records go with it).
     /// `POST /api/banks/sheets/delete` as `v` (C-B1).
     fn delete_sheets_as(
@@ -429,6 +445,18 @@ impl Engine for RealEngine {
     ) -> Result<Option<(Value, i64)>, DbError> {
         self.store
             .apply_import_as(v, target, filename, sheets, questions)
+    }
+    fn apply_import_placed(
+        &self,
+        v: &Viewer,
+        target: ImportTarget,
+        category: Option<i64>,
+        filename: &str,
+        sheets: &[ParsedSheet],
+        questions: &[Question],
+    ) -> Result<Option<(Value, i64)>, DbError> {
+        self.store
+            .apply_import_placed(v, target, category, filename, sheets, questions)
     }
     fn delete_bank_as(
         &self,

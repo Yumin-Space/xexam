@@ -6,6 +6,17 @@ Xexam 每个版本的变化，最新的版本排在最前面。程序里的 **�
 
 <!-- Every update adds one entry at the very top of all three changelogs (docs/en, docs/ja and docs/zh-CN): ### vX.Y — date, with the version equal to CODE_VERSION in VERSION and the same headings in all three (CI checks this). The About page shows the entries and the GitHub Release notes come from the English one, so keep to simple Markdown: paragraphs, "- " bullets, nested "  - " bullets, **bold** and `code`. Links are relative to this folder. -->
 
+### v3.4 — 2026-12-03
+
+**新建题库时就能在创建的地方选分类，分类管理里可以逐个移动题库，考试和练习里可以划掉选项；另外修好了早期版本升级上来的数据库里活动日志清理不运行的问题。表结构不变（主库 13，AI 库 11）；三个镜像请一起升级（[deployment.md](deployment.md) 第 6 节）。**
+
+- **新题库的分类**（管理员）：新建题库的地方会出现 **分类** 选择框：新题库的 Excel 导入预览里（确认按钮上方）、**AI 导入** 的确认对话框和 **AI 出题** 的开始对话框里（名称下方）。选择框旁边的 **新建分类…** 可以新建一个分类并直接选中。Excel 导入和 AI 导入默认是 **未分类**；AI 出题默认是来源题库共同的分类，来源题库分属不同分类时是 **未分类**（选择框下方有说明）。更新题库不会改变它的分类。可管理题库的用户看不到选择框，新题库和以前一样进未分类。
+- **分类在这期间被删了**：确认 Excel 导入之前所选分类被删了，预览会保留并给出提示，上传的文件也还在，重新选择后再确认即可。AI 导入或 AI 出题的任务运行期间分类被删了，新题库存为未分类。
+- **分类管理里的“移到…”**：**分类管理** 里展开的每个题库行都有 **移到…**，不用离开对话框就能把这一个题库移到别的分类或 **未分类**。勾选多个题库再用 **移到分类…** 仍然照旧可用。
+- **划掉选项**：考试和练习里，单选题和多选题每个选项文字后面跟着一个蓝色的小 **ab**。点它划掉这个选项（文字变灰并加删除线，字母上有一道斜线，**ab** 也变灰；边框不变），再点一次恢复。点选项的其他地方仍是选择这个选项；选中已划掉的选项会取消划线，划掉已选的选项会取消选择。这只是你自己的记号：不是答案，不计分，也不发送到服务器。**暂存退出** 后保留，练习中核对过答案的题记号会清除。热区题没有这个功能。键盘：`Shift`+`A`–`H`。
+- **API**：`POST /api/import/confirm`、`POST /api/ai/import/confirm` 和 `POST /api/ai/gen/start`（`scope` 和 `wrong`）可以带可选的 `categoryId`，作为新题库的分类（仅限管理员；其他用户在导入确认时得到 403，在 AI 接口得到 400）。Excel 确认时分类已不存在返回 404 `banks.categoryNotFound`，确认码仍然有效；响应内容不变。内部接口 `/internal/ai/gen/create` 也接受这个可选键；旧版后端拒绝它时，ai-service 去掉这个键再保存一次（未分类）。
+- **修正：活动日志清理**：从早期版本升级上来的数据库可能缺少活动日志的索引 `idx_activity_prune`（以及 schema 8 的其他活动索引）。从 v3.1.1 起，每小时的清理在这里因 "no such index" 停下，所以 50 万行的上限和被拒绝登录记录 90 天后的删除都没有运行。现在后端启动时会补上缺少的活动索引，没有索引时清理也照常运行。表结构不变。
+
 ### v3.3 — 2026-11-30
 
 **安装后的应用现在像真正的应用：“返回”回到上一级（iPhone 和 iPad 从左边缘滑动，Android 用系统返回，桌面窗口用返回键）；另外修好了浏览器标签页里的返回、AI+ 面板按钮的按下样式，并加快了数据库读取。表结构不变（主库 13，AI 库 11）。**

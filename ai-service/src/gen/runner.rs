@@ -945,6 +945,9 @@ pub async fn create_bank(
 ) -> Result<crate::gen::wire::CreateReply, &'static str> {
     use crate::gen::wire::{parse_create, Reason, WireError};
     let mut last = "ai.gen.save";
+    // v3.4: a body with `categoryId` is sent softly; an older backend refuses the unknown key with a 400, then the key is
+    // dropped and the call is repeated at once (it costs no try and no wait)
+    let mut body = payload.clone();
     for attempt in 0..3 {
         if attempt > 0 {
             tokio::time::sleep(Duration::from_secs(5)).await;
@@ -954,12 +957,24 @@ pub async fn create_bank(
         {
             return Err("ai.gen.save");
         }
-        match app
-            .0
-            .link
-            .data_call("/internal/ai/gen/create", payload.clone())
-            .await
-        {
+        let path = "/internal/ai/gen/create";
+        let mut sent = if body.get("categoryId").is_some() {
+            app.0.link.data_call_soft(path, body.clone()).await
+        } else {
+            app.0.link.data_call(path, body.clone()).await
+        };
+        if sent == Err(crate::link::LinkError::Refused) {
+            if let Some(o) = body.as_object_mut() {
+                o.remove("categoryId");
+            }
+            // Any 400 lands here (an older backend's unknown key, or another refusal of the body), so the log stays neutral
+            tracing::info!(
+                job = ?body.get("job"),
+                "the backend refused the create call with categoryId; retrying once without it (the bank is saved uncategorised)"
+            );
+            sent = app.0.link.data_call(path, body.clone()).await;
+        }
+        match sent {
             Ok(bytes) => match parse_create(&bytes) {
                 Ok(r) => return Ok(r),
                 Err(WireError::Refused(Reason::NotAllowed | Reason::User)) => {
@@ -995,6 +1010,8 @@ pub struct GenJob {
     pub at: String,
     /// The caller's address and browser (for the activity event only)
     pub client: crate::identity::ClientInfo,
+    /// v3.4: the category chosen by an administrator (sent to the create route only when set)
+    pub category: Option<i64>,
 }
 
 /// Starts the runner of a generation job (the row is queued and registered here).
@@ -1227,6 +1244,7 @@ async fn run_generation(app: AppState, job: GenJob, mut cancel: watch::Receiver<
                     made,
                     &job.at,
                     &questions,
+                    job.category,
                 );
                 match create_bank(&app, &ctx.cancel, &payload).await {
                     Ok(reply) => {

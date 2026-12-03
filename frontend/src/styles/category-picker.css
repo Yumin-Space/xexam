@@ -1,0 +1,14 @@
+/* v3.4 category picker (components/category-picker.ts): a labelled select with a "New category" button beside it (the 8rem
+   basis keeps it there in the 360 px preview card and dialogs; it wraps below only on very narrow rows). Colour tokens only
+   (main.css), so the dark theme follows.
+   PHONE = (max-width: 600px), (orientation: landscape) and (max-height: 500px). */
+.catpick { margin: 12px 0 4px; }
+.catpick-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+/* 16 px: iOS zooms the page when a control smaller than 16 px gets the focus */
+.catpick-sel { flex: 1 1 8rem; min-width: 0; max-width: 26rem; min-height: 44px; padding: 6px 10px; font-size: 16px; text-overflow: ellipsis; }
+.catpick-new { flex: none; min-height: 44px; }
+.catpick-hint { overflow-wrap: anywhere; }
+.catpick-dlg .catpick-name { min-height: 44px; font-size: 16px; }
+@media (max-width: 600px), (orientation: landscape) and (max-height: 500px) { /* PHONE */
+  .catpick-sel { max-width: none; }
+}

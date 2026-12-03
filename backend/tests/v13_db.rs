@@ -1235,6 +1235,7 @@ fn an_ai_bank_changes_the_stamp() {
             }],
             file: None,
             skipped: vec![],
+            category: None,
         })
         .expect("create");
     assert!(matches!(out, AiBankOutcome::Created { .. }), "{out:?}");

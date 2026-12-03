@@ -20,6 +20,7 @@ import { cancelImport, confirmImport, fetchImports, uploadWorkbook } from '../ap
 import { aiSetBadge } from '../components/ai-badge.ts';
 import { genCardHost, placeholderRow, selectedGenButton } from '../components/ai-gen.ts';
 import { importCard } from '../components/ai-import.ts';
+import { categoryPicker, pickerAllowed } from '../components/category-picker.ts';
 import { pageHead } from '../components/common.ts';
 import { iconButton } from '../components/icon-button.ts';
 import { miniIcon, type MiniIcon } from '../components/mini-icons.ts';
@@ -31,15 +32,15 @@ import {
 } from '../domain/bank-download.ts';
 import { copyOutsidePrompt, outsidePrompt } from '../domain/outside-prompt.ts';
 import { retiredOnly } from '../domain/bank-status.ts';
-import { groupBanks, moveInList, type BankGroup } from '../domain/categories.ts';
+import { cleanCategoryName, groupBanks, moveInList, validCategoryName, type BankGroup } from '../domain/categories.ts';
 import { deletionPlan, selectionCount, sheetSelKey, type SelBank } from '../domain/bank-select.ts';
 import { sheetWarnings, warningTotal, type RowWarning } from '../domain/import-warnings.ts';
 import { errorText, LocalError, serverText } from '../i18n/errors.ts';
 import { t, tn, type MsgKey } from '../i18n/index.ts';
-import { applyBankDeleted, navigate, onRouteChange, onSignedIn, refreshLibrary, render } from '../state/actions.ts';
+import { applyBankDeleted, navigate, onRouteChange, onSignedIn, refreshBankList, refreshLibrary, render } from '../state/actions.ts';
 import { bankPageView, listedBanks, manageableBanks, mayDownloadBanks, ownerView } from '../state/bank-access.ts';
-import { bankById, isAdmin, S, setBankData } from '../state/store.ts';
-import type { BankCategory, BankSummary, BanksResponse, CategoryEdit, ImportPlan, ImportPreview, ImportRecord, ImportTarget, SheetPlan } from '../types/api.ts';
+import { applyBankList, bankById, isAdmin, S } from '../state/store.ts';
+import type { BankCategory, BankSummary, CategoryEdit, ImportPlan, ImportPreview, ImportRecord, ImportTarget, SheetPlan } from '../types/api.ts';
 import { copyText } from '../utils/clipboard.ts';
 import { ask, askCheck, askPick, dialogTitleId, formDialog } from '../utils/dialog.ts';
 import { saveFile } from '../utils/download.ts';
@@ -67,6 +68,8 @@ interface Pending {
   target: ImportTarget;
   /** Kept so "update that bank instead" can upload the same file again */
   file: File;
+  /** v3.4: the category chosen for a new bank (administrators; null = uncategorised) */
+  category: number | null;
 }
 
 /** The last successful import (success box) */
@@ -77,6 +80,10 @@ interface Done {
   file: string;
   plan: ImportPlan;
   total: number;
+  /** v3.4: the category name the new bank landed in (null = none, or not known) */
+  category: string | null;
+  /** v3.4: the chosen category was deleted during the import, so the bank is uncategorised */
+  catFallback: boolean;
 }
 
 // ---------------------------------------------------------------- page-local state
@@ -387,7 +394,7 @@ async function uploadFile(file: File | undefined): Promise<void> {
     return;
   }
   if (pv) {
-    pending = { pv, target, file };
+    pending = { pv, target, file, category: null };
     warnListOpen = false;
     after = { scroll: 'bk-import', focus: 'bk-import-h' };
   } else {
@@ -421,7 +428,7 @@ async function confirmPending(): Promise<void> {
   importError = null;
   render();
   try {
-    const d = await confirmImport(pv.token);
+    const d = await confirmImport(pv.token, isNew && pickerAllowed() ? p.category : null);
     pending = null;
     let refreshError: unknown = null;
     try {
@@ -438,7 +445,15 @@ async function confirmPending(): Promise<void> {
       file: pv.filename,
       plan: d.result,
       total: bank?.total ?? (id != null ? d.bank.questions.filter((q) => q.bank === id).length : d.result.usable),
+      category: null,
+      catFallback: false,
     };
+    if (isNew && !refreshError && bank) {
+      const want = pickerAllowed() ? p.category : null;
+      const got = bank.categoryId ?? null;
+      result.catFallback = want != null && got !== want;
+      result.category = got != null ? (S.categories.find((c) => c.id === got)?.name ?? null) : null;
+    }
     busy = null;
     importsWanted = true;
     if (refreshError) toast(errorText(refreshError), 6000);
@@ -449,6 +464,26 @@ async function confirmPending(): Promise<void> {
     done = result;
     after = { scroll: 'bk-import', focus: 'bk-done' };
   } catch (e) {
+    if (e instanceof ApiError && e.code === 'banks.categoryNotFound') {
+      // Refused before the token was used: the preview stays, the administrator chooses again
+      busy = null;
+      if (!onBanksPage()) {
+        pending = null;
+        void cancelImport().catch(() => {});
+        toast(t('banks.catpick.goneCancelled'), 9000);
+        return;
+      }
+      p.category = null;
+      importError = new LocalError('banks.catpick.gone');
+      try {
+        await refreshLibrary();
+      } catch {
+        /* keep what we have */
+      }
+      after = { scroll: 'bk-import', focus: 'bk-catpick-err' };
+      render();
+      return;
+    }
     // The confirmation code is used up (or expired) either way
     pending = null;
     busy = null;
@@ -481,6 +516,8 @@ async function dropPending(): Promise<boolean> {
   }
   pending = null;
   busy = null;
+  // An error of the dropped preview (e.g. "the chosen category was deleted") must not stay on the upload form
+  importError = null;
   openSkips.clear();
   return onBanksPage();
 }
@@ -712,6 +749,18 @@ function previewView(p: Pending): Child[] {
       : same ? t('banks.preview.noChange')
         : isNew ? t('banks.preview.confirmNew') : t('banks.preview.confirmUpdate');
 
+  const picker = isNew && pickerAllowed() && !nothing ? categoryPicker({
+    id: 'bk-catpick', initial: p.category, hint: t('banks.catpick.hintNew'), disabled: working,
+    onChange: (v) => {
+      p.category = v;
+    },
+    onCreated: () => {
+      if (onBanksPage()) render();
+    },
+  }) : null;
+  // The error box (a category deleted in the meantime) is described by the select too
+  if (picker && importError) picker.el.querySelector('select')?.setAttribute('aria-describedby', 'bk-catpick-hint bk-catpick-err');
+
   return [
     h('h2', { id: 'bk-import-h', tabindex: '-1', class: 'bk-ptitle' },
       isNew ? t('banks.preview.titleNew', { file: pv.filename }) : t('banks.preview.titleUpdate', { name, file: pv.filename })),
@@ -744,6 +793,8 @@ function previewView(p: Pending): Child[] {
       ] : null,
       h('p', { class: 'dim' }, t('banks.retire.onlyAdd'))) : null,
     same ? h('p', { class: 'bk-hint bk-same' }, t('banks.preview.same', { name })) : null,
+    picker ? picker.el : null,
+    importError ? h('div', { class: 'err', role: 'alert', id: 'bk-catpick-err', tabindex: '-1' }, h('p', null, errorText(importError, 'banks.err.confirmFailed'))) : null,
     // The decision comes right after the summary and the warnings; the per-sheet detail follows as optional reading
     h('div', { class: 'acts bk-acts' },
       h('button', { class: 'btn primary', type: 'button', disabled: nothing || same || working, onclick: () => void confirmPending() }, confirmLabel),
@@ -772,7 +823,9 @@ function doneBox(d: Done): HTMLElement {
     h('p', null, sentences(
       d.isNew ? null : t('banks.done.counts', { added: d.plan.added, updated: d.plan.updated, restored: d.plan.restored, retired: d.plan.removed }),
       tn('banks.done.total', d.total),
-      d.plan.skipped ? tn('banks.done.skipped', d.plan.skipped) : null)),
+      d.plan.skipped ? tn('banks.done.skipped', d.plan.skipped) : null,
+      d.isNew ? (d.catFallback ? t('banks.done.catFallback', { none: t('banks.cat.none') })
+        : d.category ? t('banks.done.category', { name: d.category }) : null) : null)),
     h('div', { class: 'acts' },
       h('button', { class: 'btn primary', type: 'button', onclick: () => navigate({ name: 'study' }) }, t('banks.done.start'))));
 }
@@ -1147,57 +1200,89 @@ async function removeSelected(): Promise<void> {
 /** Ids of the categories folded on the page (all open by default); 0 stands for the uncategorised group. In memory only. */
 const catFolded = new Set<number>();
 
-/** Takes the fresh bank list a category call answers with */
-function applyBanks(r: BanksResponse): void {
-  if (S.bank) setBankData(S.bank, r.banks, r.categories);
-  else {
-    S.banks = r.banks;
-    S.categories = r.categories;
-  }
-}
-
 /** The banks of the checked sheets, in list order (a bank counts once however many of its sheets are checked) */
 function selectedBankIds(): number[] {
   const ids = new Set([...sel.values()].map((v) => v.bank));
   return managed().filter((b) => ids.has(b.id)).map((b) => b.id);
 }
 
-/** The pick dialog of "Move to category…": one radio per category (in order) and "Uncategorised"; the move happens on submit */
+/**
+ * The single-choice list of categories (in order) and "Uncategorised"; `move` runs on submit and returns an error text (the
+ * dialog stays open) or null. Choosing the category the bank(s) are in already closes it without a request. The caller owns `asking`.
+ */
+async function pickCategoryDialog(o: {
+  title: string;
+  start: number | null | undefined;
+  move: (to: number | null) => Promise<string | null>;
+}): Promise<void> {
+  const box = h('div');
+  let chosen: number | null = null;
+  /** (Re)draws the radio list from S.categories; keeps `chosen` if it still exists, else starts over */
+  const fill = (first: boolean): void => {
+    const options: Array<{ id: number | null; label: string }> = [
+      ...S.categories.map((c) => ({ id: c.id, label: c.name })),
+      { id: null, label: t('banks.cat.none') },
+    ];
+    // Start on the given category (a move to it is then a no-op), else on the first one
+    const keep = first ? -1 : options.findIndex((x) => x.id === chosen);
+    const at = keep >= 0 ? keep : Math.max(0, options.findIndex((x) => x.id === o.start));
+    chosen = options[at]!.id;
+    const list = h('div', { class: 'bkc-picks', role: 'radiogroup', 'aria-label': o.title },
+      options.map((x, i) => {
+        const radio = h('input', {
+          type: 'radio', name: 'bk-movecat-to', value: String(x.id ?? ''), checked: i === at,
+          onchange: () => {
+            chosen = x.id;
+          },
+        });
+        return h('label', { class: 'bkc-pick' }, radio, h('span', { class: 'bkc-pickname' }, x.label));
+      }));
+    box.replaceChildren(...(S.categories.length ? [list] : [h('p', { class: 'dim' }, t('banks.cat.empty')), list]));
+  };
+  fill(true);
+  await formDialog({
+    title: o.title,
+    content: box,
+    ok: t('banks.cat.moveOk'),
+    busy: t('common.saving'),
+    submit: async () => {
+      if (o.start !== undefined && chosen === o.start) return null; // nothing would move
+      const problem = await o.move(chosen);
+      // A failed move may have refreshed the list (a category deleted meanwhile): redraw the choices from the store
+      if (problem) fill(false);
+      return problem;
+    },
+  });
+}
+
+/** A move refused because the target category is gone: re-read the bank list and the categories (the error is shown anyway) */
+async function movedToGone(e: unknown): Promise<void> {
+  if (!(e instanceof ApiError && e.code === 'banks.categoryNotFound')) return;
+  try {
+    await refreshBankList();
+  } catch {
+    /* keep what we have */
+  }
+}
+
+/** The pick dialog of "Move to category…" for the checked banks; the move happens on submit */
 async function moveSelectedBanks(): Promise<void> {
   if (busy || asking) return;
   const ids = selectedBankIds();
   if (!ids.length) return;
-  const options: Array<{ id: number | null; label: string }> = [
-    ...S.categories.map((c) => ({ id: c.id, label: c.name })),
-    { id: null, label: t('banks.cat.none') },
-  ];
-  // Start on the category every selected bank already shares (a move to it is then a no-op), else on the first one
+  // Start on the category every selected bank already shares, else on the first one
   const homes = new Set(ids.map((id) => S.banks.find((b) => b.id === id)?.categoryId ?? null));
   const shared = homes.size === 1 ? [...homes][0]! : undefined;
-  const startAt = Math.max(0, options.findIndex((o) => o.id === shared));
-  let chosen: number | null = options[startAt]!.id;
-  const list = h('div', { class: 'bkc-picks', role: 'radiogroup', 'aria-label': tn('banks.cat.moveTitle', ids.length) },
-    options.map((o, i) => {
-      const radio = h('input', {
-        type: 'radio', name: 'bk-movecat-to', value: String(o.id ?? ''), checked: i === startAt,
-        onchange: () => {
-          chosen = o.id;
-        },
-      });
-      return h('label', { class: 'bkc-pick' }, radio, h('span', { class: 'bkc-pickname' }, o.label));
-    }));
   asking = true;
   try {
-    await formDialog({
+    await pickCategoryDialog({
       title: tn('banks.cat.moveTitle', ids.length),
-      content: h('div', null, S.categories.length ? null : h('p', { class: 'dim' }, t('banks.cat.empty')), list),
-      ok: t('banks.cat.moveOk'),
-      busy: t('common.saving'),
-      submit: async () => {
-        if (shared !== undefined && chosen === shared) return null; // nothing would move
+      start: shared,
+      move: async (to) => {
         try {
-          applyBanks(await moveBanks(ids, chosen));
+          applyBankList(await moveBanks(ids, to));
         } catch (e) {
+          await movedToGone(e);
           return t('banks.cat.failed', { reason: errorText(e) });
         }
         toast(tn('banks.cat.moved', ids.length));
@@ -1209,13 +1294,6 @@ async function moveSelectedBanks(): Promise<void> {
   }
   if (onBanksPage()) render();
 }
-
-/** The cleaned form of a category name (the server cleans the same way): whitespace runs become one space, trimmed */
-const cleanCategoryName = (raw: string): string => raw.replace(/\s+/g, ' ').trim();
-const validCategoryName = (name: string): boolean => {
-  const n = [...name].length;
-  return n >= 1 && n <= 60;
-};
 
 /**
  * The category manager (administrators): add, rename, delete and re-order the categories, and re-order the banks inside each
@@ -1245,7 +1323,7 @@ function openCategoryManager(): void {
     draw();
     let ok = true;
     try {
-      applyBanks(await editCategories(op));
+      applyBankList(await editCategories(op));
     } catch (e) {
       ok = false;
       error = t('banks.cat.failed', { reason: errorText(e) });
@@ -1264,6 +1342,45 @@ function openCategoryManager(): void {
     return b;
   };
 
+  /** "Move…" of one bank: picks the category in a dialog on top of this one */
+  function moveOneButton(b: BankSummary): HTMLButtonElement {
+    const btn = iconButton({ icon: 'folderMove', label: t('banks.cat.moveOne'), showLabel: true, onClick: () => void moveOne(b) });
+    btn.classList.add('bkc-ib', 'bkc-move');
+    btn.id = 'bkc-bmove-' + b.id;
+    btn.disabled = working;
+    btn.setAttribute('aria-label', t('banks.cat.moveOneAria', { name: b.name }));
+    return btn;
+  }
+
+  async function moveOne(b: BankSummary): Promise<void> {
+    if (working) return;
+    working = true;
+    draw();
+    try {
+      await pickCategoryDialog({
+        title: t('banks.cat.moveOneTitle', { name: b.name }),
+        start: b.categoryId,
+        move: async (to) => {
+          try {
+            applyBankList(await moveBanks([b.id], to));
+          } catch (e) {
+            await movedToGone(e);
+            return t('banks.cat.failed', { reason: errorText(e) });
+          }
+          openLists.add(to ?? 0);
+          toast(t('banks.cat.movedOne', { name: b.name, cat: to != null ? (S.categories.find((c) => c.id === to)?.name ?? '') : t('banks.cat.none') }));
+          return null;
+        },
+      });
+    } finally {
+      working = false;
+    }
+    draw();
+    if (onBanksPage()) render();
+    // The manager was covered while the pick dialog was open; the old button is gone, so focus the new one by id
+    document.getElementById('bkc-bmove-' + b.id)?.focus();
+  }
+
   /** The re-orderable list of one group's banks */
   function bankList(g: BankGroup<BankSummary>): HTMLElement {
     const key = g.category?.id ?? 0;
@@ -1276,7 +1393,8 @@ function openCategoryManager(): void {
         iconBtn('up', t('banks.cat.upAria', { name: b.name }), () => void run({ op: 'bankOrder', categoryId, ids: moveInList(ids, b.id, -1) }, `bkc-bup-${b.id}`),
           { disabled: i === 0, id: `bkc-bup-${b.id}` }),
         iconBtn('down', t('banks.cat.downAria', { name: b.name }), () => void run({ op: 'bankOrder', categoryId, ids: moveInList(ids, b.id, 1) }, `bkc-bdown-${b.id}`),
-          { disabled: i === ids.length - 1, id: `bkc-bdown-${b.id}` })))));
+          { disabled: i === ids.length - 1, id: `bkc-bdown-${b.id}` }),
+        moveOneButton(b)))));
   }
 
   /** The toggle that opens a group's bank list ("Banks in {name}") */

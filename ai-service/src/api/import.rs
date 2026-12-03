@@ -273,6 +273,7 @@ pub async fn upload(app: AppState, who: Identity, req: Request) -> Answer {
             at: local_second(now),
             pending: Some(pending),
             client,
+            category: None,
         },
     );
     drop(guard);
@@ -290,7 +291,7 @@ pub async fn upload(app: AppState, who: Identity, req: Request) -> Answer {
 
 /// `POST /api/ai/import/confirm {"id"}` (API-U7): the recognised file is imported. Refusals leave the job waiting.
 pub async fn confirm(ctx: Ctx) -> Answer {
-    only_keys(&ctx.body, &["id", "name"])?;
+    only_keys(&ctx.body, &["id", "name", "categoryId"])?;
     let id = body_id(&ctx.body, "id")?.ok_or_else(ApiError::bad_request)?;
     // A-OWNER-57: the bank name typed at the confirm step is required (trimmed, same rules as any bank name)
     let name = match ctx.body.get("name") {
@@ -303,11 +304,16 @@ pub async fn confirm(ctx: Ctx) -> Answer {
         })?,
         Some(_) => return Err(ApiError::bad_request()),
     };
+    let category = super::category_of(&ctx.body)?;
     let app = ctx.app.clone();
     let who = ctx.who.clone();
     require_ai_user(&app, &who, crate::route::Slot::Import)?;
     if !app.0.feature_allowed(&who, Feature::Import) {
         return Err(ApiError::feature_off(Feature::Import));
+    }
+    // only administrators choose a category (the job keeps waiting)
+    if category.is_some() && !who.is_admin() {
+        return Err(ApiError::bad_request());
     }
     let row = app
         .0
@@ -355,6 +361,15 @@ pub async fn confirm(ctx: Ctx) -> Answer {
             let mut p = row.payload.clone();
             if let Some(o) = p.as_object_mut() {
                 o.insert("name".into(), json!(name));
+                // the chosen category (v3.4); no choice removes a stale one
+                match category {
+                    Some(c) => {
+                        o.insert("categoryId".into(), json!(c));
+                    }
+                    None => {
+                        o.remove("categoryId");
+                    }
+                }
             }
             jobs::update_payload(tx, id, &p, None, now)?;
         }

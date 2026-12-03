@@ -498,6 +498,16 @@ impl Link {
         self.send(path, body, Mode::Data).await
     }
 
+    /// [`Link::data_call`], except that a 400 only fails this call (`LinkError::Refused`) and does not count as a failed
+    /// link: a backend of an older version refuses a key it does not know (the bank create route's `categoryId`).
+    pub async fn data_call_soft(
+        &self,
+        path: &str,
+        body: serde_json::Value,
+    ) -> Result<Vec<u8>, LinkError> {
+        self.send(path, body, Mode::Soft).await
+    }
+
     async fn send(
         &self,
         path: &str,

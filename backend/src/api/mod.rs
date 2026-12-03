@@ -1044,8 +1044,23 @@ async fn confirm(st: &AppState, a: &Authed, data: &PyVal) -> Result<Response, Ap
         Some(PyVal::Str(s)) => s.as_str(),
         _ => "",
     };
+    // v3.4: the optional category; all three refusals below leave the staged upload in place (the check comes before the token)
+    let category = categories::optional_category(data)?;
     // Read before the token is taken: a failure here leaves the staged upload in place
     let viewer = auth::viewer(st, a).await?;
+    if let Some(id) = category {
+        if !viewer.admin {
+            return Err(AppError::Status(403, response::MSG_ADMIN_ONLY));
+        }
+        let store = st.0.store.clone();
+        if !blocking(move || store.category_exists(id)).await? {
+            return Err(AppError::Coded {
+                status: 404,
+                msg: response::MSG_CATEGORY_NOT_FOUND,
+                code: "banks.categoryNotFound",
+            });
+        }
+    }
     let item = services::confirm_pending_import_as(&st.0.pending, a.user.id, token)?;
     let note = (
         item.filename.clone(),
@@ -1059,7 +1074,10 @@ async fn confirm(st: &AppState, a: &Authed, data: &PyVal) -> Result<Response, Ap
     // The database write after the token is taken runs in a separate task: even if the client disconnects mid-request and the request is dropped, the transaction still commits
     let eng = st.0.engine.clone();
     let joined =
-        tokio::spawn(async move { services::apply_import_as(eng, viewer, item).await }).await;
+        tokio::spawn(
+            async move { services::apply_import_placed(eng, viewer, item, category).await },
+        )
+        .await;
     match joined {
         Ok(Ok(Some(done))) => {
             let body = if explicit {

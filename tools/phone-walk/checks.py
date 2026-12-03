@@ -12,6 +12,10 @@ spec 2.12 f (.qbar, .pfoot, [data-slot], [data-act], .stem, .aip-panel*, [data-a
 
 Output: report.json (one entry per check run: id, page, state, user, size, lang, theme, pass, detail, screenshot,
 priority) and the screenshots `<id>-<page>-<user>-<lang>-<theme>-<w>x<h>.png` (PNG metadata stripped) in `walk.out`.
+v3.4 ids (checks_v34_categories.py, checks_v34_strike.py): W-V34-CAT-1a / 1b / 2 / 3 / 4 / 5 / 6 (category choice for new banks, "Move..." in
+the category manager) and W-V34-ST-LAY / TOG / PICK / SAVE / CHK / HS / HAND / KEY / A11Y (crossing out quiz options). Test hooks they use:
+#bk-catpick, #bk-catpick-new, .catpick, .catpick-sel, .catpick-new, #gen-cat, dialog.catpick-dlg, #catpick-name, #bkc-bmove-<id>, .bkc-move,
+.opt-row, .strike-btn, .strike-mark, .is-struck, .ab-indent.
 Only made-up values exist; nothing prints keys. The administrator's AI request caps are raised for the walk (so the AI
 checks do not trip them by accident) and put back to the defaults at the end; W-CAP-* lower them on purpose.
 """
@@ -3957,8 +3961,10 @@ from checks_v31_categories import GROUPS_V31_CAT  # noqa: E402
 from checks_v31_push import GROUPS_V31_PUSH  # noqa: E402
 from checks_v311 import GROUPS_V311  # noqa: E402
 from checks_v33 import GROUPS_V33  # noqa: E402
+from checks_v34_categories import GROUPS_V34_CAT  # noqa: E402
+from checks_v34_strike import GROUPS_V34_ST  # noqa: E402
 
-GROUPS = GROUPS + GROUPS_V12_QUIZ + GROUPS_V12_AI + GROUPS_V12_TOKENS + GROUPS_V12_CHARTS + GROUPS_V13 + GROUPS_V22 + GROUPS_V23 + GROUPS_V25 + GROUPS_V26 + GROUPS_V27 + GROUPS_V30 + GROUPS_V31_CAT + GROUPS_V31_PUSH + GROUPS_V311 + GROUPS_V33
+GROUPS = GROUPS + GROUPS_V12_QUIZ + GROUPS_V12_AI + GROUPS_V12_TOKENS + GROUPS_V12_CHARTS + GROUPS_V13 + GROUPS_V22 + GROUPS_V23 + GROUPS_V25 + GROUPS_V26 + GROUPS_V27 + GROUPS_V30 + GROUPS_V31_CAT + GROUPS_V31_PUSH + GROUPS_V311 + GROUPS_V33 + GROUPS_V34_CAT + GROUPS_V34_ST
 
 
 def run(walk):

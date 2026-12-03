@@ -16,6 +16,8 @@ import { studyButton, studyDock, studyState, type StudyTarget } from '../compone
 import { aiSetMark, kindLabel } from '../components/common.ts';
 import { BACKDROP_ID, POS_BTN_ID, RAIL_ID, applySheet, closeSheet, installSheetListeners, onSheetTouchEnd, onSheetTouchStart, resetSheet, sheetOpen, toggleSheet } from '../components/quiz-drawer.ts';
 import { shortLabel } from '../components/icon-button.ts';
+import { isStruck } from '../domain/strike.ts';
+import { watchStrikeMarks } from '../components/strike-mark.ts';
 import { langSwitch } from '../components/lang-switch.ts';
 import { miniIcon, type MiniIcon } from '../components/mini-icons.ts';
 import { answerReview, explainBlocks } from '../components/review.ts';
@@ -24,7 +26,7 @@ import { holdTip } from '../components/tooltip.ts';
 import { t, type MsgKey } from '../i18n/index.ts';
 import { S, type Session } from '../state/store.ts';
 import {
-  checkAnswer, elapsed, examTick, go, leaveQuiz, onRefresh, pick, pickItem, resetRefreshers, runRefreshers, setSessionLang, submit, toggleFlag,
+  checkAnswer, elapsed, examTick, go, leaveQuiz, onRefresh, pick, pickItem, resetRefreshers, runRefreshers, setSessionLang, submit, toggleFlag, toggleStrike,
 } from '../state/actions.ts';
 import type { Question } from '../types/api.ts';
 import { h, paras, svgMark } from '../utils/dom.ts';
@@ -170,14 +172,31 @@ export function renderQuiz(): HTMLElement {
       })))));
   } else {
     body = h('div', { class: 'opts' + (q.kind === 'multi' ? ' multi' : ''), role: 'group', 'aria-label': t('quiz.options') }, q.options.map((o, i) => {
+      const sr = h('span', { class: 'sr-only', hidden: true }, t('quiz.struck'));
+      // v3.4 revision (owner, 2026-12-03): the user's own cross-out mark (never an answer) is a small "ab" link at the end of
+      // the option text. span.strike-mark is only its look; the control is button.strike-btn, a transparent sibling of the
+      // option (never inside it) that components/strike-mark.ts lays over the mark (>= 40 x 40, off the bubble)
+      const mark = h('span', { class: 'strike-mark', 'aria-hidden': 'true' }, 'ab');
       const btn = h('button', { class: 'opt', type: 'button', 'aria-pressed': 'false', onclick: () => pick(q, o.key) },
-        h('span', { class: 'bubble' }, o.key), h('span', { class: 't', lang }, view.optionText(i)));
+        h('span', { class: 'bubble' }, o.key), h('span', { class: 't', lang }, view.optionText(i), mark), ' ', sr);
+      const label = t('quiz.strike', { k: o.key });
+      const strike = h('button', {
+        class: 'strike-btn', type: 'button', 'aria-label': label, 'aria-pressed': 'false', 'data-focus': `strike-${o.key}`,
+        onclick: () => toggleStrike(q, o.key),
+      });
+      holdTip(strike, label);
+      const row = h('div', { class: 'opt-row' }, btn, strike);
       onRefresh(() => {
         const a = answerOf(q.id);
+        const on = isStruck(se.strikes, q.id, o.key);
         btn.setAttribute('aria-pressed', String(Array.isArray(a) && a.includes(o.key)));
+        row.classList.toggle('is-struck', on);
+        strike.setAttribute('aria-pressed', String(on)); // label and tip stay fixed
+        sr.hidden = !on;
       });
-      return btn;
+      return row;
     }));
+    onRefresh(watchStrikeMarks(body));
   }
 
   // ---- the action bar (QZ-3): one DOM at every width, the slot logic is domain/practice.ts barSlots ----
@@ -328,10 +347,13 @@ export function renderQuiz(): HTMLElement {
   });
   const chips = h('div', { class: 'sheet-chips', role: 'group', 'aria-label': t('quiz.chip.group') }, chipBtns);
 
+  // v3.4: each hint ("A–H …", "Shift+A–H …", "M …") stays on one line; the narrow rail wraps between hints, never inside one
+  const keyHints = (text: string): (string | HTMLElement)[] =>
+    text.split(/(　| · )/).map((part, i) => (i % 2 ? part : h('span', { class: 'kh' }, part)));
   // The answer sheet (QZ-5): a summary row that is always there (title, counts, Submit / Finish, and on phones the chevron)
   // above the body (tiles, legend, key hints). Phones fold the body (remembered per user and browser); 601–880 px and
   // desktop always show it (CSS only: the same DOM at every width).
-  const sheetBody = h('div', { class: 'rail-body', id: 'rail-body' }, chips, tiles, legend, h('p', { class: 'keys' }, t('quiz.keys.nav'), h('br'), t('quiz.keys.pick')));
+  const sheetBody = h('div', { class: 'rail-body', id: 'rail-body' }, chips, tiles, legend, h('p', { class: 'keys' }, t('quiz.keys.nav'), h('br'), keyHints(t('quiz.keys.pick'))));
   // A-OWNER-25: the summary row's finish button belongs to the side rail (> 880 px); under BAR_MQ the CSS hides it and the
   // top row's 交卷 / 完成 button takes its place
   const finishBtn = h('button', { class: 'btn primary', type: 'button', 'data-focus': 'rail-submit', onclick: () => void submit() }, finishLabel);
@@ -559,7 +581,7 @@ function syncTopH(): void {
   document.documentElement.style.setProperty('--top-h', `${px}px`);
 }
 
-/** Keyboard (and the PHONE watcher of --top-h): ← → switch questions, A–H pick an answer, M flags. Holding a key does not repeat; ignored while a dialog is open or an input is focused. */
+/** Keyboard (and the PHONE watcher of --top-h): ← → switch questions, A–H pick an answer, Shift+A–H cross an option out, M flags. Holding a key does not repeat; ignored while a dialog is open or an input is focused. */
 export function installQuizKeys(): void {
   // A phone turned sideways (or a window resized across the PHONE line) changes the pinned row's height: --top-h follows
   installSheetListeners();
@@ -594,7 +616,8 @@ export function installQuizKeys(): void {
     } else if (/^[a-hA-H]$/.test(e.key) && q.kind !== 'hotspot') {
       // pick() ignores a checked (locked) practice question; in a practice a pick only chooses, 核对答案 checks
       const k = e.key.toUpperCase();
-      if (q.options.some((o) => o.key === k)) pick(q, k);
+      if (!q.options.some((o) => o.key === k)) return;
+      if (e.shiftKey) toggleStrike(q, k); else pick(q, k); // v3.4: Shift+A-H crosses out
     }
   });
 }

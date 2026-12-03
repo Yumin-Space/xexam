@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Xexam API
-  version: "3.1"
+  version: "3.4"
   description: |
     The REST API of Xexam. The endpoints that existed in the legacy Python implementation behave as it did, and the Rust
     backend stays consistent with it (172 golden responses compared item by item, see tests/baseline/). The intentional
@@ -790,6 +790,10 @@ paths:
         (v0.7) `bank` is as the caller sees it. A target bank that now belongs to somebody else → 403
         `这个题库不是你上传的，只能更新或删除你自己上传的题库。`; nothing is written and the code is used up. A staged workbook
         with a question of the old three- or four-column layout → 400, the same message as at the upload; nothing is written.
+        (v3.4) `categoryId` (administrators) puts a new bank into that category; it is ignored for an update (but still checked).
+        Not an integer → 400 `请求的格式不对。`; from a non-administrator → 403 `只有管理员可以进行这个操作。`; an unknown category →
+        404 with `code` `banks.categoryNotFound`. All three are checked before the confirmation code, so the code is not used up.
+        A category deleted between the check and the write leaves the bank uncategorised. The response does not change.
       requestBody:
         required: true
         content:
@@ -799,6 +803,7 @@ paths:
               required: [token]
               properties:
                 token: { type: string }
+                categoryId: { type: integer, nullable: true, description: "(v3.4) Administrators only: the category of the new bank; missing or null = uncategorised" }
       responses:
         "200":
           description: The import result and the latest question bank
@@ -819,7 +824,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/ForbiddenBank" }
         "404":
-          description: "(v0.5) The target bank was deleted after the preview: nothing is written, the confirmation code is used up"
+          description: "(v0.5) The target bank was deleted after the preview: nothing is written, the confirmation code is used up. (v3.4) `banks.categoryNotFound`: the chosen category does not exist; nothing is written and the code stays valid"
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -2028,12 +2033,18 @@ paths:
       description: |
         One job per user (409 `ai.gen.busy`, `job` may be null). The daily quota counts one generation per job
         (429 `ai.gen.quota`). An AI-generated bank is never a source (422 `ai.gen.aiSource`). Section 5.7 of api.md.
+        (v3.4) `source` `scope` and `wrong` take an optional `categoryId` (administrators only) for the new bank; not a positive
+        integer, from a non-administrator, or with `source` `bank` → 400 `ai.badRequest`.
       x-access: AiUser
       requestBody:
         required: true
         content:
           application/json:
-            schema: { type: object, additionalProperties: true }
+            schema:
+              type: object
+              additionalProperties: true
+              properties:
+                categoryId: { type: integer, nullable: true, description: "(v3.4) Administrators only: the category of the new bank; missing or null = uncategorised" }
       responses:
         "200": { description: "OK, the job" }
         "401": { $ref: "#/components/responses/AiSignIn" }
@@ -2195,7 +2206,21 @@ paths:
         empty, 400 `ai.gen.badName` when too long or with control characters, 409 `ai.import.nameTaken` when a bank
         has that name (the job keeps waiting, nothing is created). Permission is checked again (403 `ai.gen.forbidden`
         when it was removed while the job waited). Declining or letting the preview expire costs nothing.
+        (v3.4) Optional `categoryId` (administrators only): the new bank goes into that category; not a positive integer, or
+        from a non-administrator → 400 `ai.badRequest` (the job keeps waiting).
       x-access: AiUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, name]
+              additionalProperties: false
+              properties:
+                id: { type: integer }
+                name: { type: string }
+                categoryId: { type: integer, nullable: true, description: "(v3.4) Administrators only: the category of the new bank; missing or null = uncategorised" }
       responses:
         "200": { description: OK }
         "401": { $ref: "#/components/responses/AiSignIn" }
@@ -3594,6 +3619,10 @@ paths:
         option 300, explanation 1200 characters (file questions: 2000, 400, 1500); 3 to 6 options (file questions 2 to 8); `answer` is
         sorted distinct letters among the options. One bank per `job`: a repeated call returns the existing bank with `created:
         false`. Refusals are HTTP 200 `{"ok": false, "reason"}`: `user` (unknown user or wrong stamp), `notAllowed`.
+        (v3.4) One optional key, `categoryId` (a positive integer or null; anything else is 400), sent only when a category was
+        chosen, after `questions`: used only for a new bank of an administrator (an existing bank of the job is not moved); a
+        category that no longer exists leaves the bank uncategorised. A backend older than v3.4 refuses the key with 400; the AI
+        service then sends the call again without it.
       requestBody:
         required: true
         content:
@@ -3633,6 +3662,7 @@ paths:
                       options: { type: array, items: { $ref: "#/components/schemas/InternalGenTri" } }
                       answer: { type: array, items: { type: string }, description: "Sorted distinct letters A, B, ..." }
                       explanation: { $ref: "#/components/schemas/InternalGenTri" }
+                categoryId: { type: integer, minimum: 1, nullable: true, description: "(v3.4) Optional: the category of a new bank of an administrator" }
       responses:
         "200":
           description: "`ok: true` with the bank, or `ok: false` with a `reason`"

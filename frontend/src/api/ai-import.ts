@@ -94,9 +94,10 @@ export function uploadImport(
   });
 }
 
-/** `POST /api/ai/import/confirm {id, name}`: the job goes on writing under that bank name (API-U7, A-OWNER-57) */
-export async function confirmImport(id: number, name: string): Promise<UploadAnswer> {
-  const body = await postJson<Record<string, unknown>>('/api/ai/import/confirm', { id, name });
+/** `POST /api/ai/import/confirm {id, name[, categoryId]}`: the job goes on writing under that bank name (API-U7, A-OWNER-57);
+ *  v3.4: an administrator may add the category of the new bank (only a number is sent) */
+export async function confirmImport(id: number, name: string, categoryId: number | null = null): Promise<UploadAnswer> {
+  const body = await postJson<Record<string, unknown>>('/api/ai/import/confirm', categoryId == null ? { id, name } : { id, name, categoryId });
   const job = jobOf(body['job']);
   const gen = genStatusOf(body['gen']);
   if (!job || !gen) throw new ApiError('unexpected', 200);

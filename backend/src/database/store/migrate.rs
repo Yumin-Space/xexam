@@ -118,7 +118,7 @@ use super::super::schema::{
     V10_COLUMNS, V11_REBUILDS, V11_USERS_UID_INDEX, V12_COLUMNS, V12_DISPLAY_NAME_INDEX,
     V13_BANK_COLUMNS, V13_BANK_INDEX, V13_DROP_INDEXES, V13_EXTRA_INDEXES, V13_EXTRA_INDEX_NAMES,
     V13_SESSION_COLUMNS, V13_SESSION_INDEX, V2_COLUMNS, V3_COLUMNS, V4_COLUMNS, V5_COLUMNS,
-    V6_COLUMNS, V7_COLUMNS, V8_COLUMNS, V9_COLUMNS,
+    V6_COLUMNS, V7_COLUMNS, V8_COLUMNS, V8_HEAL_INDEXES, V8_HEAL_INDEX_NAMES, V9_COLUMNS,
 };
 use super::super::timefmt::{local_file_stamp, Clock};
 use super::{banks, get_meta, run_tx, users};
@@ -1143,11 +1143,27 @@ pub(super) fn needs_v1_schema(c: &Connection) -> Result<bool, DbError> {
     ))
 }
 
+/// How many of the indexes `names` the file lacks. Read-only.
+fn missing_indexes(c: &Connection, names: &[&str]) -> Result<i64, DbError> {
+    let list = names
+        .iter()
+        .map(|n| format!("'{n}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let present: i64 = c.query_row(
+        &format!("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ({list})"),
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(i64::try_from(names.len()).unwrap_or(i64::MAX) - present)
+}
+
 /// Every-open checks of a schema-11 file (read-only first; a write only when something needs fixing, so an up-to-date file
 /// stays byte-identical):
 /// - `stats` / `settings` re-created by an older version after a rollback (v1.9 runs the v1 `SCHEMA` on every open): dropped
 ///   when empty, kept (and reported) when they hold rows;
-/// - `idx_users_uid` missing: created once no non-empty stamp is shared; while some are, the count is reported.
+/// - `idx_users_uid` missing: created once no non-empty stamp is shared; while some are, the count is reported;
+/// - (schema 13) a missing v3.1 extra index, and (v3.4) a missing v8 activity index ([`V8_HEAL_INDEXES`]): added.
 ///
 /// No full `foreign_key_check` here: its cost grows with `attempt_items`, and enforcement keeps new orphans out.
 fn post_checks(c: &Connection, report: &mut MigrationReport) -> Result<(), DbError> {
@@ -1186,17 +1202,17 @@ fn post_checks(c: &Connection, report: &mut MigrationReport) -> Result<(), DbErr
         }
         // The v3.1 review indexes came after some databases were already stamped 13 (development builds): add any
         // that is missing (`IF NOT EXISTS`, so a complete database is left alone)
-        let names = V13_EXTRA_INDEX_NAMES.map(|n| format!("'{n}'")).join(",");
-        let missing: i64 = c.query_row(
-            &format!(
-                "SELECT {} - COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ({names})",
-                V13_EXTRA_INDEX_NAMES.len()
-            ),
-            [],
-            |r| r.get(0),
-        )?;
-        if missing > 0 {
+        if missing_indexes(c, &V13_EXTRA_INDEX_NAMES)? > 0 {
             run_tx(c, |c| Ok(c.execute_batch(V13_EXTRA_INDEXES)?))?;
+        }
+    }
+    // v3.4: the v8 activity indexes a pre-release v1.3 build may have left out (activity retention names
+    // `idx_activity_prune` in `INDEXED BY`). A failure here only slows the log down, so it is reported and the open goes on.
+    if table_exists(c, "activity_log")? && missing_indexes(c, &V8_HEAL_INDEX_NAMES)? > 0 {
+        if let Err(e) = run_tx(c, |c| Ok(c.execute_batch(V8_HEAL_INDEXES)?)) {
+            tracing::warn!(
+                "could not add the missing activity log indexes ({e}); activity retention runs without them"
+            );
         }
     }
     if table_exists(c, "users")? && has_column(c, "users", "uid")? {

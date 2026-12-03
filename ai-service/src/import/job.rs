@@ -60,6 +60,8 @@ pub struct ImportJob {
     pub pending: Option<OwnedSemaphorePermit>,
     /// The caller's address and browser (for the activity event only)
     pub client: crate::identity::ClientInfo,
+    /// v3.4: the category an administrator chose at the confirm step (read back after the confirm)
+    pub category: Option<i64>,
 }
 
 /// Starts the runner (the row is queued, phase reading).
@@ -295,6 +297,11 @@ async fn run_import(
                 job.name = n.to_string();
             }
         }
+        job.category = row
+            .payload
+            .get("categoryId")
+            .and_then(Value::as_i64)
+            .filter(|c| *c > 0);
     }
     // 4. writing: a job place (FIFO), then the batch loop
     let Some(place) = wait_for_place(&app, &mut cancel).await else {
@@ -518,6 +525,7 @@ async fn run_import(
         goal,
         &job.at,
         &questions,
+        job.category,
     );
     match create_bank(&app, &ctx.cancel, &payload).await {
         Ok(reply) => {

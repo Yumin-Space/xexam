@@ -79,6 +79,7 @@ npm test               # （从 v2.7 起包括 src/*.test.ts 文件，即路由�
                        # 设置缓存、事件流解析、AI 对话的状态、回答的 Markdown、记忆的请求、
                        # AI 设置的规则（包括连接原因和模型种类）、AI 状态、徽章状态、用户管理的 AI+ 功能规则、路由（`#/ai/<id>`、`#/ai/new`）、界面文字目录（所有者的措辞决定里的确切用词）、服务器提示的翻译、更新日志解析，以及 v0.9 的 AI+ 学习功能（谁看到哪个控件、一个回答的状态、带假定时器和假传输层的引擎、弹出框的规则、请求的构造、焦点目标、会话 key）
                        # 从 v3.3 起也包括 src/utils/*.test.ts；安装后应用的导航：返回深度、一次返回、滑动目标和返回键（domain/app-nav），滑动的计算（domain/edge-swipe），按 HTML 规范模拟 CloseWatcher 的 Android 返回栈和外来历史条目的守卫（state/app-back），导航模式的判断（utils/app-mode）
+                       # 从 v3.4 起也包括划掉的选项（domain/strike：切换、暂存会话的读写）和它的点按区域（domain/strike-hit），分类规则（domain/categories：名称、选项列表、来源题库共同的分类），分类选择框（components/category-picker），以及 v3.4 分类文字的三种语言
 npm run build          # 类型检查 + vite build → dist/
 npm run dev            # http://127.0.0.1:5173，/api 代理到 http://127.0.0.1:8765，/api/ai/ 代理到 http://127.0.0.1:8766
 ```

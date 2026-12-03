@@ -6,6 +6,7 @@ import { kindOf } from '../domain/attempt.ts';
 import { readTimedFields, writeTimedFields, UNTIMED, type TimedFields } from '../domain/exam-timer.ts';
 import { stateOf, type Answer } from '../domain/grading.ts';
 import type { Lang } from '../domain/language.ts';
+import { readStrikes, writeStrikes, type Strikes } from '../domain/strike.ts';
 import { paths, sessionKey, storageOwner } from './storage-keys.ts';
 
 /** The key of the signed-in user's saved exam (null when nobody is signed in) */
@@ -36,6 +37,8 @@ export interface SavedSession {
   timed: TimedFields;
   /** v2.6: the wanted question language of the session; null = none saved (a save from before v2.6): the caller uses the default */
   lang: Lang | null;
+  /** v3.4: the crossed-out options per question (empty = none; a save from before v3.4 has none) */
+  strikes: Strikes;
 }
 
 export interface SessionToSave {
@@ -54,6 +57,8 @@ export interface SessionToSave {
   timed?: TimedFields;
   /** v2.6: the session's wanted question language */
   lang?: Lang;
+  /** v3.4: the crossed-out options per question */
+  strikes?: Strikes;
 }
 
 const MODES: readonly string[] = ['all', 'weak', 'retry'];
@@ -70,6 +75,7 @@ export function newSessionKey(): string {
 export function saveSession(se: SessionToSave): void {
   const k = key();
   if (!k) return;
+  const st = writeStrikes(se.strikes ?? {}, se.checked);
   try {
     localStorage.setItem(k, JSON.stringify({
       v: 1, ids: se.qs.map((q) => q.id), answers: se.answers, flags: [...se.flags],
@@ -81,6 +87,8 @@ export function saveSession(se: SessionToSave): void {
       // v1.1 (still format v1: older versions ignore the keys): limit / warned / timeUp of a timed exam, nothing otherwise
       // v2.6 (still format v1: older versions ignore the key)
       ...(se.lang ? { lang: se.lang } : {}),
+      // v3.4 (still format v1: older versions ignore the key): crossed-out options, left out when there are none
+      ...(st ? { strikes: st } : {}),
       ...(se.kind === 'exam' ? writeTimedFields(se.timed ?? UNTIMED) : {}),
     }));
   } catch {
@@ -198,5 +206,6 @@ export function loadSaved(bank: Bank | null): SavedSession | null {
     checked,
     timed: kind === 'exam' ? readTimedFields(d) : { ...UNTIMED },
     lang: typeof d.lang === 'string' && LANGS.includes(d.lang) ? (d.lang as Lang) : null,
+    strikes: readStrikes(d.strikes, qs, answers, checked),
   };
 }

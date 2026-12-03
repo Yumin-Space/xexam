@@ -6,6 +6,7 @@ import { aiControlView, type ControlContext, type ControlView } from '../domain/
 import {
   checkName, cardJobs, genCount, genView, NAME_MAX_HOME, placeholderOf, runningLine, stampText, waitingNow, type GenMode, type GenViewState,
 } from '../domain/ai-gen.ts';
+import { commonCategory } from '../domain/categories.ts';
 import { masterStreakOf, inNotebook } from '../domain/grading.ts';
 import { jobReasonText } from '../i18n/errors.ts';
 import { localeTag, t, tn, uiLang, type MsgKey } from '../i18n/index.ts';
@@ -19,6 +20,7 @@ import { h } from '../utils/dom.ts';
 import { PHONE_MQ, matches } from '../utils/media.ts';
 import { toast } from '../utils/toast.ts';
 import { fileCard } from './ai-import.ts';
+import { categoryPicker, pickerAllowed, type CategoryPicker } from './category-picker.ts';
 import { tokenFigures } from '../domain/usage-bars.ts';
 import { iconButton, shortLabel, withReason } from './icon-button.ts';
 import { tipEl } from './tooltip.ts';
@@ -89,8 +91,18 @@ export async function startScopeGeneration(mode: 'scope' | 'wrong', scope: Reado
     value: t(mode === 'wrong' ? 'aigen.name.wrong' : 'aigen.name.scope', { time: stampText(new Date()) }), 'aria-describedby': 'gen-name-hint',
   });
   const hint = h('p', { class: 'dim gen-hint', id: 'gen-name-hint' }, t('aigen.dlg.nameHint', { max: NAME_MAX_HOME }));
+  // Administrators only: the new bank goes into a category (pre-set to the one the source banks share)
+  let picker: CategoryPicker | null = null;
+  if (pickerAllowed()) {
+    const ids = [...new Set(nonAiScope(scope).map((s) => s.bank))];
+    const c = commonCategory(ids, S.banks, S.categories);
+    const catName = c.id != null ? S.categories.find((x) => x.id === c.id)?.name : undefined;
+    const catHint = catName != null ? t('aigen.dlg.catSame', { name: catName }) : c.mixed ? t('aigen.dlg.catMixed', { none: t('banks.cat.none') }) : undefined;
+    picker = categoryPicker({ id: 'gen-cat', initial: c.id, ...(catHint ? { hint: catHint } : {}) });
+  }
   const content = h('div', { class: 'gen-form' },
     h('label', { for: 'gen-name', class: 'gen-label' }, t('aigen.dlg.name')), input, hint,
+    ...(picker ? [picker.el] : []),
     h('p', { class: 'gen-quota' }, quotaLine(gen)));
   await formDialog({
     title: t(mode === 'wrong' ? 'aigen.dlg.wrongTitle' : 'aigen.dlg.scopeTitle'),
@@ -101,7 +113,8 @@ export async function startScopeGeneration(mode: 'scope' | 'wrong', scope: Reado
       if (!c.ok) return t(c.error === 'empty' ? 'aigen.dlg.nameEmpty' : c.error === 'long' ? 'aigen.dlg.nameLong' : 'aigen.dlg.nameBad', { max: NAME_MAX_HOME });
       const sheets = nonAiScope(scope);
       if (sheets.length === 0) return t('aigen.why.noScope');
-      return startGeneration({ source: mode, sheets, name: c.name });
+      const cat = picker?.value() ?? null;
+      return startGeneration({ source: mode, sheets, name: c.name, ...(cat != null ? { categoryId: cat } : {}) });
     },
   });
 }

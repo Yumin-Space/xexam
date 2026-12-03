@@ -334,6 +334,12 @@ ai-service 对自己的数据库也这样做：v0.9 的 ai-service 第一次启�
 
 升级后，`/api/info` 显示你拉取的镜像版本（本版本为 `"version": "1.1"`）。以后再启动不会再迁移；没有剩下要下架的旧格式题目时，下架这一步也什么都不写。**回退**就是恢复 `backups/` 里的副本，然后运行较早的镜像（从 v0.9 回到 v0.8，只有 AI 数据库需要它的副本：v0.8 的后端会原样打开 schema 6 的主数据库，而 v0.8 的 ai-service 会拒绝 schema 3 的 AI 数据库，恢复时 AI 在升级之后写的一切都会丢失）；除了应急，不要在迁移过的数据库上长时间运行较早的版本。具体的命令见 [migration.md](migration.md)；背景见 [database.md](database.md) 第 6 节。
 
+### v3.4 注意事项：三个镜像一起升级
+
+- **三个镜像用同一个版本**：`xexam-frontend`、`xexam-backend`、`xexam-ai-service` 要拉取并启动同一个版本（`docker compose pull && docker compose up -d` 就是这样）。v3.4 没有表结构变更，也没有新变量。
+- **新的 ai-service 配旧后端**：管理员在 AI 导入或 AI 出题时选的分类会随新题库一起发给后端。v3.4 之前的后端会拒绝这个键，ai-service 随后写一行 INFO 日志，去掉这个键再保存一次，题库会建在未分类下。要保留所选分类，请同时升级后端。
+- **早期版本留下的数据库的活动日志**：如果 v3.1.1 到 v3.3 的后端日志里出现过带 `no such index: idx_activity_prune` 的 `activity log retention failed`，说明这个数据库缺少这个索引。v3.4 第一次启动时会补上所有缺少的活动日志索引（表结构不变，也不写备份副本），每小时的清理重新运行：第一次清理可能一次删除很多行，即超出 50 万行上限的行和 90 天前被拒绝的登录记录（日志里是 `activity log: removed <n> old rows`）。见 [database.md](database.md) 第 6.6 节。
+
 ### v1.1 注意事项：导入上传、内存与设置
 
 - **上传路由**：Nginx 只在 `/api/ai/import/upload` 上接受最大 20 MB 的正文，`/api/ai/` 的其余部分仍保持较小的限制。前面的反向代理也必须在该路径上允许相同的大小，否则上传会在到达 Xexam 之前被以 413 拒绝。

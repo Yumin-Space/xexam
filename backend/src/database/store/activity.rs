@@ -458,15 +458,26 @@ impl Store {
                 break;
             }
         }
+        // `INDEXED BY` keeps the count on the partial index, but it is a hard error when the index is missing (the open heals
+        // it; should that have failed, the count still runs, just slower, and the cap and refused rules below still apply)
+        let count_sql = {
+            let g = self.lock();
+            let has_prune: bool = g.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_activity_prune')",
+                [],
+                |r| r.get(0),
+            )?;
+            if has_prune {
+                "SELECT COUNT(*) FROM activity_log INDEXED BY idx_activity_prune WHERE action <> 'auth.signin'"
+            } else {
+                "SELECT COUNT(*) FROM activity_log WHERE action <> 'auth.signin'"
+            }
+        };
         loop {
             let n = {
                 let g = self.lock();
                 run_tx(&g, |c| {
-                    let count: i64 = c.query_row(
-                        "SELECT COUNT(*) FROM activity_log INDEXED BY idx_activity_prune WHERE action <> 'auth.signin'",
-                        [],
-                        |r| r.get(0),
-                    )?;
+                    let count: i64 = c.query_row(count_sql, [], |r| r.get(0))?;
                     let excess = count.saturating_sub(cap).clamp(0, BATCH);
                     if excess == 0 {
                         return Ok(0);

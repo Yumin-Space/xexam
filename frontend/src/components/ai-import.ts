@@ -6,6 +6,7 @@ import { awaitsConfirm, acceptFile, ACCEPT, cardLines, confirmText, fmtSize, imp
 import { jobReasonText } from '../i18n/errors.ts';
 import { localeTag, t, tn, type MsgKey } from '../i18n/index.ts';
 import { aiGenStatus } from '../state/ai.ts';
+import { categoryPicker, pickerAllowed } from './category-picker.ts';
 import { cancelJob, confirmJob, currentUpload, onConfirmDue, scrollToCard, startUpload, subscribeGen, type UploadView } from '../state/ai-gen.ts';
 import type { GenJob } from '../types/api.ts';
 import { NAME_MAX_BANK } from '../domain/ai-gen.ts';
@@ -135,6 +136,9 @@ function openConfirm(job: GenJob): void {
   const need = h('p', { class: 'fld-hint gen-cfm-need', id: needId });
   const err = h('p', { class: 'err gen-cfm-err', role: 'alert', hidden: '' });
   const go = h('button', { type: 'button', class: 'btn primary ai', onclick: () => void submit() }, t('aigen.imp.card.import'));
+  const picker = pickerAllowed()
+    ? categoryPicker({ id: 'gen-cfm-cat-' + job.id, initial: null, hint: t('banks.catpick.hintNew'), onChange: () => { err.hidden = true; } })
+    : null;
   let busy = false;
   const sync = (): void => {
     const v = name.value.trim();
@@ -144,13 +148,14 @@ function openConfirm(job: GenJob): void {
     const off = bad !== '' || busy;
     go.disabled = off;
     go.setAttribute('aria-disabled', off ? 'true' : 'false');
+    picker?.setDisabled(busy);
     err.hidden = true;
   };
   async function submit(): Promise<void> {
     if (go.disabled) return;
     busy = true;
     sync();
-    const problem = await confirmJob(job, name.value.trim());
+    const problem = await confirmJob(job, name.value.trim(), picker?.value() ?? null);
     busy = false;
     if (problem == null) {
       d.close('ok');
@@ -168,6 +173,7 @@ function openConfirm(job: GenJob): void {
       ...countsEl(m.counts),
       h('p', null, tn(m.bodyKey, m.n, m.params)),
       h('div', { class: 'fld' }, h('label', { class: 'fld-l', for: nameId }, t('aigen.imp.cfm.nameLabel')), name, need),
+      ...(picker ? [picker.el] : []),
       err,
       h('p', { class: 'dim' }, note),
       h('div', { class: 'acts' },

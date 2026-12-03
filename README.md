@@ -71,8 +71,8 @@ The repository contains **no questions**. Xexam only provides the tools to impor
 
 | | |
 |---|---|
-| Current version | **v3.3** (see the [changelog](docs/en/changelog.md) or the repository's [Releases](../../releases) page; in the app: menu → **Xexam v3.3**) |
-| Images | Three, on Docker Hub (public, no login needed): `docker.io/yuminspace/xexam-frontend`, `docker.io/yuminspace/xexam-backend` and `docker.io/yuminspace/xexam-ai-service`, with tags `latest` / `v3.3` / `sha-<commit>` (the `sha-` tags are for troubleshooting). Mirror: `ghcr.io/yumin-space/xexam-frontend`, `ghcr.io/yumin-space/xexam-backend` and `ghcr.io/yumin-space/xexam-ai-service` (private, same tags) |
+| Current version | **v3.4** (see the [changelog](docs/en/changelog.md) or the repository's [Releases](../../releases) page; in the app: menu → **Xexam v3.4**) |
+| Images | Three, on Docker Hub (public, no login needed): `docker.io/yuminspace/xexam-frontend`, `docker.io/yuminspace/xexam-backend` and `docker.io/yuminspace/xexam-ai-service`, with tags `latest` / `v3.4` / `sha-<commit>` (the `sha-` tags are for troubleshooting). Mirror: `ghcr.io/yumin-space/xexam-frontend`, `ghcr.io/yumin-space/xexam-backend` and `ghcr.io/yumin-space/xexam-ai-service` (private, same tags) |
 | CPU architecture | `linux/amd64`, `linux/arm64` (the right one is picked automatically under the same tag) |
 | Port | `8765` (bound to the local machine only by default) |
 | License | [MIT](LICENSE) |
@@ -97,7 +97,7 @@ The repository contains **no questions**. Xexam only provides the tools to impor
 - **Exams**: nothing is scored until you submit. Then you see your score and each wrong question (or all of them) with your answer, the correct answer, the explanation and the memory aid. You can jump between questions, mark them to revisit, and save and exit to continue later.
 - **Practice**: every answer is checked right away and shows the correct answer and the explanation; since v3.0 a right answer sprays confetti and a wrong one leaves two claw marks (**Answer effects** in Settings, on by default).
 - **Your own question banks**: every Excel workbook you import is its own bank, and each worksheet a group of questions you can pick. Workbooks use the six-column layout: the question and the answer in English, and if you like in Chinese and Japanese too. A preview shows what an import will change before anything is saved.
-- **Question bank categories** (v3.1): administrators group the banks in one-level categories (add, rename, reorder, move banks). The pickers, the filters and the bank access of users show the groups; without categories nothing looks different.
+- **Question bank categories** (v3.1): administrators group the banks in one-level categories (add, rename, reorder, move banks; since v3.4 one bank at a time with **Move…**, and the category of a new bank is chosen where it is created: the Excel import, AI import and AI questions). The pickers, the filters and the bank access of users show the groups; without categories nothing looks different.
 - **Three languages**: the interface in English, Chinese or Japanese, and every question, answer and explanation switchable between **English**, **中文** and **日本語**.
 - **Study records and a wrong-answer notebook**: every exam and practice is kept with its answers; questions you got wrong stay in the notebook until you answer them right twice in a row.
 - **Several people, one Xexam**: everyone signs in and has their own records and settings. Administrators decide who sees which question bank and who may import banks (bank managers), and can follow the **System log**.
@@ -107,6 +107,7 @@ The repository contains **no questions**. Xexam only provides the tools to impor
 - **AI question banks** (for users with the **AI+ feature** and the matching features): **AI questions** writes a new bank of 20 questions, in English, Chinese and Japanese with answers and explanations, from the banks you tick; **AI wrong-answer drill** writes 20 new questions from the questions you got wrong; **AI import** reads a PDF, Word, Excel, PowerPoint, Markdown, TXT or CSV file: the questions in it become a bank (up to 100 by default), and study material becomes 20 questions written from it. The file is read in memory and never stored. Every AI bank carries an **AI+** badge that says where it came from.
 - **Notifications and install** (v3.1): install Xexam on your phone (a guide on Home walks you through it; iPhone needs iOS 16.4 or later) and get a reminder when a practice or exam stays unfinished, news when a bank you use is new or updated, and a note when Xexam was updated. Each kind is sent only within its sending hours, in your time zone (v3.2; reminders from 08:00 to 24:00 by default). They need the `https` address of Xexam and the xexam-ai-service container. Administrators get a **User notifications** tab in User management with two switches, **Notifications** (the whole feature) and **Require notifications** (installed phone apps ask for permission first); administrators are never restricted.
 - **An app, not a browser tab** (v3.3): installed on a phone, tablet or computer, Xexam keeps one page history and goes back one level at a time: a swipe from the left edge on the drill-down pages on iPhone and iPad, the back button on Android (it closes what is open first; in an exam or practice it saves and exits), Alt+Left / Cmd+[ or the mouse's back button in a desktop window. No browser forward and no rubber-band bounce.
+- **Cross out options** (v3.4): in exams and practice, the small blue **ab** at the end of each option of a single- or multiple-choice question crosses that option out; tap it again to bring it back (`Shift`+`A`–`H` on a keyboard). It is only your own mark: not an answer, not graded, and kept with **Save and exit**.
 - **Phones first**: every page works at phone width without sideways scrolling, with icon buttons that show their name on press and hold, touch targets of at least 44 px, a centred footer line with the project link, and the questions and answers getting most of the space. Desktop pages are centred on wide screens.
 
 How each page works, the AI help in practice and results, AI Chat and AI settings, the Excel format and the import rules: [docs/en/usage.md](docs/en/usage.md).
@@ -142,7 +143,7 @@ This pulls the three images and starts **three containers**: `xexam-frontend` (N
 | Action | Command |
 |---|---|
 | Update to the latest version | `docker compose pull`, then `docker compose up -d` (read [Upgrading](#upgrading) first) |
-| Pin to a specific version | Change `:latest` to `:v3.3` for all three images in `docker-compose.yml`, then run `docker compose up -d` |
+| Pin to a specific version | Change `:latest` to `:v3.4` for all three images in `docker-compose.yml`, then run `docker compose up -d` |
 | Check status | `docker compose ps` (all three containers should be `healthy`) |
 | Stop / start again | `docker compose stop` / `docker compose start` |
 | View logs | `docker compose logs -f backend` and `docker compose logs -f ai-service` (administrators can also open **System log** in the menu; it shows the AI service's lines too) |

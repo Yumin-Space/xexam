@@ -20,6 +20,7 @@ import {
   type EndKind, type TimedFields,
 } from '../domain/exam-timer.ts';
 import { completes, percentOf } from '../domain/grading.ts';
+import { canStrike, strikeToggle, withoutQuestion, withStrike } from '../domain/strike.ts';
 import { finalResults, isLocked, listNumbers, openCount, openNumbers } from '../domain/practice.ts';
 import { t, tn } from '../i18n/index.ts';
 import { errorText } from '../i18n/errors.ts';
@@ -94,6 +95,7 @@ export function persistSession(): void {
   persist({
     qs: se.qs, answers: se.answers, flags: se.flags, idx: se.idx, elapsedSeconds: elapsed(), mode: se.mode, sheets: se.sheets,
     kind: se.kind, checked: se.checked, key: se.key, startedAt: se.startedAt, timed: timedOf(se), lang: se.lang,
+    strikes: se.strikes,
   });
   // v3.1: tell the server there is an unfinished session (it sends the reminders); `timeLeft` only for a timed exam
   noteSaved({
@@ -112,6 +114,7 @@ function sessionOf(sv: SavedSession): Session {
     qs: sv.qs, answers: sv.answers, flags: sv.flags, idx: sv.idx, base: sv.elapsed, t0: Date.now(), mode: sv.mode, sheets: sv.sheets,
     kind: sv.kind, checked: sv.checked, key: sv.key, startedAt: sv.startedAt,
     limit: sv.timed.limit, warned: sv.timed.warned, timeUp: sv.timed.timeUp,
+    strikes: sv.strikes,
     // A save from before v2.6 has no language: it starts from the default
     lang: sv.lang ?? S.settings.questionLang,
   };
@@ -761,6 +764,7 @@ export function startSession(qs: Question[], mode: Mode, kind: AttemptKind = 'ex
     sheets: [...new Set(qs.map((q) => q.sheet))],
     kind, checked: new Set(), key: newSessionKey(), startedAt: Math.floor(Date.now() / 1000),
     limit: kind === 'exam' && opts.limit != null ? opts.limit : null, warned: false, timeUp: false,
+    strikes: {},
     // Every new session starts from the default question language (Settings); the quiz switch changes only the session
     lang: S.settings.questionLang,
   };
@@ -867,18 +871,38 @@ function scheduleAdvance(): void {
   }, ADVANCE_DELAY_MS);
 }
 
-export function pick(q: Question, key: string): void {
-  const se = S.session;
-  if (!se || timeIsUp(se) || isLocked(se.kind, se.checked, q.id)) return;
+/** The toggle + sort + delete-empty code of a pick; returns true when the key was added to the answer */
+function applyPick(se: Session, q: Question, key: string): boolean {
   let a = (se.answers[q.id] as string[] | undefined) ?? [];
   const adding = !a.includes(key);
   if (q.kind === 'single') a = adding ? [key] : [];
   else a = adding ? [...a, key].sort() : a.filter((k) => k !== key);
   if (a.length) se.answers[q.id] = a;
   else delete se.answers[q.id];
+  return adding;
+}
+
+export function pick(q: Question, key: string): void {
+  const se = S.session;
+  if (!se || timeIsUp(se) || isLocked(se.kind, se.checked, q.id)) return;
+  const adding = applyPick(se, q, key);
+  // v3.4: a key is never both picked and struck
+  if (adding) se.strikes = withStrike(se.strikes, q.id, key, false);
   syncQuiz();
   if (q.kind === 'single' && adding) scheduleAdvance();
   else cancelAdvance();
+}
+
+/** v3.4: crosses an option out or restores it (the user's own mark, not an answer). Crossing the picked option un-picks it
+ *  through the same code as pick(); never advances. */
+export function toggleStrike(q: Question, key: string): void {
+  const se = S.session;
+  if (!se || timeIsUp(se) || isLocked(se.kind, se.checked, q.id) || !canStrike(q) || !q.options.some((o) => o.key === key)) return;
+  const { on, unpick } = strikeToggle(se.strikes, q.id, se.answers[q.id], key);
+  if (unpick) applyPick(se, q, key);
+  se.strikes = withStrike(se.strikes, q.id, key, on);
+  cancelAdvance();
+  syncQuiz();
 }
 
 export function pickItem(q: Question, i: number, j: number): void {
@@ -904,6 +928,7 @@ export function checkAnswer(q: Question): void {
   const se = S.session;
   if (!se || timeIsUp(se) || se.kind !== 'practice' || se.checked.has(q.id) || !Array.isArray(se.answers[q.id])) return;
   se.checked.add(q.id);
+  se.strikes = withoutQuestion(se.strikes, q.id);
   cancelAdvance();
   persistSession();
   // Keep the page where it is: the feedback opens under the options, where the eyes already are

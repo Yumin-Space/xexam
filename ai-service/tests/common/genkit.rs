@@ -39,6 +39,8 @@ pub struct GenBackend {
     pub create_refusal: Option<String>,
     /// Answer create with HTTP 500
     pub create_down: bool,
+    /// Answer create with HTTP 400 when the body carries `categoryId` (a v3.3 backend)
+    pub refuse_category: bool,
     pub banks_by_job: HashMap<String, (i64, String)>,
     pub next_bank: i64,
     pub check_refusal: Option<String>,
@@ -299,6 +301,9 @@ pub fn answer(s: &mut BackendState, path: &str, body: &Value) -> Result<Value, u
         "/internal/ai/gen/create" => {
             if s.gen.create_down {
                 return Err(500);
+            }
+            if s.gen.refuse_category && body.get("categoryId").is_some() {
+                return Err(400);
             }
             if let Some(r) = &s.gen.create_refusal {
                 return Ok(refusal(r));

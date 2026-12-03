@@ -337,6 +337,27 @@ CREATE TABLE IF NOT EXISTS system_settings (
 );
 "#;
 
+/// v3.4 healing: the non-unique `activity_log` indexes of [`MIGRATE_V8_TABLES`], each line copied verbatim (a test keeps them
+/// equal, so a healed index has the same SQL text as a fresh one). The v8 step runs only for `from < 8` and no later step
+/// rebuilds `activity_log`, so a file a pre-release v1.3 build upgraded to v8 before `idx_activity_prune` existed never got it;
+/// `post_checks` runs this on a file stamped 11 or later that lacks any of them. `MIGRATE_V8_TABLES` itself stays as it is,
+/// so fresh and normally upgraded files keep their object order; a healed index lands at the end of the affected file's
+/// `sqlite_master` only. The unique `idx_activity_src` is left out: no file lacking it is known, and a unique index could
+/// not be added over duplicate rows.
+pub const V8_HEAL_INDEXES: &str = "
+CREATE INDEX IF NOT EXISTS idx_activity_ts     ON activity_log(ts);
+CREATE INDEX IF NOT EXISTS idx_activity_user   ON activity_log(user_id, id);
+CREATE INDEX IF NOT EXISTS idx_activity_action ON activity_log(action, id);
+CREATE INDEX IF NOT EXISTS idx_activity_prune  ON activity_log(ts) WHERE action <> 'auth.signin';";
+
+/// The names of [`V8_HEAL_INDEXES`] (a test keeps both lists equal).
+pub const V8_HEAL_INDEX_NAMES: [&str; 4] = [
+    "idx_activity_ts",
+    "idx_activity_user",
+    "idx_activity_action",
+    "idx_activity_prune",
+];
+
 /// Index that needs `attempts.session_key` / `attempts.started_at` (schema v6): the lookup of the idempotent attempt save.
 pub const MIGRATE_V8_INDEXES: &str = "
 CREATE INDEX IF NOT EXISTS idx_attempts_session ON attempts(user_id, session_key) WHERE session_key IS NOT NULL;";

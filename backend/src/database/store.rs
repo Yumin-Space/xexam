@@ -1071,7 +1071,7 @@ impl Store {
         sheets: &[ParsedSheet],
         questions: &[Question],
     ) -> Result<Option<(Value, i64)>, DbError> {
-        self.apply_import_inner(None, target, filename, sheets, questions)
+        self.apply_import_inner(None, target, None, filename, sheets, questions)
     }
 
     /// [`Store::apply_import_for`] for the signed-in `viewer`: a bank it creates is owned by them, and updating an existing
@@ -1085,7 +1085,21 @@ impl Store {
         sheets: &[ParsedSheet],
         questions: &[Question],
     ) -> Result<Option<(Value, i64)>, DbError> {
-        self.apply_import_inner(Some(viewer), target, filename, sheets, questions)
+        self.apply_import_inner(Some(viewer), target, None, filename, sheets, questions)
+    }
+
+    /// [`Store::apply_import_as`] that also puts a **new** bank into `category` (v3.4, administrators only; ignored for an
+    /// update, the legacy bank and anyone else). A category that no longer exists leaves the bank uncategorised.
+    pub fn apply_import_placed(
+        &self,
+        viewer: &Viewer,
+        target: ImportTarget,
+        category: Option<i64>,
+        filename: &str,
+        sheets: &[ParsedSheet],
+        questions: &[Question],
+    ) -> Result<Option<(Value, i64)>, DbError> {
+        self.apply_import_inner(Some(viewer), target, category, filename, sheets, questions)
     }
 
     /// `actor`: the signed-in user (owner of a created bank; must manage an updated one), or `None` for an import without a
@@ -1094,6 +1108,7 @@ impl Store {
         &self,
         actor: Option<&Viewer>,
         target: ImportTarget,
+        category: Option<i64>,
         filename: &str,
         sheets: &[ParsedSheet],
         questions: &[Question],
@@ -1106,7 +1121,14 @@ impl Store {
                     Some(b) => b,
                     None => banks::create_bank(c, filename, true, &t, owner)?,
                 },
-                ImportTarget::New => banks::create_bank(c, filename, false, &t, owner)?,
+                ImportTarget::New => {
+                    let b = banks::create_bank(c, filename, false, &t, owner)?;
+                    if let (Some(cat), true) = (category, actor.is_some_and(|v| v.admin)) {
+                        // False = the category is gone: the bank stays uncategorised
+                        categories::place_new_bank(c, b.id, cat)?;
+                    }
+                    b
+                }
                 ImportTarget::Bank(id) => match banks::bank_by_id(c, id)? {
                     Some(b) => b,
                     None => return Ok(None),

@@ -387,7 +387,9 @@ flowchart LR
 其他回答：**413** `文件太大了（最大 20 MB）。…`；**400** 加上文件被拒绝的原因（不是 .xlsx、已损坏、解压后太大、解析时间太长、旧格式等）。
 
 ### `POST /api/import/confirm`
-可管理题库。请求体是 `{"token": "…"}`。
+可管理题库。请求体是 `{"token": "…"}`，或 *(v3.4)* `{"token": "…", "categoryId": <int>|null}`。
+
+- *(v3.4)* `categoryId`（管理员）把**新建**的题库放进这个分类；不带或为 `null` 时和以前一样进未分类。只有暂存的上传要新建题库时才用它（更新时题库的分类不变，但仍会检查这个值）。不是整数 → **400** `请求的格式不对。`；不是管理员却带了分类 → **403** `只有管理员可以进行这个操作。`；分类不存在（包括 0、负数和超出范围的数）→ **404** `{"error": "这个分类不存在（可能已被删除），请刷新页面后再试。", "code": "banks.categoryNotFound"}`。这三项检查都在查看确认码**之前**进行，所以不会用掉确认码：预览保留，管理员重新选择即可。因此，确认码已过期且分类也被删时，第一次得到的是 404，再确认一次才得到下面的 409。检查之后、写入之前分类被删的，新题库留在未分类，导入照常成功。带不带 `categoryId`，响应都一样。
 
 - 确认码是一个 128 位的随机数（22 个字符），**只能用一次**。它只能确认调用者自己待确认的上传：错误的确认码、别的用户的确认码或含非 ASCII 字符的确认码都当作「无效」，不会消耗待确认的内容；过期（或被丢掉）的预览无法找回。这些情况一律 → **409** `这次上传的预览已经过期或已被处理，请重新上传。`。
 - 导入在**一个事务**里完成：要么全部成功，要么题库保持不变（**500** `写入数据库失败，题库没有任何改动。`）。
@@ -1074,13 +1076,13 @@ data: {"chatId":12,"chatTitle":"2026-11-12 09:30","userMessageId":41,"assistantM
 
 | 路由 | 谁可以用 | 内容 |
 |---|---|---|
-| `POST /api/ai/gen/start` | 有 AI+ 且拥有出题功能与题库管理权限的用户 | 从勾选的题库或工作表（`source` 为 `scope`）、题库管理页，或从错题开始生成。每个用户同时只能有一个任务。 |
+| `POST /api/ai/gen/start` | 有 AI+ 且拥有出题功能与题库管理权限的用户 | 从勾选的题库或工作表（`source` 为 `scope`）、题库管理页，或从错题开始生成。每个用户同时只能有一个任务。*(v3.4)* `scope` 和 `wrong` 可带可选的 `categoryId`（`<int>` 或 `null`，仅管理员），作为新题库的分类；不是正整数、非管理员带了分类，或 `source` 为 `bank` 时带了 `categoryId`，都返回 400 `ai.badRequest`。 |
 | `GET /api/ai/gen/job` | 任务所有者 | 任务：状态、已出题数/目标、进度，失败时还有原因码和拒绝计数。 |
 | `POST /api/ai/gen/cancel` | 任务所有者 | 取消排队中或运行中的任务。 |
 | `POST /api/ai/gen/dismiss` | 任务所有者 | 隐藏已结束任务的卡片。 |
 | `GET /api/ai/admin/gen?limit=50` | 管理员 | 所有用户的近期任务（`limit` 为 1 到 200）。 |
 | `POST /api/ai/import/upload` | 有 AI+ 且拥有导入功能与题库管理权限的用户 | 原始正文，`Content-Type: application/octet-stream`（其他类型返回 415 `ai.badRequest`），文件名以 URL 编码放在 `X-Filename` 中。不超过 AI 设置中的文件上限。返回带预览的任务。文件识别期间，任务的 `read` 为 `{"done": n, "total": m}`（已读部分数/全部部分数；部分数确定之前为 `{0, 0}`），卡片上显示为 **正在识别 n/m 段**。失败 `ai.import.tooMuchText` 带有 `errorArg`：问题文件的最大字数（300 000 与 10 000 × (`recognizeMaxCalls` − 2) 中较小者），显示在提示中。至少有 3 行像题目的文件不再单独做分类调用，由最前面 2 段判断它是否是题目。 |
-| `POST /api/ai/import/confirm` | 任务所有者 | 确认预览。请求体 `{"id", "name"}`：`name` 是确认步骤里填写的题库名称（必填，去掉首尾空白；为空返回 400 `ai.import.nameEmpty`，太长或含控制字符返回 400 `ai.gen.badName`，已有同名题库返回 409 `ai.import.nameTaken`；任务继续等待，不创建任何内容）。再次检查权限；题库由后端创建；每日配额在此计入。 |
+| `POST /api/ai/import/confirm` | 任务所有者 | 确认预览。请求体 `{"id", "name"}`：`name` 是确认步骤里填写的题库名称（必填，去掉首尾空白；为空返回 400 `ai.import.nameEmpty`，太长或含控制字符返回 400 `ai.gen.badName`，已有同名题库返回 409 `ai.import.nameTaken`；任务继续等待，不创建任何内容）。*(v3.4)* 可选的 `categoryId`（`<int>` 或 `null`，仅管理员）：新题库放进这个分类；不是正整数，或非管理员带了分类，返回 400 `ai.badRequest`，任务继续等待。再次检查权限；题库由后端创建；每日配额在此计入。 |
 | `POST /api/ai/admin/free` | 管理员 | 管理员账户的自由模式。对象不是管理员时：409 `ai.freeAdminOnly`。 |
 | `POST /api/ai/admin/features` | 管理员 | 设置用户的功能权限：v2.5 及以前是六个键（`chat`、`hint`、`explain`、`summary`、`generate`、`import`），v2.6 起是**七个**（`assess` 在 `summary` 之后；对象必须正好包含这七个布尔值，否则 400 `ai.badRequest`）。管理员从不因每个用户的功能权限被拒绝。 |
 | `POST /api/banks/sheets/delete` | 题库管理（主应用） | 请求体 `{"id": <题库 ID>, "sheets": ["…"], "withRecords": true 或 false}`。删除可管理题库中的部分工作表。404 `MSG_BANK_NOT_FOUND`；列出全部工作表时 400 `MSG_SHEETS_ALL`（应改为删除整个题库）；AI 题库为 400 `MSG_AI_BANK_SHEETS`。 |
@@ -1090,6 +1092,8 @@ data: {"chatId":12,"chatTitle":"2026-11-12 09:30","userMessageId":41,"assistantM
 **功能键与上限。** `GET /api/ai/status` 与 `POST /api/ai/admin/features` 携带六个 `features` 键：`chat`、`hint`、`explain`、`summary`、`generate`、`import`。从 v1.3 到 v1.8 期间 `hint` 和 `explain` 是同一个开关；**从 v1.9 起六个全局开关互相独立**（只改其中一个的请求只改那一个；“用户管理”里每个用户的位仍然成对）。`GET` 与 `POST /api/ai/admin/limits` 携带 36 个键（v1.9 增加了 `paceOn`、`paceRpm` 和 `paceTpm`，见 5.11 节）：v1.0 的十个，生成相关的键（`genPerDay`、`genAdminsExempt`、`genMinSource`、`genMinWrong`、`genBankSingle`、`genBankMulti`、`genWrongSingle`、`genWrongMulti`、默认 20000 的 `genCallTokens`（1000 到 250000 个 Token）、默认 15 的 `genMaxCalls`），默认 25 的 `importMaxCalls`、默认 20 的 `recognizeMaxCalls`（一个文件的识别步骤最多调用 AI 的次数）、`genRunning`、默认 20 的 `importMaxMb`，以及默认 100（1 到 300）的 `importMaxQuestions`。两个调用上限都是 8 到 40，对所有人生效，包括管理员。v1.3 的六个键：`callsAdminsExempt`（0 或 1，默认 1：管理员不受每用户调用上限限制，调用仍会记录）、`studyShare`（0 或 1，默认 1）、`studyShareDays`（7 到 3650，默认 180）、`genMaxChunks`（1 到 50，默认 8）、`summaryMaxItems`（10 到 70，默认 40）和 `dailyTokenBudget`（0 到 100000000，默认 0 = 关）。*(v2.6)* `features` 对象多了第七个键 `assess`（AI 学习评估，在 `summary` 之后；保存的 `features_off` 的第 64 位，所以每个已有用户和全局开关一开始都是开的），`admin/limits` 有 38 个键：v1.9 的 36 个，外加追加在末尾的 `assessPerDay`（0 到 50，默认 3）和 `assessAdminsExempt`（0 或 1，默认 1）。
 
 **内部路由**（`/internal/*`，后端与 ai-service 之间，需要令牌）：`/internal/ai/gen/source`、`/internal/ai/gen/seeds`、`/internal/ai/gen/create`（唯一接受 10 MiB 正文的路由；其他内部路由仍为 64 KiB）、`/internal/ai/gen/lookup`、`/internal/ai/import/check`。
+
+*(v3.4)* `/internal/ai/gen/create` 只接受一个可选键 `categoryId`（正整数或 `null`，其他值返回 400）。AI 服务只在选了分类时才发送它，放在 `questions` 之后。只有管理员的新题库才用它（其他用户的忽略；同一任务已有的题库不移动）；分类已不存在时题库留在未分类，并写一行带题库 id 的 INFO 日志。回复不变。v3.4 之前的后端会用 400 拒绝这个键：AI 服务随后去掉它，写一行 INFO 日志并立即重发，题库存为未分类。
 
 **日志。** 失败的生成或导入会以 ERROR 级别写入系统日志，包含原因码、拒绝计数、已用的模型调用次数以及用户名。日志从不包含题目文字、提示词、答案、密钥、网关地址或文件名。
 
@@ -1462,6 +1466,11 @@ Web 推送由 ai-service 投递。和位置查询一样，是 ai-service **来�
 
 - **变化**：`GET /api/users/push`（`kinds`）和 `POST /api/users/push-settings`（可选的 `kinds`；回答是 `{enabled, required, kinds}`；未知类型（包括 `test`）或无效的时间段返回 **400**）。
 - **不变**：其他所有路由、字段和消息。不改表结构：新的系统设置 `push.kind.<kind>.enabled` 和 `.window` 是 `system_settings` 里的行。
+
+### v3.4 的变化（相对 v3.3）
+
+- **变化**：`POST /api/import/confirm`、`POST /api/ai/import/confirm` 和 `POST /api/ai/gen/start`（`scope` 和 `wrong`）可以带可选的 `categoryId`，作为新题库的分类（仅限管理员）；分类不存在时，`POST /api/import/confirm` 在使用确认码之前返回 **404** `banks.categoryNotFound`。内部接口 `POST /internal/ai/gen/create` 也接受这个可选键。
+- **不变**：其他所有路由、字段和消息；这三个路由的回答。不改表结构。
 
 ## 8. 调用示例
 

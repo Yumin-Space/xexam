@@ -190,6 +190,8 @@ export default defineCatalog({
     'aigen.tooBig': 'This bank is too large (about {tokens} tokens). Select fewer sheets and try again.',
     'aigen.card.waiting': 'Waiting for the provider’s quota…',
     'aigen.err.providerDaily': 'The AI provider’s daily quota is used up, so the job stopped. Try again tomorrow or ask an administrator to change the model.',
+    'aigen.dlg.catSame': 'Pre-set to “{name}”, the category of the source banks.',
+    'aigen.dlg.catMixed': 'The source banks are in different categories, so “{none}” is pre-set.',
   },
   zh: {
     'aigen.bank.metaBank': 'AI 生成 · 来自「{from}」',
@@ -372,6 +374,8 @@ export default defineCatalog({
     'aigen.tooBig': '题库太大（约 {tokens} Token），请减少勾选的范围后再生成。',
     'aigen.card.waiting': '等待额度…',
     'aigen.err.providerDaily': 'AI 服务商今天的额度已用完，任务已停止。请明天再试，或请管理员更换模型。',
+    'aigen.dlg.catSame': '已预选来源题库所在的分类「{name}」。',
+    'aigen.dlg.catMixed': '来源题库分属不同分类，已预选「{none}」。',
   },
   ja: {
     'aigen.bank.metaBank': 'AI 作成 ·「{from}」から',
@@ -554,5 +558,7 @@ export default defineCatalog({
     'aigen.tooBig': '問題集が大きすぎます（約 {tokens} Token）。選択範囲を減らしてからもう一度お試しください。',
     'aigen.card.waiting': '利用枠の回復を待っています…',
     'aigen.err.providerDaily': 'AI プロバイダーの 1 日の利用枠を使い切ったため停止しました。明日もう一度試すか、管理者にモデルの変更を依頼してください。',
+    'aigen.dlg.catSame': '元の問題集の分類「{name}」を選んであります。',
+    'aigen.dlg.catMixed': '元の問題集の分類が異なるため、「{none}」を選んであります。',
   },
 });

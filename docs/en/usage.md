@@ -133,7 +133,7 @@ On **Exam & practice**, next to the number of questions and the shuffle option, 
 A timed exam shows the **time left** at the top of the page; an untimed exam and every practice show the time used, as before. **Save and exit**, closing the page or reloading it pauses the countdown, and the exam continues from the same second when you come back. When the time is up, the exam is submitted by itself, and its unanswered questions are **not completed**, exactly as with a submit by hand.
 
 
-![A timed exam on a desktop: the time left (37:10) at the top right next to Save and exit, and the answer sheet with Answered 2/12 and Finish exam](screenshots/desktop-22-timed-exam.png)
+![A timed exam on a desktop: the time left (37:10) at the top right next to Save and exit, and the answer sheet with Answered 2/7 and Finish exam](screenshots/desktop-22-timed-exam.png)
 
 ## 4. The exam page
 
@@ -153,10 +153,11 @@ The screenshot in [section 1](#1-your-first-exam) shows it.
 - **Options on a phone**: the option letter starts the first line and the text wraps to the left edge (full width). The review lists after a practice or exam do the same, with the letter and the tags on the first line. The sun / moon button is also in the top row of this page.
 - **Submit** asks for confirmation. An unanswered question is **not completed** in every exam, timed or not: it is not wrong, it does not go into the wrong-answer notebook, it is listed under **Not completed** on the result page and in the record, and the score counts all questions. When some questions are open or marked, the dialog lists their numbers; **Keep answering** jumps to the first open question (or, when none is open, to the first marked one).
 - Grading: a single-choice or multiple-choice question is correct only when you chose exactly the correct options; a hotspot question is correct only when every item is right.
-- Keyboard (desktop): `←` `→` previous / next question, `A`–`H` choose an answer (choice questions), `M` mark to revisit.
+- **Cross out (v3.4)**: in a single- or multiple-choice question, the small blue **ab** link at the end of each option's text (struck through, like a link) crosses out an option you think is wrong, in exams and in practice; tap it again to bring the option back. Tapping anywhere else on the option still chooses it. A crossed-out option turns grey with a line through its text and a slashed letter (its border stays as it was), and its **ab** turns grey too. It is only your own mark: it is not an answer and is not graded. Crossing out a chosen option unchooses it, and choosing a crossed-out option brings it back. The marks are kept with **Save and exit**; checking a practice question clears its marks.
+- Keyboard (desktop): `←` `→` previous / next question, `A`–`H` choose an answer (choice questions), `Shift`+`A`–`H` cross out an option or bring it back (v3.4), `M` mark to revisit.
 - **No AI help while an exam runs**, for anybody: the exam page has none of the AI buttons or icons of [section 5.1](#51-ai-hint-ai-analysis-and-the-ai-panel). An exam gets AI only after you have submitted it, on its [result page](#61-ai-analysis) and in its study record.
 
-![Finishing an exam with open questions: the dialog "10 questions are not completed" says they are not counted as wrong, lists the open numbers and offers Keep answering and Submit](screenshots/desktop-23-exam-submit.png)
+![Finishing an exam with open questions: the dialog "5 questions are not completed" says they are not counted as wrong, lists the open numbers and offers Keep answering and Submit](screenshots/desktop-23-exam-submit.png)
 
 ## 5. Practice
 
@@ -351,6 +352,8 @@ Here administrators and bank managers import Excel workbooks. Users without the 
 - **Categories (v3.1)**: administrators group the banks in one-level categories. With categories the list is grouped under category headings (fold arrow, name, number of banks; each category is a blue group: a solid blue head bar with a folder icon, and its banks hang off a blue rail; the Exam & practice picker and the bank choice of User management look the same) and **Uncategorised** comes last; bank managers and users see the groups too, but only the categories that hold a bank they can see.
   - **Manage categories** (administrators, in the panel head) opens a dialog: add a category (up to 60 characters, a name that exists is refused), rename or delete one (deleting keeps its banks, which become uncategorised), move a category up or down, and open **Banks in …** to move a bank up or down inside its category. New banks always land at the end of their group.
   - **Move to category…** is in the selection bar when you tick banks (administrators; it appears only while at least one category exists): pick a category or **Uncategorised**; the banks go to the end of that category.
+  - *(v3.4)* **Move…** on each bank row of **Banks in …** in **Manage categories** moves that one bank to another category or to **Uncategorised**.
+  - *(v3.4)* **The category of a new bank** (administrators): a **Category** list appears where a bank is created: in the Excel preview of a new bank (above the confirm button), in the AI import confirm dialog and in the AI questions start dialog (under the name). **New category…** beside the list adds a category and selects it. The Excel and AI import start on **Uncategorised**; AI questions start on the category that all source banks share, else on **Uncategorised**. Updating a bank never changes its category. Bank managers see no list: their new banks are uncategorised. If the chosen category is deleted before you confirm an Excel import, the preview says so and keeps the upload: choose again and confirm. If it is deleted while an AI import or AI generation job runs, the new bank is saved uncategorised, without a notice.
 - **Import history**: one line per import, the latest 8 (an administrator sees all imports, a bank manager those of their own banks).
 - **Excel format and import guide**, folded until you open it, is the short version of [section 12](#12-excel-question-bank-format) and [section 13](#13-importing-question-banks). Its last part, **Use an outside AI to make the Excel file**, has numbered steps and a ready prompt with a **Copy** button ([section 13.10](#1310-making-the-excel-file-with-an-outside-ai)).
 
@@ -359,7 +362,7 @@ Here administrators and bank managers import Excel workbooks. Users without the 
 The screenshot shows the preview of an update of "Kitchen basics" with a newer file, `Kitchen basics (v2).xlsx`, before anything is saved: the chips (1 added, 1 updated, 1 retired), the question that would be retired, and the warning that the Japanese answer of one row differs from the English one (the row is imported with the English answer). It also shows the bank list under **All question banks** ("Kitchen basics" was uploaded by the bank manager sam) and the **Excel format and import guide**, opened, with its first two parts: the basics and the six columns.
 
 
-![Bank management as an administrator with the dialog Manage categories open: the categories Science and Everyday life with their banks, the add field and the up and down buttons](screenshots/desktop-28-categories.png)
+![Bank management as an administrator with the dialog Manage categories open: the categories Science and Everyday life with their banks, the add field, the up and down buttons and Move… on each bank](screenshots/desktop-28-categories.png)
 
 The Banks page with the dialog **Manage categories** open.
 

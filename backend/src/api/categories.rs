@@ -56,7 +56,16 @@ fn name_of(data: &PyVal) -> Result<String, AppError> {
 /// `categoryId` of a body: `null` = uncategorised, an integer = that category (out of range = one no row has).
 fn category_of(data: &PyVal) -> Result<Option<i64>, AppError> {
     match data.get("categoryId") {
-        Some(PyVal::Null) => Ok(None),
+        None => Err(bad_request()),
+        _ => optional_category(data),
+    }
+}
+
+/// v3.4: an optional `categoryId`: missing or `null` = none, an integer = that category (out of range = one no row has, -1),
+/// anything else 400.
+pub(super) fn optional_category(data: &PyVal) -> Result<Option<i64>, AppError> {
+    match data.get("categoryId") {
+        None | Some(PyVal::Null) => Ok(None),
         other => Ok(Some(int_id(other)?.unwrap_or(-1))),
     }
 }

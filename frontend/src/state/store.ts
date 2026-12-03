@@ -1,11 +1,12 @@
 // Application state: one typed module-level object. Page-local UI state (filters, open panels, a pending upload preview)
 // lives in module-level variables of the page file itself; only state shared between pages lives here.
 import type {
-  AiService, AttemptKind, AttemptRequest, AuthUser, Bank, BankCategory, BankSummary, HistoryEntry, Info, Mode, Progress, Question, RecordDetail, RecordSummary, Settings,
+  AiService, AttemptKind, AttemptRequest, AuthUser, Bank, BankCategory, BanksResponse, BankSummary, HistoryEntry, Info, Mode, Progress, Question, RecordDetail, RecordSummary, Settings,
 } from '../types/api.ts';
 import type { UnsavedState } from './unsaved.ts';
 import { poolOf, type Answer } from '../domain/grading.ts';
 import type { Lang } from '../domain/language.ts';
+import type { Strikes } from '../domain/strike.ts';
 import { type Route } from '../router.ts';
 import { firstPaintSettings } from './settings-cache.ts';
 import { resetAiStatus } from './ai.ts';
@@ -49,6 +50,8 @@ export interface Session {
   timeUp: boolean;
   /** v2.6: the language the questions are wanted in during this session (starts from the default setting; the quiz switch changes only this) */
   lang: Lang;
+  /** v3.4: the user's crossed-out options per question (never an answer, never sent) */
+  strikes: Strikes;
 }
 
 export interface ResultRow {
@@ -194,6 +197,15 @@ export function setBankData(bank: Bank, banks: BankSummary[], categories?: BankC
   S.banks = banks;
   if (categories) S.categories = categories;
   syncSelection();
+}
+
+/** v3.4: takes the fresh bank list a category / import call answers with (the banks page and the category picker share it) */
+export function applyBankList(r: BanksResponse): void {
+  if (S.bank) setBankData(S.bank, r.banks, r.categories);
+  else {
+    S.banks = r.banks;
+    S.categories = r.categories;
+  }
 }
 
 export function bankById(id: number): BankSummary | undefined {

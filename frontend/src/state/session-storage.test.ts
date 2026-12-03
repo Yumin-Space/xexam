@@ -289,3 +289,38 @@ test('v2.6: the quiz language switch changes only the session (no settings write
   assert.match(src, /lang: S\.settings\.questionLang,\r?\n  \};\r?\n  persistSession\(\);/);
   assert.match(src, /lang: sv\.lang \?\? S\.settings\.questionLang/);
 });
+
+// ---- v3.4: crossed-out options
+const saveWith = (kind: 'exam' | 'practice', strikes: Record<string, string[]>, extra: { answers?: Record<string, string[]>; checked?: Set<string> } = {}): void =>
+  saveSession({ qs: bank.questions, answers: extra.answers ?? {}, flags: new Set(), idx: 0, elapsedSeconds: 1, mode: 'all', sheets: ['S'], kind, checked: extra.checked ?? new Set(), key: K1, startedAt: T1, strikes });
+
+test('strikes survive save and load (practice)', () => {
+  saveWith('practice', { s: ['C', 'B'], m: ['A'] });
+  assert.deepEqual(loadSaved(bank)?.strikes, { s: ['B', 'C'], m: ['A'] });
+});
+
+test('strikes survive save and load (exam)', () => {
+  saveWith('exam', { s: ['B'] });
+  assert.deepEqual(loadSaved(bank)?.strikes, { s: ['B'] });
+});
+
+test('a save without strikes (before v3.4) loads with no strikes', () => {
+  put({ v: 1, ids: ['s', 'm'], answers: {} });
+  assert.deepEqual(loadSaved(bank)?.strikes, {});
+});
+
+test('no strikes key in the JSON when nothing is struck', () => {
+  saveWith('exam', {});
+  assert.equal(JSON.parse(mem.get(KEY) ?? '{}').strikes, undefined);
+});
+
+test('strikes of a checked practice question are not saved', () => {
+  saveWith('practice', { s: ['B'], m: ['A'] }, { answers: { s: ['A'] }, checked: new Set(['s']) });
+  assert.deepEqual(JSON.parse(mem.get(KEY) ?? '{}').strikes, { m: ['A'] });
+  assert.deepEqual(loadSaved(bank)?.strikes, { m: ['A'] });
+});
+
+test('a struck key that is also in the answer is dropped on load', () => {
+  put({ v: 1, ids: ['s'], answers: { s: ['B'] }, strikes: { s: ['B', 'C'] } });
+  assert.deepEqual(loadSaved(bank)?.strikes, { s: ['C'] });
+});

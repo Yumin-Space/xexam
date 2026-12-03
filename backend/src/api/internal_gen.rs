@@ -495,7 +495,12 @@ fn create_request(data: &Map<String, Value>) -> Result<AiBankReq, AppError> {
             keys.push("skipped");
         }
     }
-    check_keys(data, &keys, &[])?;
+    check_keys(data, &keys, &["categoryId"])?;
+    // v3.4: the optional category (missing / null = none, a positive integer = that category, anything else 400)
+    let category = match data.get("categoryId") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(positive(data, "categoryId")?),
+    };
     let hex32 = |key: &str| -> Result<String, AppError> {
         match data.get(key) {
             Some(Value::String(s)) if is_lower_hex(s, 32) => Ok(s.clone()),
@@ -596,6 +601,7 @@ fn create_request(data: &Map<String, Value>) -> Result<AiBankReq, AppError> {
         questions,
         file,
         skipped,
+        category,
     })
 }
 
@@ -621,7 +627,13 @@ pub(super) async fn create(st: &AppState, data: &Map<String, Value>) -> Result<V
             bank_id,
             name,
             username,
+            category_gone,
         } => {
+            if category_gone {
+                tracing::info!(
+                    "AI bank #{bank_id}: the chosen category no longer exists, left uncategorised"
+                );
+            }
             if from_file {
                 // SEC-10: the bank name holds the file stem, so a file import logs the id only
                 tracing::info!(
@@ -820,6 +832,12 @@ mod tests {
             assert!(without(k), "missing {k}");
         }
         assert!(with("extra", json!(1)));
+        // v3.4: the optional category
+        assert!(!with("categoryId", json!(3)));
+        assert!(!with("categoryId", Value::Null));
+        for bad in [json!(0), json!(-1), json!("3"), json!(3.5), json!(true)] {
+            assert!(with("categoryId", bad), "bad categoryId");
+        }
         assert!(with("job", json!("ABCDEF0123456789abcdef0123456789")));
         assert!(with("job", json!("abc")));
         assert!(with("stamp", json!("g".repeat(32))));

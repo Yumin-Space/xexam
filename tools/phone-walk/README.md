@@ -427,3 +427,41 @@ Meta+[ / the mouse's back button (`Device.key_mod`, `Device.mouse_nav`; desktop)
 
 The walk drives Chrome, not WebKit: how the swipe feels on a real iPhone, Reduce Motion, VoiceOver and the real Android back button
 are device checks, not walk checks.
+
+## v3.4 checks (`checks_v34_categories.py`, `checks_v34_strike.py`)
+
+Two groups, registered at the end of `checks.py` (`GROUPS_V34_CAT`, `GROUPS_V34_ST`); run alone with `--only 'W-V34-*'`. Each case keeps its own
+sizes under `--full` (`case_sizes`); `--widths` replaces them. Made-up data only. The CI plan puts `W-V34-CAT-*` into "banks and AI import" and
+`W-V34-ST-*` into "quiz and answer sheet"; their timings are the default estimate until `ci_plan.py --update-from` writes real ones.
+
+Category choice for new banks (`checks_v34_categories.py`). The browser-side upload sets the hidden `#bk-file` input through the DevTools
+protocol (`DOM.setFileInputFiles`) with a made-up workbook copied to `Walk category sample.xlsx`; the category the walk creates is `Walk v34`;
+`cleanup_v34` (in `finally`) restores the seed, deletes that category and the sample banks and cancels the staged import.
+
+| Check | What |
+|---|---|
+| W-V34-CAT-1a | Banks (admin), 320 / 360 / 393 / 440 / 844x390 / desktop, light + dark, nothing written: after an upload `#bk-catpick` is above `.bk-acts`; options = categories in (sort, id) order + Uncategorised (default); `.catpick-new` is >= 44 px on phones, clear of the select, label not cut |
+| W-V34-CAT-1b | Banks (admin): upload, pick `Science`, confirm: `#bk-done` names the category, the card ends the Science group, `GET /api/banks` agrees |
+| W-V34-CAT-2 | Banks (admin): `.catpick-new` opens `dialog.catpick-dlg` (focus on the title on touch screens, `#catpick-name` on a desktop); empty name -> `banks.cat.nameBad`, `science` -> "already exists" (dialog stays), `Walk v34` -> created, chosen and `#bk-catpick` focused |
+| W-V34-CAT-3 | Banks (sam, bank manager): no picker, no `categoryId` in the confirm body, the bank is uncategorised |
+| W-V34-CAT-4 | Banks: AI import confirm dialog (made-up job via `FAKE_JS`): admin has `.gen-cfm .catpick-sel` between name box and buttons and the confirm body carries `categoryId` (844x390: `.acts` scrolls into view); sam has no picker and no `categoryId` (skipped when the stack has no AI+ for sam) |
+| W-V34-CAT-5 | Exam & practice (admin): AI generation start dialog `#gen-cat`: one source category -> preselected + same-category hint; sources in two categories -> Uncategorised + mixed hint; only uncategorised -> no hint |
+| W-V34-CAT-6 | Banks (admin): category manager `#bkc-bmove-<id>` moves `Long sample bank` to Science and back (list, page behind and focus follow); row without overlap, controls >= 44 px; 320x640 checks the row layout only |
+
+Crossing out options (`checks_v34_strike.py`; exam cards are played by riley, practice cards by sam; every text assertion uses the run language's catalog string):
+
+| Check | What |
+|---|---|
+| W-V34-ST-LAY | Quiz, 360x740 / 390x844 / 440x956 / 740x360 / 768x1024 / 1280x800, light + dark, exam and practice card: on every `.opts > .opt-row` the `span.strike-mark` "ab" is the last child of `.opt .t` (aria-hidden, nowrap, no pointer events, one box, inside the option border) and follows the last text character on its line, or starts the next line when the line was full (on the phone layout, where the text wraps under the floated letter bubble, such an "ab" is indented to the first line's text start: `.opt-row.ab-indent`); `button.strike-btn` is a sibling button with no background / border, >= 40x40, centred on the mark (+-2 px; when the page has to shift it off the bubble / inside the row, the mark centre stays 4 px inside), inside its row, off the bubble, and `elementFromPoint` at "ab" hits it; `.opt` spans the card content (+-2 px, no `.has-strike-col`), options do not overlap, text not clipped, no sideways scroll. Also with B struck, with option A grown in the page by made-up words until "ab" wraps (and restored), on the long made-up question (exam), and turned to 844x390 and back (390x844 exam) |
+| W-V34-ST-TOG | Tap "ab" of B: `aria-pressed`, fixed `quiz.strike` label, `.is-struck`, `--ink3` text colour, line-through, the border as on an open option (no dashed border), slashed bubble; "ab" `--print` when open and `--ink3` when struck, about 13 px, line-through about 1.5 px; second tap restores; desktop: hover keeps the border and `--ink3` |
+| W-V34-ST-PICK | A tap on the option text or its blank area picks, a tap on "ab" only strikes; a key is never picked and struck at once (single and multi) |
+| W-V34-ST-SAVE | Strikes are in the saved JSON, survive Save and exit + Continue and a reload, vanish with Submit; result page and a record have no "ab" / strike button |
+| W-V34-ST-CHK | Practice (390x844, 844x390): strike B, pick A, check: no `.strike-mark` / `.strike-btn` / `.is-struck` left, answer colours, effect ran, `.pverdict` in view, AI+ dock under the card, options keep the full card width (no `.has-strike-col`) |
+| W-V34-ST-HS | A hotspot question has no `.strike-mark` / `.strike-btn` |
+| W-V34-ST-HAND | Hand mode on / off with the top-bar `#hand-btn`: "ab" keeps the UI font (never the hand face, same family in both modes) and every row still lines up (the LAY row rules), the struck text keeps its font and the line |
+| W-V34-ST-KEY | Desktop: Shift+B toggles the strike (`aria-pressed` follows), B picks, Shift+B on the picked B un-picks it, a repeated key is ignored, `.keys` names Shift |
+| W-V34-ST-A11Y | Label and `aria-pressed` per key, "ab" aria-hidden, nothing focusable inside `.opt`, struck option text includes `quiz.struck`, Tab order option -> strike -> option, keyboard focus ring drawn around "ab" only (none without focus, not on the 40 px box), forced colours: "ab" is LinkText and the struck state still shows, (desktop) ArrowRight keeps the focus on strike B of the next question (body for a hotspot), a time-up session refuses a strike |
+
+Test hooks of the v3.4 checks: `#bk-catpick` (the select), `#bk-catpick-new`, `.catpick`, `.catpick-sel`, `.catpick-new`, `.catpick-hint`,
+`#bk-catpick-err`, `#gen-cat`, `dialog.catpick-dlg`, `#catpick-name`, `#bkc-bmove-<id>`, `.bkc-move`, `#bkc-toggle-<id|0>`, `.opt-row`,
+`.strike-btn`, `.strike-mark`, `.is-struck`. Both groups run in CI (shards "banks and AI import" and "quiz and answer sheet").

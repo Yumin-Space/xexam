@@ -38,6 +38,8 @@ pub struct StartBody {
     pub bank: Option<i64>,
     pub sheets: Vec<(i64, String)>,
     pub name: Option<String>,
+    /// v3.4: the category the new bank is put into (administrators only; `scope` / `wrong` only)
+    pub category: Option<i64>,
 }
 
 fn bad() -> ApiError {
@@ -61,9 +63,11 @@ pub fn parse_start(body: &Map<String, Value>) -> Result<StartBody, ApiError> {
             bank: Some(id),
             sheets: Vec::new(),
             name: None,
+            category: None,
         });
     }
-    only_keys(body, &["source", "sheets", "name"])?;
+    only_keys(body, &["source", "sheets", "name", "categoryId"])?;
+    let category = super::category_of(body)?;
     let Some(Value::Array(list)) = body.get("sheets") else {
         return Err(bad());
     };
@@ -101,6 +105,7 @@ pub fn parse_start(body: &Map<String, Value>) -> Result<StartBody, ApiError> {
         bank: None,
         sheets,
         name: Some(name),
+        category,
     })
 }
 
@@ -138,6 +143,10 @@ pub async fn start(ctx: Ctx) -> Answer {
     }
     // 3. the body
     let body = parse_start(&ctx.body)?;
+    // only administrators choose a category
+    if body.category.is_some() && !who.is_admin() {
+        return Err(ApiError::bad_request());
+    }
     let now = unix_now();
     let l = app.0.limits();
     // 4. busy (an early answer; the unique index is the rule)
@@ -218,7 +227,7 @@ pub async fn start(ctx: Ctx) -> Answer {
         .map(|(id, n)| json!({"id": id, "name": n}))
         .collect();
     let goal = the_plan.slots.len() as i64;
-    let payload = json!({
+    let mut payload = json!({
         "source": body.source.as_str(),
         "name": name,
         "from": from_json,
@@ -230,6 +239,9 @@ pub async fn start(ctx: Ctx) -> Answer {
         "chunks": ranges.len(),
         "prefixTokens": prefix_tokens,
     });
+    if let (Some(c), Some(o)) = (body.category, payload.as_object_mut()) {
+        o.insert("categoryId".into(), json!(c));
+    }
     // 9. one write transaction: the user's row, the quota again, the job
     let ins = app
         .0
@@ -289,6 +301,7 @@ pub async fn start(ctx: Ctx) -> Answer {
             previous: src.previous,
             at: local_second(now),
             client: ctx.client.clone(),
+            category: body.category,
         },
     );
     let row = app
@@ -686,5 +699,37 @@ mod tests {
             json!({"source": "scope", "sheets": [{"bank": 1, "sheet": "A"}], "name": sixty})
         ))
         .is_ok());
+    }
+
+    #[test]
+    fn the_category_choice() {
+        let base = |c: Value| {
+            obj(
+                json!({"source": "scope", "sheets": [{"bank": 1, "sheet": "A"}], "name": "n", "categoryId": c}),
+            )
+        };
+        assert_eq!(parse_start(&base(json!(7))).expect("7").category, Some(7));
+        assert_eq!(
+            parse_start(&base(Value::Null)).expect("null").category,
+            None
+        );
+        let plain =
+            obj(json!({"source": "wrong", "sheets": [{"bank": 1, "sheet": "A"}], "name": "n"}));
+        assert_eq!(parse_start(&plain).expect("none").category, None);
+        for bad in [
+            json!(0),
+            json!(-2),
+            json!("3"),
+            json!(3.5),
+            json!(true),
+            json!([1]),
+        ] {
+            assert!(parse_start(&base(bad.clone())).is_err(), "{bad}");
+        }
+        // the bank source has no such key
+        assert!(parse_start(&obj(
+            json!({"source": "bank", "bankId": 3, "categoryId": 1})
+        ))
+        .is_err());
     }
 }

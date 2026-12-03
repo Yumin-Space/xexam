@@ -581,6 +581,7 @@ fn ai_req(w: &Who, job: &str, name: &str, from: &[i64], n: usize) -> AiBankReq {
             .collect(),
         file: None,
         skipped: Vec::new(),
+        category: None,
     }
 }
 
@@ -2455,6 +2456,7 @@ fn ai_req_for(user: i64, job: &str) -> AiBankReq {
         }],
         file: None,
         skipped: Vec::new(),
+        category: None,
     }
 }
 

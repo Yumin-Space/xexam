@@ -658,6 +658,19 @@ pub fn body_id(body: &Map<String, Value>, name: &str) -> Result<Option<i64>, Api
     }
 }
 
+/// The optional `categoryId` of a body (v3.4): absent or `null` is none, a positive integer is the id, anything else
+/// (0, a negative number, a string, a fraction, a boolean) is a bad request.
+pub fn category_of(body: &Map<String, Value>) -> Result<Option<i64>, ApiError> {
+    match body.get("categoryId") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => match n.as_i64() {
+            Some(v) if v > 0 => Ok(Some(v)),
+            _ => Err(ApiError::bad_request()),
+        },
+        Some(_) => Err(ApiError::bad_request()),
+    }
+}
+
 /// Refuses keys other than `allowed`.
 pub fn only_keys(body: &Map<String, Value>, allowed: &[&str]) -> Result<(), ApiError> {
     if body.keys().all(|k| allowed.contains(&k.as_str())) {

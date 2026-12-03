@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { BankCategory } from '../types/api.ts';
-import { groupBanks, moveInList, triState } from './categories.ts';
+import { cleanCategoryName, commonCategory, groupBanks, moveInList, nameTakenLocally, pickerOptions, triState, validCategoryName } from './categories.ts';
 
 const bank = (id: number, categoryId: number | null, sort = 0): { id: number; categoryId: number | null; sort: number } => ({ id, categoryId, sort });
 const cat = (id: number, sort: number): BankCategory => ({ id, name: `C${id}`, sort });
@@ -55,4 +55,54 @@ test('moveInList does not change its input', () => {
   const a = [1, 2];
   moveInList(a, 1, 1);
   assert.deepEqual(a, [1, 2]);
+});
+
+test('cleanCategoryName collapses whitespace runs and trims', () => {
+  assert.equal(cleanCategoryName('  Walk \t  v34 \n'), 'Walk v34');
+  assert.equal(cleanCategoryName('   '), '');
+});
+
+test('validCategoryName counts code points 1..60', () => {
+  assert.equal(validCategoryName(''), false);
+  assert.equal(validCategoryName('a'), true);
+  assert.equal(validCategoryName('a'.repeat(60)), true);
+  assert.equal(validCategoryName('a'.repeat(61)), false);
+  assert.equal(validCategoryName('\u{1F600}'.repeat(60)), true);
+  assert.equal(validCategoryName('\u{1F600}'.repeat(61)), false);
+});
+
+test('nameTakenLocally folds ASCII case only', () => {
+  const cats = [{ id: 1, name: 'Science', sort: 1 }, { id: 2, name: '\u00C4rger', sort: 2 }];
+  assert.equal(nameTakenLocally('science', cats), true);
+  assert.equal(nameTakenLocally('SCIENCE', cats), true);
+  assert.equal(nameTakenLocally('\u00E4rger', cats), false);
+  assert.equal(nameTakenLocally('Math', cats), false);
+});
+
+const cb = (id: number, categoryId: number | null): { id: number; categoryId: number | null } => ({ id, categoryId });
+
+test('commonCategory: shared / mixed / all uncategorised / empty', () => {
+  const cats = [cat(1, 1), cat(2, 2)];
+  assert.deepEqual(commonCategory([10, 11], [cb(10, 1), cb(11, 1)], cats), { id: 1, mixed: false });
+  assert.deepEqual(commonCategory([10, 11], [cb(10, 1), cb(11, 2)], cats), { id: null, mixed: true });
+  assert.deepEqual(commonCategory([10, 11], [cb(10, 1), cb(11, null)], cats), { id: null, mixed: true });
+  assert.deepEqual(commonCategory([10, 11], [cb(10, null), cb(11, null)], cats), { id: null, mixed: false });
+  assert.deepEqual(commonCategory([], [cb(10, 1)], cats), { id: null, mixed: false });
+});
+
+test('commonCategory: a category missing from the list counts as uncategorised', () => {
+  const cats = [cat(1, 1)];
+  assert.deepEqual(commonCategory([10, 11], [cb(10, 9), cb(11, null)], cats), { id: null, mixed: false });
+  assert.deepEqual(commonCategory([10, 11], [cb(10, 9), cb(11, 1)], cats), { id: null, mixed: true });
+});
+
+test('pickerOptions: categories by (sort, id), then Uncategorised', () => {
+  const r = pickerOptions([cat(5, 2), cat(3, 2), cat(9, 1)], 3);
+  assert.deepEqual(r.options, [{ value: '9', cat: 9 }, { value: '3', cat: 3 }, { value: '5', cat: 5 }, { value: '', cat: null }]);
+  assert.equal(r.selected, '3');
+  assert.equal(pickerOptions([cat(1, 1)], null).selected, '');
+});
+
+test('pickerOptions: a vanished value falls back to Uncategorised', () => {
+  assert.equal(pickerOptions([cat(1, 1)], 7).selected, '');
 });

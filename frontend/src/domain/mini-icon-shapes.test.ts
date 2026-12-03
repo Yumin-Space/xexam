@@ -9,6 +9,7 @@ const INVENTORY = [
   'xCircle', 'x', 'refresh', 'retake', 'stop', 'send', 'brain', 'chat', 'memory', 'more', 'plus', 'pencil', 'keyRound', 'database', 'pauseCircle',
   'playCircle', 'userOff', 'userOn', 'unlock', 'eye', 'eyeOff', 'trash', 'upload', 'warn', 'search', 'pause', 'play', 'sun', 'moon',
   'auto', 'filter', 'list', 'home', 'study', 'info', 'key', 'plug', 'users', 'chart', 'shield', 'hourglass', 'aiGen', 'aiImport', 'submit',
+  'folderMove',
 ];
 
 test('every icon of the inventory exists', () => {
@@ -47,5 +48,13 @@ test('the icons that share a meaning are not drawn twice', () => {
     const s = sig(name);
     assert.ok(!seen.has(s), `${name} duplicates ${seen.get(s)}`);
     seen.set(s, name);
+  }
+});
+
+test('folderMove avoids the path prefixes the category walk uses to find the row buttons', () => {
+  const reserved = ['M8 13V3.5', 'M8 3v9.5', 'M10.6 2.6', 'M2.8 4.3h10.4'];
+  for (const sh of MINI.folderMove as Shape[]) {
+    if (!('d' in sh)) continue;
+    for (const p of reserved) assert.ok(!sh.d.startsWith(p), `folderMove path starts with ${p}`);
   }
 });

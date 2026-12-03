@@ -9,7 +9,7 @@ import { errorText } from '../i18n/errors.ts';
 import { t, uiLang } from '../i18n/index.ts';
 import type { GenItem, GenJob, ImportFileType } from '../types/api.ts';
 import { toast } from '../utils/toast.ts';
-import { onRouteChange, refreshAi, refreshLibrary, render } from './actions.ts';
+import { onRouteChange, onSignedIn, refreshAi, refreshLibrary, render } from './actions.ts';
 import { aiGenStatus, aiStatus, onAiStatusChange, refreshAiStatus, setAiGenJob } from './ai.ts';
 import { onClearUserData, S } from './store.ts';
 
@@ -112,9 +112,9 @@ export async function cancelJob(job: GenJob, decline = false, keep = false): Pro
 }
 
 /** Confirms an import waiting in phase `confirm` (API-U7) */
-export async function confirmJob(job: GenJob, name: string): Promise<string | null> {
+export async function confirmJob(job: GenJob, name: string, categoryId: number | null = null): Promise<string | null> {
   try {
-    const a = await confirmImportRequest(job.id, name);
+    const a = await confirmImportRequest(job.id, name, categoryId);
     setAiGenJob(a.job, a.gen);
     toast(t('aigen.toast.started'), 3500);
     return null;
@@ -207,6 +207,9 @@ function finish(job: GenJob): void {
 function checkConfirm(): void {
   const job = aiGenStatus()?.job ?? null;
   if (!awaitsConfirm(job)) return;
+  // v3.4: the AI status is read alongside the bank list at start-up; the dialog's category picker needs S.categories, so it waits
+  // until everything is loaded (onSignedIn below asks again once the page is ready)
+  if (S.phase !== 'ready') return;
   const r = route();
   if ((r === 'study' || r === 'banks') && !confirmDialogShown.has(job.id)) {
     confirmDialogShown.add(job.id);
@@ -269,6 +272,9 @@ export function installAiGen(): void {
   if (installed) return;
   installed = true;
   onAiStatusChange(onStatus);
+  // v3.4: the start-up (or a sign-in) finished loading the banks and categories: a job waiting for its confirmation opens now.
+  // The hooks run just before S.phase becomes 'ready', in the same task, so the check waits one microtask
+  onSignedIn(() => queueMicrotask(checkConfirm));
   onRouteChange((from, to) => {
     if (from.name === 'quiz' && to.name !== 'quiz' && libraryPending) {
       libraryPending = false;

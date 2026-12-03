@@ -269,6 +269,8 @@ pub struct AiBankReq {
     pub file: Option<(AiFile, AiMode)>,
     /// File source, questions mode only: the 1-based numbers of the questions that could not be converted (sorted)
     pub skipped: Vec<i64>,
+    /// v3.4: the category the new bank goes into (honoured for administrators only; a category that is gone = uncategorised)
+    pub category: Option<i64>,
 }
 
 /// The answer of [`Store::create_ai_bank`].
@@ -279,6 +281,8 @@ pub enum AiBankOutcome {
         name: String,
         /// The author's username (for the log line)
         username: String,
+        /// v3.4: a category was asked for but no longer exists, so the bank is uncategorised
+        category_gone: bool,
     },
     /// The job key already has its bank: nothing was written
     Existing { bank_id: i64, name: String },
@@ -1012,6 +1016,11 @@ impl Store {
                 "UPDATE banks SET owner_id=?1, ai_job=?2, ai_meta=?3 WHERE id=?4",
                 params![req.user, req.job, ai_meta_json(req, &username, &names)?, bank_id],
             )?;
+            // v3.4: only an administrator's choice counts; false = the category is gone, the bank stays uncategorised
+            let category_gone = match req.category {
+                Some(cat) if role == "admin" => !super::categories::place_new_bank(c, bank_id, cat)?,
+                _ => false,
+            };
             {
                 let mut ins = c.prepare(
                     "INSERT INTO questions(id, sheet, row_no, seq, data, active, added_at, updated_at, bank_id) \
@@ -1038,6 +1047,7 @@ impl Store {
                 bank_id,
                 name,
                 username,
+                category_gone,
             })
         })
     }
@@ -1592,6 +1602,7 @@ mod tests {
             questions: vec![q],
             file: None,
             skipped: Vec::new(),
+            category: None,
         };
         assert!(!base(aq("s", 3, &["B"], false)).options_invalid());
         assert!(base(aq("s", 1, &["A"], false)).options_invalid());
