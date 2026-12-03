@@ -84,7 +84,7 @@ def pick_and_check(d, idx):
     n = d.js("document.querySelectorAll('.opt').length") or 0
     if not n:
         return False
-    d.tap_sel('.opt', idx % n)
+    d.tap_sel('.opt .bubble', idx % n)   # the letter: the option's centre can hold the v3.4 strike-out "ab" (it crosses out)
     time.sleep(0.3)
     if not d.js("!!document.querySelector('.pfoot [data-act=\"check\"]:not([disabled])')"):
         return False

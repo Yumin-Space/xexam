@@ -818,7 +818,7 @@ def g_panel(rc):
 def panel_case(rc, lang, theme, size):
     d = rc.dev('sam', lang, theme, size)
     start_quiz(d, 'practice')
-    d.tap_sel('.opt', 0)            # v1.1 (PC-1): no question type is checked on pick; the pick is checked by the 核对答案 button
+    d.tap_sel('.opt .bubble', 0)    # the letter (the centre can hold the v3.4 "ab"); v1.1 (PC-1): no question type is checked on pick; the pick is checked by the 核对答案 button
     time.sleep(0.4)
     d.tap_sel('.pfoot [data-act="check"]')
     time.sleep(0.6)

@@ -388,6 +388,8 @@ def cat4_case(rc, lang, theme, size, user):
           const acts = dlg.querySelector('.acts'); const b = (e) => e.getBoundingClientRect();
           if (!sel) return {sel: false};
           const w = sel.closest('.catpick');
+          // a short landscape sheet scrolls under its sticky button row: measure with the picker scrolled into view
+          w.scrollIntoView({block: 'center'});
           return {sel: true, afterName: b(n).bottom <= b(w).top + 0.5, beforeActs: b(w).bottom <= b(acts).top + 0.5, id: sel.id} })()""")
         if user == 'admin':
             if not r['sel']:
