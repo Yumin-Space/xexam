@@ -427,12 +427,14 @@ def miss_case(rc, lang, theme, size):
     five = choose('big', 'nothing opened')
     if five['points'] != 5:
         p.append('the biggest bank shows %d places' % five['points'])
+    # the 320 px limit is a rule for a mouse; headless Chrome on Linux reports none, so there the question has its full height
+    mouse = d.js("matchMedia('(hover: hover) and (pointer: fine)').matches")
     # its first question is the very long one: opened, and the page scrolled as far down as the box stays in view
     d.tap_sel('.dash-wrong .dash-pt-1')
     d.js("window.scrollTo(0, document.querySelector('.dash-wrong').getBoundingClientRect().top + scrollY - 90); 1")
     time.sleep(0.4)
     long_ = js(d, MISS_JS)
-    if not long_['open'] or long_['sideways'] > 1 or (not phone(size) and long_['pick'] > 320.5):
+    if not long_['open'] or long_['sideways'] > 1 or (mouse and long_['pick'] > 320.5):
         p.append('the very long question: opened %s, region %s px high, %d px too wide' % (long_['open'], long_['pick'], long_['sideways']))
     none = choose('clean', 'a long question opened')
     if none['points'] or not none['none']:

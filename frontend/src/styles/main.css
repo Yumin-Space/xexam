@@ -519,7 +519,7 @@ html[data-hand] .brand-name { font-family: 'Xexam Hand', var(--en); font-weight:
   .page-head .page-acts { row-gap: calc(8px + 44px - var(--fs-h) * 1.3); }
   /* v3.5: the part of a bordered button that hangs under the title is added to the space below, so it never touches the next
      block (the borderless back button has no edge to touch) */
-  .page-head:has(> .btn:not(.quiet), .page-acts .btn:not(.quiet)) { margin-bottom: calc(var(--sp-3) + 9px); }
+  .page-head:has(> .btn:not(.quiet), .page-acts .btn:not(.quiet)) { margin-bottom: calc(var(--sp-3) + 7px); }
 }
 @media (pointer: coarse) and (min-width: 481px) and (max-width: 900px) {
   .page-head > .btn, .page-head .page-acts .btn { margin-block: calc((26px * 1.25 - 44px) / 2 + 1px) calc((26px * 1.25 - 44px) / 2 - 1px); }

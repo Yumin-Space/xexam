@@ -39,7 +39,7 @@ test('the activity card: the user name gives way before the action breaks inside
 });
 
 test('blocks keep a space between them', () => {
-  assert.match(css('main'), /\.page-head:has\(> \.btn:not\(\.quiet\), \.page-acts \.btn:not\(\.quiet\)\) \{ margin-bottom: calc\(var\(--sp-3\) \+ 9px\); \}/);
+  assert.match(css('main'), /\.page-head:has\(> \.btn:not\(\.quiet\), \.page-acts \.btn:not\(\.quiet\)\) \{ margin-bottom: calc\(var\(--sp-3\) \+ 7px\); \}/);
   assert.match(css('main'), /\.page-head:has\(> \.btn:not\(\.quiet\), \.page-acts \.btn:not\(\.quiet\)\) \{ margin-bottom: calc\(var\(--sp-2\) \+ 8px\); \}/, 'landscape phones');
   assert.match(css('main'), /:where\(\.err > p\) \+ \.acts \{ margin-top: 8px; \}/);
   assert.match(css('ai-settings'), /\.ais-svc-ok \{ flex-basis: 100%; margin-bottom: 12px;/);
