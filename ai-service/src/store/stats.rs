@@ -408,7 +408,8 @@ pub fn hour_label(ts: i64) -> String {
     }
 }
 
-/// Per-user counts for the administrators' list: chats, messages, memories, last usage time, all-time tokens.
+/// Per-user counts for the administrators' list: chats, messages, memories, last usage time, all-time tokens. The time
+/// and the tokens cover every call of the user, those of bank generation and file import (`gen_calls`) included.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UserCounts {
     pub chats: i64,
@@ -426,7 +427,9 @@ pub fn user_counts(c: &Connection, user: i64) -> rusqlite::Result<UserCounts> {
                 (SELECT COUNT(*) FROM memories WHERE user_id = ?1),
                 u.last_at, u.tin, u.tout
          FROM (SELECT MAX(at) AS last_at, COALESCE(SUM(tokens_in), 0) AS tin, COALESCE(SUM(tokens_out), 0) AS tout
-               FROM usage WHERE user_id = ?1) u",
+               FROM (SELECT at, tokens_in, tokens_out FROM usage WHERE user_id = ?1
+                     UNION ALL
+                     SELECT at, tokens_in, tokens_out FROM gen_calls WHERE user_id = ?1)) u",
         [user],
         |r| {
             Ok(UserCounts {
@@ -936,6 +939,47 @@ mod tests {
             (none.last_used_at, none.tokens_in, none.tokens_out),
             (None, 0, 0)
         );
+    }
+
+    #[test]
+    fn user_counts_include_generation_and_import_calls() {
+        let (_d, store) = store();
+        store
+            .write(|tx| {
+                add_user(tx, 1);
+                add_user(tx, 2);
+                tx.execute(
+                    "INSERT INTO usage (user_id, at, day, kind, provider, latency_ms, status, tokens_in, tokens_out)
+                     VALUES (1, 300, '2026-01-02', 'chat', 'openai', 5, 'ok', 10, 20)",
+                    [],
+                )?;
+                // user 1 chats and generates, user 2 only imports (one call without token figures)
+                tx.execute(
+                    "INSERT INTO gen_calls (user_id, at, day, purpose, provider, latency_ms, status, tokens_in, tokens_out)
+                     VALUES (1, 500, '2026-01-03', 'generate', 'openai', 5, 'ok', 100, 200),
+                            (2, 400, '2026-01-03', 'import', 'openai', 5, 'ok', 7, 8),
+                            (2, 410, '2026-01-03', 'import', 'openai', 5, 'error', NULL, NULL)",
+                    [],
+                )?;
+                Ok::<_, rusqlite::Error>(())
+            })
+            .expect("rows");
+        let of = |id: i64| {
+            let n = store.read(|c| user_counts(c, id)).expect("counts");
+            (n.last_used_at, n.tokens_in, n.tokens_out)
+        };
+        assert_eq!(of(1), (Some(500), 110, 220));
+        assert_eq!(of(2), (Some(410), 7, 8));
+        assert_eq!(of(99), (None, 0, 0));
+        // both branches read their user index
+        let p = plan(
+            &store,
+            "SELECT MAX(at) FROM (SELECT at, tokens_in, tokens_out FROM usage WHERE user_id = ?1
+                 UNION ALL SELECT at, tokens_in, tokens_out FROM gen_calls WHERE user_id = ?1)",
+            &[&1_i64],
+        );
+        assert!(p.contains("idx_usage_user (user_id=?"), "{p}");
+        assert!(p.contains("idx_gen_calls_user (user_id=?"), "{p}");
     }
 
     #[test]

@@ -21,11 +21,11 @@ import {
 } from '../domain/exam-timer.ts';
 import { completes, percentOf } from '../domain/grading.ts';
 import { canStrike, strikeToggle, withoutQuestion, withStrike } from '../domain/strike.ts';
-import { finalResults, isLocked, listNumbers, openCount, openNumbers } from '../domain/practice.ts';
+import { dialogOpenNumbers, finalResults, isLocked, listNumbers, openCount, openNumbers } from '../domain/practice.ts';
 import { t, tn } from '../i18n/index.ts';
 import { errorText } from '../i18n/errors.ts';
 import { parseHash, routeHash, sameRoute, type Route } from '../router.ts';
-import type { AttemptKind, AttemptRequest, AttemptResponse, AuthUser, BankDeleted, Mode, Question, QuestionLang, RecordDetail, RecordsDeleted, UiLang } from '../types/api.ts';
+import type { AttemptKind, AttemptRequest, AttemptResponse, AuthState, AuthUser, BankDeleted, Mode, Question, QuestionLang, RecordDetail, RecordsDeleted, UiLang } from '../types/api.ts';
 import { releaseAnswerFx } from '../components/answer-fx.ts';
 import { dropAiSummary } from '../components/ai-summary.ts';
 import { ask, closeAllDialogs } from '../utils/dialog.ts';
@@ -35,13 +35,15 @@ import { gateIsShown, initDevice, notePushSwitches, onPushChange, resetPushState
 import { goHash, whenRouteApplied } from './app-back.ts';
 import { flushSaved, noteDiscarded, noteFinished, noteSaved, pauseSaved, resumeSaved } from './saved-marker.ts';
 import { loadSettings, migrateBrowserQuestionLang, showCachedSettings, updateSettings } from './preferences.ts';
-import { adoptLegacySession, clearSaved, loadSaved, newSessionKey, saveSession as persist, type SavedSession } from './session-storage.ts';
+import { noteRecordsRead } from './dash-visit.ts';
+import { adoptLegacySession, clearSaved, loadSaved, newSessionKey, saveSession as persist, storedSessionKey, type SavedSession } from './session-storage.ts';
 import { DEFAULT_SETTINGS, cachedSettingsOf, carryLanguage, rememberUser } from './settings-cache.ts';
 import { paths, setStorageOwner } from './storage-keys.ts';
-import { nextUnsaved } from './unsaved.ts';
+import { nextUnsaved, type UnsavedState } from './unsaved.ts';
+import { dropUnsent, keepUnsent, unsentResults } from './unsent-results.ts';
 import { visitToReport } from './visits.ts';
 import { reportVisit } from '../api/activity.ts';
-import { S, clearUserData, setBankData, type ResultRow, type Session } from './store.ts';
+import { S, clearUserData, setBankData, withoutDeleted, type ResultRow, type ResultState, type Session } from './store.ts';
 
 let renderer: () => void = () => {};
 let refreshers: Array<() => void> = [];
@@ -120,6 +122,11 @@ function sessionOf(sv: SavedSession): Session {
   };
 }
 
+/** A finished quiz whose save failed is opened again: its answers may change now, so the result on hold no longer counts */
+function reopened(sv: SavedSession): void {
+  if (S.result?.unsaved?.body.key === sv.key) S.result = null;
+}
+
 // ---------------------------------------------------------------- routing
 
 /** Brings S.route in line with the state: no exam -> no quiz page, no result -> no result page. */
@@ -128,6 +135,7 @@ function settle(r: Route): Route {
     // A reload on the quiz page: continue the saved exam if there is one
     const sv = S.phase === 'ready' ? loadSaved(S.bank) : null;
     if (sv) {
+      reopened(sv);
       S.session = sessionOf(sv);
       afterOpen();
       return r;
@@ -259,13 +267,15 @@ function noteAiService(st: unknown): boolean {
 /** Loads everything the pages need. Any single failure goes to the fatal page. */
 export async function loadAll(): Promise<void> {
   const [info, bank, list, progress, records] = await Promise.all([
-    fetchInfo(), fetchBank(), fetchBanksFull(), fetchProgress(), fetchRecords(), loadSettings(),
+    // v3.5: start() has usually read it already (it fails quietly there, then the version is still empty)
+    S.info.version ? S.info : fetchInfo(), fetchBank(), fetchBanksFull(), fetchProgress(), fetchRecords(), loadSettings(),
   ]);
   S.info = info;
   S.progress = progress;
   setBankData(bank, list.banks, list.categories);
   S.records = records.records;
   S.recordsRetention = records.retention;
+  noteRecordsRead();
 }
 
 // ---------------------------------------------------------------- signing in and out
@@ -353,8 +363,11 @@ let libraryStamp: string | null = null;
 /** v3.1: the stamp of the bank categories and the places of the visible banks in them (GET /api/auth/state `categories`) */
 let categoriesStamp: string | null = null;
 
-/** Loads everything for the signed-in user and shows the page of the current route. */
-async function enterApp(): Promise<void> {
+/**
+ * Loads everything for the signed-in user and shows the page of the current route. `state` (v3.5): the auth state start() has
+ * just read; the sign-in, password and name pages leave it out, so it is read here.
+ */
+async function enterApp(state?: AuthState): Promise<void> {
   S.authView = null;
   S.authNote = null;
   S.defaultAdmin = null;
@@ -364,7 +377,7 @@ async function enterApp(): Promise<void> {
   void refreshAi(true);
   try {
     // The stamp first: a bank imported while the rest loads makes the next check read the banks once more, never less
-    const st = await fetchAuthState();
+    const st = state ?? await fetchAuthState();
     libraryStamp = st.library ?? null;
     categoriesStamp = st.categories ?? null;
     logVisits = st.logVisits === true;
@@ -394,6 +407,7 @@ async function enterApp(): Promise<void> {
   render();
   // TL-5 step 7: a timed exam whose time ran out while signed out (or before a reload) is submitted now
   afterOpen();
+  void sendUnsent();
 }
 
 let checking = false;
@@ -435,6 +449,8 @@ function checkSession(): void {
         render();
       }
       void refreshAi(aiChanged);
+      // v3.5: the server can be reached: a finished quiz that could not be saved goes out now
+      void sendUnsent();
       if (st.library && st.library !== libraryStamp) {
         refreshLibrary().then(render, () => {
           /* the next check tries again */
@@ -509,7 +525,7 @@ export async function boot(): Promise<void> {
 /** The start-up proper (also the fatal page's retry): who is signed in, then the app, the sign-in page or the new-password page */
 async function start(): Promise<void> {
   let user: AuthUser | null;
-  let state: Awaited<ReturnType<typeof fetchAuthState>>;
+  let state: AuthState;
   try {
     // /api/info is public too: the sign-in page shows the version
     const [st, info] = await Promise.all([fetchAuthState(), fetchInfo().catch(() => null)]);
@@ -534,7 +550,7 @@ async function start(): Promise<void> {
     render();
     return;
   }
-  await enterApp();
+  await enterApp(state);
 }
 
 let retryingStart = false;
@@ -694,15 +710,16 @@ export async function signOut(): Promise<void> {
 
 /** Re-reads the questions and the bank list (after an import, or when the shared banks changed elsewhere). */
 export async function refreshLibrary(): Promise<void> {
-  // The stamp first (see enterApp)
+  // The stamps are read first (see enterApp) but kept only once the data is here: after a failure the next check still sees a
+  // difference and tries again
   const st = await fetchAuthState().catch(() => null);
-  if (st?.library) libraryStamp = st.library;
   if (st?.user) noteAiService(st);
   // The bank-manager permission may have changed with the banks (a refused bank change is often the first sign of it)
   if (st?.user && S.user && st.user.id === S.user.id && (st.user.canManageBanks !== S.user.canManageBanks || (st.user.canDownloadBanks === true) !== (S.user.canDownloadBanks === true))) S.user = st.user;
-  if (st?.categories) categoriesStamp = st.categories;
   const [bank, list] = await Promise.all([fetchBank(), fetchBanksFull()]);
   setBankData(bank, list.banks, list.categories);
+  if (st?.library) libraryStamp = st.library;
+  if (st?.categories) categoriesStamp = st.categories;
   // Exam detail shows the questions as stored now; an import may have changed them
   S.recordCache.clear();
 }
@@ -710,9 +727,10 @@ export async function refreshLibrary(): Promise<void> {
 /** v3.1: re-reads only the bank list and the categories (an administrator moved banks or changed the categories elsewhere) */
 export async function refreshBankList(): Promise<void> {
   const st = await fetchAuthState().catch(() => null);
-  if (st?.categories) categoriesStamp = st.categories;
   const list = await fetchBanksFull();
-  if (S.bank) setBankData(S.bank, list.banks, list.categories);
+  if (!S.bank) return;
+  setBankData(S.bank, list.banks, list.categories);
+  if (st?.categories) categoriesStamp = st.categories;
 }
 
 export async function refreshRecords(): Promise<void> {
@@ -730,13 +748,22 @@ export async function loadRecord(id: number): Promise<RecordDetail> {
   return d;
 }
 
-/** After POST /api/banks/delete */
-export function applyBankDeleted(d: BankDeleted): void {
-  setBankData(d.bank, d.banks);
+/**
+ * After one POST /api/banks/delete or /api/banks/sheets/delete (`sheets`): the deleted questions leave the memory at once.
+ * v3.5: the answer has no questions; call refreshAfterDelete() once after the last delete.
+ */
+export function applyBankDeleted(d: BankDeleted, id: number, sheets?: readonly string[]): void {
+  if (S.bank) setBankData(withoutDeleted(S.bank, id, sheets), d.banks);
   S.progress = d.progress;
   S.recordCache.clear();
-  // Records may have been removed or now point at a deleted bank
-  refreshRecords().then(render, () => {});
+}
+
+/**
+ * v3.5: once after the deletes of one action: reads the library with its stamp (so the next page change reads nothing) and the
+ * records (some may be gone or now point at a deleted bank). Never fails: the deletes are done, and the next check tries again.
+ */
+export async function refreshAfterDelete(): Promise<void> {
+  await Promise.allSettled([refreshLibrary(), refreshRecords()]);
 }
 
 /** After POST /api/records/delete */
@@ -759,6 +786,10 @@ export interface StartOptions {
 }
 
 export function startSession(qs: Question[], mode: Mode, kind: AttemptKind = 'exam', opts: StartOptions = {}): void {
+  // v3.5: the finished quiz whose save failed lives in the saved copy this one replaces: its request is kept and sent by itself.
+  // Not when that copy is gone (discarded on Exam & practice) or another quiz's (submit() has kept the request then)
+  const u = S.result?.unsaved;
+  if (u && u.state !== 'saved' && storedSessionKey() === u.body.key) keepUnsent(u.body);
   S.session = {
     qs, answers: {}, flags: new Set(), idx: 0, base: 0, t0: Date.now(), mode,
     sheets: [...new Set(qs.map((q) => q.sheet))],
@@ -774,12 +805,13 @@ export function startSession(qs: Question[], mode: Mode, kind: AttemptKind = 'ex
 
 /**
  * Starts an exam or (v0.6.5) a practice; if an unfinished exam or practice is saved, asks before replacing it (the texts
- * name what is saved and what starts). Used by the home, result and records pages.
+ * name what is saved and what starts). Used by the home, result and records pages. A finished quiz that could not be saved is
+ * not lost by starting another one (startSession keeps it), so nothing is asked for it.
  */
 export async function startExam(qs: Question[], mode: Mode, kind: AttemptKind = 'exam', opts: StartOptions = {}): Promise<void> {
   if (!qs.length) return;
   const saved = loadSaved(S.bank);
-  if (saved) {
+  if (saved && saved.key !== S.result?.unsaved?.body.key) {
     const savedPractice = saved.kind === 'practice';
     const ok = await ask({
       title: savedPractice ? t('quiz.overwrite.practiceTitle') : t('act.overwrite.title'),
@@ -799,6 +831,7 @@ export function resumeSession(): void {
     render();
     return;
   }
+  reopened(sv);
   S.session = sessionOf(sv);
   if (sv.dropped) toast(tn('act.resume.dropped', sv.dropped));
   navigate({ name: 'quiz' });
@@ -884,7 +917,7 @@ function applyPick(se: Session, q: Question, key: string): boolean {
 
 export function pick(q: Question, key: string): void {
   const se = S.session;
-  if (!se || timeIsUp(se) || isLocked(se.kind, se.checked, q.id)) return;
+  if (!se || ignoredWhileSaving(se) || timeIsUp(se) || isLocked(se.kind, se.checked, q.id)) return;
   const adding = applyPick(se, q, key);
   // v3.4: a key is never both picked and struck
   if (adding) se.strikes = withStrike(se.strikes, q.id, key, false);
@@ -897,7 +930,7 @@ export function pick(q: Question, key: string): void {
  *  through the same code as pick(); never advances. */
 export function toggleStrike(q: Question, key: string): void {
   const se = S.session;
-  if (!se || timeIsUp(se) || isLocked(se.kind, se.checked, q.id) || !canStrike(q) || !q.options.some((o) => o.key === key)) return;
+  if (!se || ignoredWhileSaving(se) || timeIsUp(se) || isLocked(se.kind, se.checked, q.id) || !canStrike(q) || !q.options.some((o) => o.key === key)) return;
   const { on, unpick } = strikeToggle(se.strikes, q.id, se.answers[q.id], key);
   if (unpick) applyPick(se, q, key);
   se.strikes = withStrike(se.strikes, q.id, key, on);
@@ -907,7 +940,7 @@ export function toggleStrike(q: Question, key: string): void {
 
 export function pickItem(q: Question, i: number, j: number): void {
   const se = S.session;
-  if (!se || timeIsUp(se) || isLocked(se.kind, se.checked, q.id)) return;
+  if (!se || ignoredWhileSaving(se) || timeIsUp(se) || isLocked(se.kind, se.checked, q.id)) return;
   const cur = se.answers[q.id];
   const a: Array<number | null> = Array.isArray(cur) ? (cur.slice() as Array<number | null>) : Array<number | null>(q.items.length).fill(null);
   const adding = a[i] !== j;
@@ -926,7 +959,7 @@ export function pickItem(q: Question, i: number, j: number): void {
  */
 export function checkAnswer(q: Question): void {
   const se = S.session;
-  if (!se || timeIsUp(se) || se.kind !== 'practice' || se.checked.has(q.id) || !Array.isArray(se.answers[q.id])) return;
+  if (!se || ignoredWhileSaving(se) || timeIsUp(se) || se.kind !== 'practice' || se.checked.has(q.id) || !Array.isArray(se.answers[q.id])) return;
   se.checked.add(q.id);
   se.strikes = withoutQuestion(se.strikes, q.id);
   cancelAdvance();
@@ -939,7 +972,7 @@ export function checkAnswer(q: Question): void {
 
 export function toggleFlag(q: Question): void {
   const se = S.session;
-  if (!se || timeIsUp(se)) return;
+  if (!se || ignoredWhileSaving(se) || timeIsUp(se)) return;
   if (se.flags.has(q.id)) se.flags.delete(q.id);
   else se.flags.add(q.id);
   syncQuiz();
@@ -1046,7 +1079,21 @@ export function installSessionGuards(): void {
   });
 }
 
-let submitting = false;
+/** The key of the exam / practice whose result is being saved (null = none) */
+let submitting: string | null = null;
+
+/**
+ * v3.5: the answers of this session are on their way to the server. A change now would not be in the saved result, so the
+ * answer actions ignore it. By key: another quiz opened meanwhile (or the same one, left and continued) is told apart.
+ */
+export const isSaving = (se: Session): boolean => submitting === se.key;
+
+/** The guard of the answer actions: the finish buttons show the save, the options and marks look as usual, so an ignored tap says why */
+function ignoredWhileSaving(se: Session): boolean {
+  if (!isSaving(se)) return false;
+  toast(t('common.saving'));
+  return true;
+}
 
 export interface SubmitOptions {
   /** 'timeUp': the time ran out - no confirm, the result page shows the time-up banner (TL-5) */
@@ -1061,7 +1108,12 @@ export interface SubmitOptions {
  */
 export async function submit(opts: SubmitOptions = {}): Promise<void> {
   const se = S.session;
-  if (!se || submitting) return;
+  if (!se) return;
+  if (submitting) {
+    // One save at a time; pressing Finish again (or in another quiz) while it runs says so
+    toast(t('common.saving'));
+    return;
+  }
   // The time ran out while the button was pressed: it becomes the time-up submit, without a confirm
   if (opts.end !== 'timeUp' && checkTimeUp(se)) {
     startTimeUp();
@@ -1079,8 +1131,10 @@ export async function submit(opts: SubmitOptions = {}): Promise<void> {
       return more > 0 ? t('quiz.dlg.numsMore', { list, n: more }) : t('quiz.dlg.nums', { list });
     };
     const openNums = openNumbers(se.kind, se.qs, se.answers, se.checked);
+    // v3.5: the listed numbers add up to the title (partly answered hotspots are named by their own sentence)
+    const listNums = dialogOpenNumbers(se.kind, se.qs, se.answers, se.checked);
     const flagNums = se.qs.flatMap((q, i) => (se.flags.has(q.id) ? [i + 1] : []));
-    const lists = [openNums.length ? t('quiz.dlg.open', { nums: numsText(openNums) }) : '', flagNums.length ? t('quiz.dlg.flag', { nums: numsText(flagNums) }) : '']
+    const lists = [listNums.length ? t('quiz.dlg.open', { nums: numsText(listNums) }) : '', flagNums.length ? t('quiz.dlg.flag', { nums: numsText(flagNums) }) : '']
       .filter(Boolean).join(' ');
     const withLists = (body: string): string => (lists ? `${body} ${lists}` : body);
     let go_: boolean;
@@ -1116,7 +1170,11 @@ export async function submit(opts: SubmitOptions = {}): Promise<void> {
     }
   }
 
-  submitting = true;
+  submitting = se.key;
+  runRefreshers(); // the finish buttons show it
+  // v3.5: the user can leave during the save and open another quiz; that one (and its saved copy) is not touched. By key, not
+  // by object: the same quiz left and continued is a new object with the same key, and it ends here.
+  const otherOpen = (): boolean => S.session != null && S.session.key !== se.key;
   try {
     // A practice counts its unchecked questions as not answered (see domain/practice.ts); an exam marks its not-completed
     // questions (TL-7) and sends no answer for them
@@ -1140,51 +1198,150 @@ export async function submit(opts: SubmitOptions = {}): Promise<void> {
         sheets: se.sheets, mode: se.mode, seconds, kind: se.kind, key: se.key, startedAt: se.startedAt, ...attemptTail(se.kind, timed, end),
       };
       unsavedBody = body;
+      // One save after the other, so the progress of the last answer is the newest
+      await unsentRun;
       // the client retries a lost connection or a 502 / 503 / 504 by itself (api/client.ts retryPlan): the save is idempotent
       const { notCounted: gone, recordId: savedId, ...progress } = await submitAttempt(body);
       unsavedBody = null;
       recordId = savedId ?? null;
       S.progress = progress;
       saved = true;
-      clearSaved();
+      clearSaved(se.key);
       noteFinished(se.key);
       ({ counted, left: notCounted } = countedResults(results, gone));
       const second = S.progress.history[1];
       // "Last time": the previous result of the same kind and mode
       if (second && second.mode === se.mode && kindOf(second) === se.kind) prev = second;
     } catch (e) {
+      const gone = e instanceof ApiError && e.status === 409;
+      // Its saved copy is no longer there (another quiz took the place): this request is the only copy, so it is kept and
+      // sent again by itself (sendUnsent)
+      if (!gone && unsavedBody && storedSessionKey() !== se.key) keepUnsent(unsavedBody);
       // Signed out meanwhile (the sign-in page is showing now): stay on the exam, so it can be submitted after signing in
       if (S.authView) return;
-      if (e instanceof ApiError && e.status === 409) {
+      if (gone) {
         // Every question of this exam was deleted while it was open (its bank is gone): it can never be saved, so drop it
         // instead of keeping it for another try, say why, and show the banks as they are now
         noteDiscarded(se.key);
-        clearSaved();
-        S.session = null;
+        clearSaved(se.key);
         toast(errorText(e), 9000);
-        navigate({ name: 'study' });
-        refreshLibrary().then(render, () => {});
+        const redraw = otherOpen() ? (): void => {} : render;
+        if (!otherOpen()) {
+          S.session = null;
+          navigate({ name: 'study' });
+        }
+        refreshLibrary().then(redraw, () => {});
         return;
       }
       // v1.3 (A1): no toast; the result page carries a banner with a retry button (the answers stay on this device)
     }
-    S.session = null;
-    S.result = {
+    const other = otherOpen();
+    if (!other) S.session = null;
+    // With another quiz open, the result page is not shown (a result that could not be saved is kept above)
+    if (!other) S.result = {
       results: counted, seconds, mode: se.mode, prev, recordId, notCounted, kind: se.kind, key: se.key, startedAt: se.startedAt,
       limit: exam ? se.limit : null, ended: exam ? end : null,
       ...(unsavedBody ? { unsaved: { body: unsavedBody, state: 'unsaved' as const } } : {}),
     };
-    S.rvFilter = defaultFilter(resultCounts(counted));
+    if (!other) S.rvFilter = defaultFilter(resultCounts(counted));
     // v3.3 (owner decision 3): the finished quiz's entry is replaced, so back from the result never opens it again (a quiz
     // started from a result page in a browser tab: back over its entry to that result entry, which shows the new result)
-    navigate({ name: 'result' }, { replace: S.route.name === 'quiz' });
+    if (!other) navigate({ name: 'result' }, { replace: S.route.name === 'quiz' });
+    else if (unsavedBody) toast(t('result.unsaved'), 9000);
+    // The other quiz shows none of what is refreshed here, so it is not redrawn under the user's hands
+    const redraw = other ? (): void => {} : render;
     // Some questions were deleted meanwhile: the banks in memory are out of date too
-    if (notCounted) refreshLibrary().then(render, () => {});
+    if (notCounted) refreshLibrary().then(redraw, () => {});
     // The save answered with the record's id (v0.9); the list of records is refreshed for the pages that show it
-    if (saved) refreshRecords().then(render, () => {});
+    if (saved) refreshRecords().then(redraw, () => {});
+    // The network works again: an earlier result that could not be saved goes out too
+    if (saved) queueMicrotask(() => void sendUnsent());
   } finally {
-    submitting = false;
+    submitting = null;
+    // Still on this quiz (signed out meanwhile): its finish buttons work again. After a normal save the result page follows
+    if (S.session?.key === se.key) runRefreshers();
   }
+}
+
+/** The running sendUnsent (null = none); never rejects */
+let unsentRun: Promise<void> | null = null;
+
+/**
+ * v3.5: sends the finished quizzes kept by unsent-results.ts again: after the app has loaded, when a session check succeeds
+ * (every page change, the tab coming back) and after another quiz was saved. Quiet: what still fails stays for the next time.
+ */
+function sendUnsent(): Promise<void> {
+  unsentRun ??= runUnsent().finally(() => {
+    unsentRun = null;
+  });
+  return unsentRun;
+}
+
+async function runUnsent(): Promise<void> {
+  const me = S.user?.id;
+  const stop = (): boolean => S.user?.id !== me || S.authView != null || S.phase !== 'ready';
+  let sent = false;
+  let library = false;
+  for (const body of unsentResults()) {
+    // A quiz that is finished now goes first; "Save again" is already sending this one
+    if (stop() || submitting) break;
+    const shown = (): ResultState | null => (S.result?.unsaved?.body.key === body.key ? S.result : null);
+    if (shown()?.unsaved?.state === 'saving') continue;
+    try {
+      const answer = await submitAttempt(body);
+      if (stop()) return;
+      dropUnsent(body.key);
+      noteFinished(body.key);
+      sent = true;
+      if (answer.notCounted?.length) library = true;
+      const R = shown();
+      if (R) showSaved(R, answer);
+      else S.progress = progressOf(answer);
+    } catch (e) {
+      if (stop()) return;
+      // No answer of the backend itself: the others would fail too
+      if (!(e instanceof ApiError) || e.kind !== 'http') break;
+      if (e.status !== 409 && e.status !== 400) continue;
+      // It can never be saved (its questions are gone): say why, like a normal save does
+      dropUnsent(body.key);
+      const R = shown();
+      if (R) delete R.unsaved;
+      toast(errorText(e), 9000);
+      library = true;
+    }
+  }
+  if (!sent && !library) return;
+  await Promise.allSettled([sent ? refreshRecords() : null, library ? refreshLibrary() : null]);
+  // Never under the user's hands in a quiz
+  if (!stop() && S.route.name !== 'quiz') render();
+}
+
+/** The study progress in the answer of a save */
+function progressOf(answer: AttemptResponse): typeof S.progress {
+  const { notCounted: _gone, recordId: _id, ...progress } = answer;
+  return progress;
+}
+
+/** A kept result was saved after all: fills the result page like a normal save; returns how many questions were not counted */
+function showSaved(R: ResultState, answer: AttemptResponse): number {
+  const u = R.unsaved;
+  S.progress = progressOf(answer);
+  const { counted, left } = countedResults(R.results, answer.notCounted);
+  R.results = counted;
+  R.notCounted = left;
+  R.recordId = answer.recordId ?? null;
+  const second = S.progress?.history[1];
+  if (second && second.mode === R.mode && kindOf(second) === R.kind) R.prev = second;
+  if (u) u.state = 'saved';
+  S.rvFilter = defaultFilter(resultCounts(counted));
+  setTimeout(() => {
+    if (S.result === R && R.unsaved === u) {
+      delete R.unsaved;
+      // Another quiz may be open by now: nothing is redrawn under the user's hands
+      if (S.route.name !== 'quiz') render();
+    }
+  }, 3500);
+  return left;
 }
 
 /**
@@ -1199,34 +1356,24 @@ export async function retryUnsavedResult(): Promise<void> {
   u.state = nextUnsaved(u.state, 'retry');
   render();
   try {
-    const answer: AttemptResponse = await submitAttempt(u.body);
+    // One save after the other; the kept results being sent now may include this one
+    await unsentRun;
+    if (S.result !== R || R.unsaved !== u || (u.state as UnsavedState) === 'saved') return;
+    const answer = await submitAttempt(u.body);
+    dropUnsent(R.key);
     if (S.result !== R) return;
-    const { notCounted: gone, recordId, ...progress } = answer;
-    S.progress = progress;
-    clearSaved();
+    clearSaved(R.key);
     noteFinished(R.key);
-    const { counted, left } = countedResults(R.results, gone);
-    R.results = counted;
-    R.notCounted = left;
-    R.recordId = recordId ?? null;
-    const second = S.progress.history[1];
-    if (second && second.mode === R.mode && kindOf(second) === R.kind) R.prev = second;
-    u.state = nextUnsaved(u.state, 'ok');
-    S.rvFilter = defaultFilter(resultCounts(counted));
+    const left = showSaved(R, answer);
     render();
-    setTimeout(() => {
-      if (S.result === R && R.unsaved === u) {
-        delete R.unsaved;
-        render();
-      }
-    }, 3500);
     if (left) refreshLibrary().then(render, () => {});
     refreshRecords().then(render, () => {});
   } catch (e) {
     if (S.authView || S.result !== R) return;
     if (e instanceof ApiError && e.status === 409) {
       noteDiscarded(R.key);
-      clearSaved();
+      clearSaved(R.key);
+      dropUnsent(R.key);
       delete R.unsaved;
       toast(errorText(e), 9000);
       refreshLibrary().then(render, () => {});

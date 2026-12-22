@@ -351,6 +351,13 @@ details[open] > summary .bk-chev { transform: rotate(180deg); }
   .bk-pick select { min-height: 44px; }
   .bk-skip > summary { min-height: 44px; }
 }
+/* v3.5 phones: Download, Update and Delete share one line (they still wrap where the labels are wider than the row); the icon
+   of the first one lines up with the bank's name, and the tap areas meet in the gap without covering each other */
+@media (max-width: 480px) {
+  .bk-bankacts { column-gap: 2px; margin-left: -4px; }
+  .bk-act { padding-inline: 4px; gap: 4px; }
+  .bk-act::after { inset: 0 -1px; }
+}
 
 /* Backstop: anchors never land under the pinned top bar */
 #bk-import, #bk-guide { scroll-margin-top: calc(var(--top-h, 0px) + 16px); }
@@ -389,7 +396,7 @@ details[open] > summary .bk-chev { transform: rotate(180deg); }
 .bkc-dlg { width: min(560px, calc(100vw - 24px)); }
 .bkc-body { display: grid; gap: 10px; margin-top: 8px; }
 .bkc-create, .bkc-edit { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; }
-.bkc-input { flex: 1 1 12ch; min-width: 0; min-height: 44px; box-sizing: border-box; }
+.bkc-input { flex: 1 1 12ch; min-width: 0; min-height: 44px; padding: 6px 10px; box-sizing: border-box; }
 .bkc-btn { min-height: 44px; }
 .bkc-btns { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; }
 .bkc-cats { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }

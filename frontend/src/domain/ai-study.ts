@@ -219,7 +219,7 @@ const blank = (messageId: number | null, now: number | null): Answer => ({
   messageId, status: 'streaming', error: null, truncated: false, content: '', lang: null, createdAt: now, finishedAt: null, sample: null,
 });
 
-const isGood = (a: Answer | null): a is Answer => a != null && a.status === 'done' && a.content !== '';
+const isGood = (a: Answer | null): a is Answer => a != null && a.status === 'done' && a.content.trim() !== '';
 
 export function reduce(e: Entry, a: Action): Entry {
   switch (a.type) {
@@ -238,7 +238,8 @@ export function reduce(e: Entry, a: Action): Entry {
       };
     }
     case 'ask':
-      return { ...e, requesting: true, polling: false, failure: null };
+      // `loading` ends here too: without a lookup result (loadSaved null) no 'saved' came before the ask
+      return { ...e, loading: false, requesting: true, polling: false, failure: null };
     case 'event':
       return onEvent(e, a.ev, a.now ?? null);
     case 'askFailed':
@@ -370,6 +371,13 @@ export function entryView(entry: Entry, settingsLang: ReplyLang, nowSec?: number
     return {
       text: at.content, phase: 'streaming', note: null, canRegenerate: false, canStop: e.chatId != null || !e.polling,
       savedAt: null, sample: at.sample, truncated: false, thinking: at.thinking === true && at.content === '',
+    };
+  }
+  // An answer that ended without any text (saved before the service refused those) never hides the previous good one
+  if (at.status === 'done' && !isGood(at) && isGood(shown)) {
+    return {
+      text: shown.content, phase: 'done', note: { kind: 'failedPrev', reason: 'error', code: 'ai.up.protocol' }, canRegenerate: true,
+      canStop: false, savedAt: shown.finishedAt, sample: shown.sample, truncated: shown.truncated,
     };
   }
   if (at.status === 'done') {

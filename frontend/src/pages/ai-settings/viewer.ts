@@ -8,6 +8,7 @@ import { markdownEl } from '../../components/ai-render.ts';
 import { iconButton } from '../../components/icon-button.ts';
 import { miniIcon } from '../../components/mini-icons.ts';
 import { footerOf } from '../../domain/ai-chat.ts';
+import { createLatest } from '../../domain/ai-reads.ts';
 import { focusAfterClear } from '../../domain/ai-settings.ts';
 import { aiCodeText, errorText } from '../../i18n/errors.ts';
 import { t } from '../../i18n/index.ts';
@@ -102,6 +103,8 @@ export async function openViewer(u: AiAdminUserRow, onChanged: () => void): Prom
   let chat: AiChatDetail | null = null;
   let chatId: number | null = null;
   let chatErr: unknown = null;
+  // A late answer of a chat (or version) that is no longer the picked one is dropped: Delete acts on the picked one
+  const chatReads = createLatest();
   let busy = false;
   // v1.3: the reader's own open / closed choice of each reasoning block
   const reasoningOpen = new Map<number, boolean>();
@@ -121,6 +124,7 @@ export async function openViewer(u: AiAdminUserRow, onChanged: () => void): Prom
       detail = await fetchAiUser(u.id);
       err = null;
       if (chatId != null && !detail.chats.some((c) => c.id === chatId)) {
+        chatReads.cancel();
         chatId = null;
         chat = null;
       }
@@ -139,10 +143,14 @@ export async function openViewer(u: AiAdminUserRow, onChanged: () => void): Prom
     chatId = id;
     chat = null;
     chatErr = null;
+    const newest = chatReads.begin();
     draw();
     try {
-      chat = await adminChat(u.id, id, at ?? undefined);
+      const got = await adminChat(u.id, id, at ?? undefined);
+      if (!newest()) return;
+      chat = got;
     } catch (e) {
+      if (!newest()) return;
       if (aiDown(e)) {
         d.close();
         return;
@@ -170,6 +178,7 @@ export async function openViewer(u: AiAdminUserRow, onChanged: () => void): Prom
       await clearAiData(what === 'chat' && chatId != null ? { userId: u.id, what: 'chat', chatId } : { userId: u.id, what: what === 'memories' ? 'memories' : 'chats' });
       toast(t('ai.set.user.cleared'));
       if (what !== 'memories') {
+        chatReads.cancel();
         chatId = null;
         chat = null;
       }
@@ -189,6 +198,7 @@ export async function openViewer(u: AiAdminUserRow, onChanged: () => void): Prom
 
   const backToList = (): void => {
     const was = chatId;
+    chatReads.cancel();
     chatId = null;
     chat = null;
     draw();

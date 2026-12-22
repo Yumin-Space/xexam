@@ -8,16 +8,19 @@ export const fetchBank = (): Promise<Bank> => getJson<Bank>('/api/bank');
 /** v3.1: the bank list together with the categories */
 export const fetchBanksFull = (): Promise<BanksResponse> => getJson<BanksResponse>('/api/banks');
 export const fetchBanks = async (): Promise<BankSummary[]> => (await fetchBanksFull()).banks;
-/** Delete a bank. withRecords also deletes its study data (stats, per-question detail, records that only contain this bank). */
+/**
+ * Delete a bank. withRecords also deletes its study data (stats, per-question detail, records that only contain this bank).
+ * v3.5: `slim` leaves the questions out of the answer; the page reads them once after its last delete (refreshAfterDelete).
+ */
 export const deleteBank = (id: number, withRecords: boolean): Promise<BankDeleted> =>
-  postJson<BankDeleted>('/api/banks/delete', { id, withRecords });
+  postJson<BankDeleted>('/api/banks/delete', { id, withRecords, slim: true });
 
 /**
  * v1.1 (C-B1): delete some sheets of a bank (never all of them, never an AI bank's). The answer is the same as the bank delete's.
  * `withRecords` also deletes the study data of the deleted questions.
  */
 export const deleteSheets = (id: number, sheets: readonly string[], withRecords: boolean): Promise<BankDeleted> =>
-  postJson<BankDeleted>('/api/banks/sheets/delete', { id, sheets, withRecords });
+  postJson<BankDeleted>('/api/banks/sheets/delete', { id, sheets, withRecords, slim: true });
 
 /** v1.6: one bank as .xlsx (import format) or .docx (for reading). Default time limit 120 s. v1.9: `langs` = the ticked languages (missing = all three). */
 export const downloadBank = (id: number, format: DownloadFormat, langs?: readonly DownloadLang[]): Promise<FileDownload> =>

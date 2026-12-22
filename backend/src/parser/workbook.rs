@@ -90,19 +90,80 @@ fn parse_part(
 
 /// `_si_text`: collects only `<t>` and the `<t>` inside `<r>`; ignores `<rPh>`.
 fn si_text(si: &Element) -> String {
-    let mut out = String::new();
+    let mut out = CellText::default();
     for child in &si.children {
         if child.is(NS, "t") {
-            out.push_str(child.text.as_deref().unwrap_or(""));
+            out.push(child.text.as_deref().unwrap_or(""));
         } else if child.is(NS, "r") {
             for t in &child.children {
                 if t.is(NS, "t") {
-                    out.push_str(t.text.as_deref().unwrap_or(""));
+                    out.push(t.text.as_deref().unwrap_or(""));
                 }
             }
         }
     }
-    out
+    out.text
+}
+
+/// Cell text with the `_xHHHH_` escapes of the .xlsx string type decoded (v3.5; not in the legacy version): Excel writes a
+/// carriage return in a cell as `_x000D_`, and a literal `_x000D_` as `_x005F_x000D_`.
+#[derive(Default)]
+struct CellText {
+    text: String,
+    /// The last thing written was a decoded CR (as LF): an LF right after it, also in the next run, is the same line break
+    after_cr: bool,
+}
+
+impl CellText {
+    /// Appends the text of one `<t>` / `<v>`, decoding it in a single pass (a decoded `_` starts no other escape). CR LF and
+    /// a lone CR become LF; a character XML does not allow is dropped; a surrogate value is no character and stays as it is.
+    fn push(&mut self, text: &str) {
+        let mut rest = text;
+        while let Some((before, after)) = rest.split_once("_x") {
+            self.plain(before);
+            let Some((code, tail)) = escape_code(after) else {
+                self.plain("_x");
+                rest = after;
+                continue;
+            };
+            match char::from_u32(code) {
+                Some('\r') => {
+                    self.text.push('\n');
+                    self.after_cr = true;
+                }
+                Some(c) if xml::is_xml_char(c) => self.plain(c.encode_utf8(&mut [0; 4])),
+                Some(_) => {}
+                None => {
+                    self.plain("_x");
+                    self.plain(after.strip_suffix(tail).unwrap_or(""));
+                }
+            }
+            rest = tail;
+        }
+        self.plain(rest);
+    }
+
+    fn plain(&mut self, s: &str) {
+        if s.is_empty() {
+            return;
+        }
+        let s = if self.after_cr {
+            s.strip_prefix('\n').unwrap_or(s)
+        } else {
+            s
+        };
+        self.after_cr = false;
+        self.text.push_str(s);
+    }
+}
+
+/// What follows `_x` when it is an escape: exactly four hex digits and `_`. The value, and the text after it.
+fn escape_code(after: &str) -> Option<(u32, &str)> {
+    let digits = after
+        .get(..4)
+        .filter(|d| d.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    let tail = after.get(4..)?.strip_prefix('_')?;
+    Some((u32::from_str_radix(digits, 16).ok()?, tail))
 }
 
 /// `_col_index`: the leading letter string of a reference -> 0-based column index. Returns None if there is no letter prefix. Values saturate (only columns 0-5 are meaningful).
@@ -197,7 +258,11 @@ fn read_sheet(
                         }
                     }
                     Some("b") => Rc::from(if text == "1" { "TRUE" } else { "FALSE" }),
-                    _ => Rc::from(text),
+                    _ => {
+                        let mut out = CellText::default();
+                        out.push(text);
+                        Rc::from(out.text)
+                    }
                 }
             };
             if !py_strip(&val).is_empty() {

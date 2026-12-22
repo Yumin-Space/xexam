@@ -1,5 +1,5 @@
 // v2.5 / v2.6: pure helpers of the Home dashboard.
-import type { WrongItem } from '../api/dashboard.ts';
+import type { Dashboard, WrongBank, WrongItem } from '../api/dashboard.ts';
 import type { Question } from '../types/api.ts';
 import { shown, type Lang } from './language.ts';
 import { shownName, type NamedUser } from './user-name.ts';
@@ -44,6 +44,14 @@ export interface QuestionSource {
   questions: ReadonlyArray<Question>;
 }
 
+// One index per loaded question list: Home resolves every practised bank's board in one paint
+const indexes = new WeakMap<ReadonlyArray<Question>, ReadonlyMap<string, Question>>();
+function questionIndex(questions: ReadonlyArray<Question>): ReadonlyMap<string, Question> {
+  let index = indexes.get(questions);
+  if (!index) indexes.set(questions, index = new Map(questions.map((q) => [q.id, q])));
+  return index;
+}
+
 /**
  * Resolves the server's ids against the loaded bank; an id the client does not know (not loaded, retired) is skipped and
  * the board shrinks (places are numbered again). The stem comes through `shown()`, so it is in `lang` when the question
@@ -51,7 +59,7 @@ export interface QuestionSource {
  */
 export function wrongRows(items: readonly WrongItem[], bank: QuestionSource | null | undefined, lang: Lang): WrongRow[] {
   if (!bank) return [];
-  const byId = new Map(bank.questions.map((q) => [q.id, q]));
+  const byId = questionIndex(bank.questions);
   const rows: WrongRow[] = [];
   for (const it of items) {
     if (rows.length >= PODIUM_PLACES) break;
@@ -66,6 +74,29 @@ export function wrongRows(items: readonly WrongItem[], bank: QuestionSource | nu
     });
   }
   return rows;
+}
+
+/** The boards the server sent; from a server that sends one mixed list, that list split by bank */
+export function wrongBanks(top: Dashboard['wrongTop']): readonly WrongBank[] {
+  if (top.banks) return top.banks;
+  const ids = [...new Set(top.items.map((i) => i.bankId))];
+  return ids.map((bankId) => ({ bankId, items: top.items.filter((i) => i.bankId === bankId) }));
+}
+
+/** The bank the viewer chose for the board, and the bank that was the latest practised one then */
+export interface BoardChoice {
+  bankId: number;
+  latest: number;
+}
+
+/**
+ * The bank on the board (`banks` = the latest practised first): the chosen one while it is still there and the latest
+ * practised bank is the one it was chosen beside, else the latest; null when nothing was practised yet
+ */
+export function boardBank(banks: readonly WrongBank[], choice: BoardChoice | null): WrongBank | null {
+  const latest = banks[0];
+  if (!latest) return null;
+  return (choice?.latest === latest.bankId && banks.find((b) => b.bankId === choice.bankId)) || latest;
 }
 
 /** The rows in left-to-right order (4, 2, 1, 3, 5), also the tab order of the points; missing places are left out */

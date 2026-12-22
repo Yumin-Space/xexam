@@ -888,12 +888,20 @@ impl Store {
                 &question_ids,
             )?;
             if with_records {
-                let only_user = (!viewer.admin).then_some(viewer.user);
+                // Every user (administrator) or only the viewer
+                let whose = if viewer.admin {
+                    String::new()
+                } else {
+                    format!(
+                        " AND attempt_id IN (SELECT id FROM attempts WHERE user_id={})",
+                        viewer.user
+                    )
+                };
                 let mut touched: BTreeSet<i64> = BTreeSet::new();
                 for chunk in question_ids.chunks(IN_CHUNK) {
                     let marks = vec!["?"; chunk.len()].join(",");
                     let mut st = c.prepare(&format!(
-                        "SELECT DISTINCT attempt_id FROM attempt_items WHERE question_id IN ({marks})"
+                        "SELECT DISTINCT attempt_id FROM attempt_items WHERE question_id IN ({marks}){whose}"
                     ))?;
                     let rows = st.query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
                         r.get::<_, i64>(0)
@@ -902,39 +910,19 @@ impl Store {
                         touched.insert(row?);
                     }
                 }
+                // By question, not exam by exam: the store lock is held until the commit
+                exec_in_chunks(
+                    c,
+                    &format!("DELETE FROM attempt_items WHERE question_id IN ({{marks}}){whose}"),
+                    &question_ids,
+                )?;
+                // Only the touched exams: one that was empty before stays
+                let mut del = c.prepare(
+                    "DELETE FROM attempts WHERE id=?1 \
+                     AND NOT EXISTS (SELECT 1 FROM attempt_items WHERE attempt_id=?1)",
+                )?;
                 for attempt in touched {
-                    if let Some(user) = only_user {
-                        let mine = c
-                            .query_row(
-                                "SELECT 1 FROM attempts WHERE id=?1 AND user_id=?2",
-                                params![attempt, user],
-                                |_| Ok(()),
-                            )
-                            .optional()?
-                            .is_some();
-                        if !mine {
-                            continue;
-                        }
-                    }
-                    for chunk in question_ids.chunks(IN_CHUNK) {
-                        let marks = vec!["?"; chunk.len()].join(",");
-                        let mut args: Vec<rusqlite::types::Value> = vec![attempt.into()];
-                        args.extend(chunk.iter().map(|q| q.clone().into()));
-                        c.execute(
-                            &format!(
-                                "DELETE FROM attempt_items WHERE attempt_id=? AND question_id IN ({marks})"
-                            ),
-                            rusqlite::params_from_iter(args),
-                        )?;
-                    }
-                    let left: i64 = c.query_row(
-                        "SELECT COUNT(*) FROM attempt_items WHERE attempt_id=?1",
-                        params![attempt],
-                        |r| r.get(0),
-                    )?;
-                    if left == 0 {
-                        c.execute("DELETE FROM attempts WHERE id=?1", params![attempt])?;
-                    }
+                    del.execute(params![attempt])?;
                 }
             }
             Ok(Some(DeletedBank {

@@ -34,6 +34,8 @@
 .same-w { display: inline-grid; justify-items: start; }
 .same-w > * { grid-area: 1 / 1; }
 .same-w-ghost { visibility: hidden; }
+/* v3.5: the shorter word ("Exam") stands in the middle of the tag, not at its left edge */
+.qkind .same-w { justify-items: center; }
 .qbar .r { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 14px; }
 .timer { font-size: 17px; font-weight: 600; }
 .qtime { display: inline-flex; align-items: baseline; gap: 4px; }
@@ -64,6 +66,16 @@
 .btn.qsubmit-exam:active:not(:disabled) { background: var(--go-exam-active); }
 .btn.qsubmit-practice:active:not(:disabled) { background: var(--go-practice-active); }
 .btn.qsubmit .mi { width: 16px; height: 16px; }
+/* v3.5: the finish buttons (top row, bar, answer sheet) while the result is being saved: a neutral grey key like a disabled
+   primary button, "Saving…" over the hidden label, so the button keeps its width and nothing beside it moves */
+.btn.is-saving[aria-busy="true"][aria-disabled="true"] {
+  position: relative; background: var(--fill); border-color: var(--line); color: var(--ink2); box-shadow: none; cursor: progress;
+}
+/* the pill of the top row has no border: a hairline, or the grey is lost on the grey page */
+.btn.qsubmit.is-saving[aria-busy="true"][aria-disabled="true"] { box-shadow: inset 0 0 0 1px var(--line); }
+.btn.is-saving > :not(.saving-l) { visibility: hidden; }
+.saving-l { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; white-space: nowrap; }
+.saving-l .l-short { display: none; }
 /* v1.1 TL-5: the locked page of an exam whose time ran out */
 .timeup { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(0, 0, 0, .45); }
 .timeup-card { max-width: 420px; width: 100%; padding: 24px 22px; text-align: center; background: var(--card); border: 1px solid var(--line-soft); border-radius: 12px; box-shadow: var(--shadow-xs); }
@@ -71,7 +83,8 @@
 .timeup-card h2:focus { outline: none; }
 .timeup-card p { margin: 0; color: var(--ink2); }
 /* The progress meter: a thin bar below the row on wide screens, the row's bottom edge on phones */
-.meter { flex: 0 0 100%; height: 4px; margin: 4px 0 0; background: var(--hover-strong); border-radius: 999px; overflow: hidden; pointer-events: none; }
+/* the bar reaches 6 px past the cards (its negative margin pulls the exit button out); the line ends with them */
+.meter { flex: 0 0 calc(100% - 6px); height: 4px; margin: 4px 0 0; background: var(--hover-strong); border-radius: 999px; overflow: hidden; pointer-events: none; }
 .meter i { display: block; height: 100%; background: var(--print); border-radius: 999px; }
 
 /* Auto-advance indicator: a small quiet tag with a dot, only there as a reminder */
@@ -212,7 +225,7 @@
   .btn.qsubmit { display: inline-flex; }
   /* 601-880 px: the progress meter is the bar's bottom edge, not an extra row (the bar stays one row, about 44 px) */
   .qbar { position: relative; padding-bottom: 6px; }
-  .meter { position: absolute; left: 0; right: 0; bottom: 0; flex: none; margin: 0; }
+  .meter { position: absolute; left: 0; right: 6px; bottom: 0; flex: none; margin: 0; }
   .rail-count { margin: 0; font-size: 13px; }
   .rail-body { margin-top: 12px; }
 }
@@ -267,6 +280,10 @@
   /* v2.2: the same form in practice and exam: the short Finish label on every phone; .tight only shortens the count */
   .btn.qsubmit .lbl { display: none; }
   .btn.qsubmit .lbl-s { display: inline; }
+  /* the pill is only as wide as "完成" here: "保存中" without the dots, a little smaller (its name keeps the full text) */
+  .btn.qsubmit .saving-l { font-size: 11px; }
+  .btn.qsubmit .saving-l .l-full { display: none; }
+  .btn.qsubmit .saving-l .l-short { display: inline; }
   .qtime { align-items: center; }
   .qtime .mi { display: inline; width: 16px; height: 16px; color: var(--ink3); }
   .meter { position: absolute; left: 0; right: 0; bottom: 0; flex: none; height: 3px; margin: 0; border-radius: 0; }
@@ -339,6 +356,11 @@
   }
   .rail-close .mi { width: 18px; height: 18px; }
   .rail-body { display: block; flex: 1 1 auto; min-height: 0; margin-top: 8px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
+  /* v3.5: a closed drawer is not laid out (a long session has a tile per question, rebuilt on every Next). Closing keeps it
+     drawn for the slide; opening shows it at once, because the current tile is scrolled to right away */
+  .rail-body { transition: content-visibility 0s linear .22s allow-discrete; }
+  .rail:not(.open) .rail-body { content-visibility: hidden; }
+  .rail.open .rail-body { transition: none; }
   /* the tile grid fills the drawer width (44 px targets kept); the 4 practice filter chips stay on one line at 360 px */
   .rail .tiles { grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); justify-items: center; }
   .rail .sheet-chips { flex-wrap: nowrap; gap: 4px; }
@@ -368,7 +390,7 @@
   .qbar .qpos-btn:active, .qbar .qpos-btn[aria-expanded="true"] { background: var(--hover-strong); }
 }
 @media (max-width: 600px) and (prefers-reduced-motion: reduce), (orientation: landscape) and (max-height: 500px) and (prefers-reduced-motion: reduce) {
-  .rail, .rail.open { transition: none; }
+  .rail, .rail.open, .rail-body { transition: none; }
   .qz-backdrop { animation: none; }
 }
 
@@ -490,7 +512,7 @@ html[data-hand] .pverdict svg { background: #fff; border-radius: 50%; padding: 2
 /* v2.6 preview, blackboard mode (html[data-hand], the "Aa" switch in the bar): the question itself is hand-written (stem,
    options, hotspot items and their choices); the bar, the counters and the buttons keep the page font */
 html[data-hand] .qz :where(.stem, .opt .t, .hs-item p),
-html[data-hand] .qz :is(.stem, .opt, .hs-item) [lang] { font-family: 'Xexam Hand', var(--en); }
+html[data-hand] .qz :is(.stem, .opt, .hs-item) [lang] { font-family: 'Xexam Hand Latin', var(--en); }
 html[data-hand]:lang(zh-CN) .qz :where(.stem, .opt .t, .hs-item p),
 html[data-hand] .qz :is(.stem, .opt, .hs-item) [lang|="zh"] { font-family: 'Xexam Hand', var(--zh); }
 html[data-hand]:lang(ja) .qz :where(.stem, .opt .t, .hs-item p),

@@ -76,6 +76,15 @@ describe('a failed regenerate keeps the last good answer', () => {
     const v = entryView(e, 'en');
     assert.deepEqual([v.text, v.phase, v.note], ['good', 'done', { kind: 'failedPrev', reason: 'error', code: 'ai.up.timeout' }]);
   });
+  it('a regenerate that ended without any text keeps it too (v3.5), live and saved', () => {
+    const live = run(good(), { type: 'ask' }, START, ev('done', { truncated: true }));
+    const saved = run(emptyEntry(), { type: 'saved', saved: { chatId: 7, latest: answer({ content: ' \n' }), lastGood: answer() } });
+    for (const e of [live, saved]) {
+      const v = entryView(e, 'en');
+      assert.deepEqual([v.text, v.phase, v.note], ['good', 'done', { kind: 'failedPrev', reason: 'error', code: 'ai.up.protocol' }]);
+      assert.equal(v.truncated, false);
+    }
+  });
   it('a stopped regenerate keeps it too', () => {
     const e = run(good(), { type: 'ask' }, START, ev('delta', { text: 'x' }), { type: 'localStop' });
     const v = entryView(e, 'en');

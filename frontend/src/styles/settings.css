@@ -7,7 +7,7 @@
 
 .set-sec h2 { margin-bottom: 4px; }
 .set-sechead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; }
-:is(.set-sechead, .set-themeseg) + .set-cards, .set-sechead + .set-themeseg, .set-sechead + .set-switch { margin-top: 12px; }
+:is(.set-sechead, .set-themeseg, .set-themeseg-def) + .set-cards, .set-sechead + :is(.set-themeseg, .set-switch, .set-reset) { margin-top: 12px; }
 .set-desc { margin-bottom: 16px; max-width: 46em; font-size: 14px; color: var(--ink3); }
 .set-note + .set-switch { margin-top: 8px; }
 .set-note { margin-top: 12px; font-size: 13px; color: var(--ink3); max-width: 46em; }
@@ -31,8 +31,8 @@
 .set-card-desc { padding-inline: 2px; font-size: 13.5px; line-height: 1.55; color: var(--ink2); overflow-wrap: anywhere; }
 
 /* ---------- Theme previews ----------
-   A preview of the theme the page is drawn in uses the page's own tokens; a preview of the other theme uses the
-   "inverted" tokens (--ink is dark on a light page and light on a dark page), so both always look like what they show. */
+   Fixed colours, not the live tokens: a preview shows its theme whichever theme the page is drawn in. They are copied from the
+   two palettes in main.css; change them there and here together. */
 .set-sw-frame { display: grid; height: 64px; overflow: hidden; border: 1px solid var(--line-soft); border-radius: 6px; }
 .set-sw-frame.pair { grid-template-columns: 1fr 1fr; }
 .set-sw { display: grid; grid-template-columns: 26% minmax(0, 1fr); min-width: 0; background: var(--sw-bg); }
@@ -42,16 +42,10 @@
 .set-sw-main i:nth-child(2) { width: 72%; }
 .set-sw-main i.acc { width: 46%; height: 9px; background: var(--sw-acc); }
 
-/* Light page */
-.set-sw.light { --sw-bg: var(--sheet); --sw-side: var(--page); --sw-text: var(--line); --sw-acc: var(--print); }
-.set-sw.dark { --sw-bg: var(--ink); --sw-side: var(--graphite); --sw-text: var(--line); --sw-acc: var(--print-soft); }
-/* Dark page (chosen, or "System" while the device is dark) */
-:root[data-theme="dark"] .set-sw.light { --sw-bg: var(--ink); --sw-side: var(--graphite); --sw-text: var(--ink3); --sw-acc: var(--print-soft); }
-:root[data-theme="dark"] .set-sw.dark { --sw-bg: var(--sheet); --sw-side: var(--page); --sw-text: var(--ink3); --sw-acc: var(--print); }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .set-sw.light { --sw-bg: var(--ink); --sw-side: var(--graphite); --sw-text: var(--ink3); --sw-acc: var(--print-soft); }
-  :root:not([data-theme="light"]) .set-sw.dark { --sw-bg: var(--sheet); --sw-side: var(--page); --sw-text: var(--ink3); --sw-acc: var(--print); }
-}
+/* Light: --sheet, the menu (a little darker than --page so that it shows this small), --line, --print */
+.set-sw.light { --sw-bg: #F6F8FA; --sw-side: #E6EAEF; --sw-text: #D1D9E0; --sw-acc: #0969DA; }
+/* Dark: --page (black), --fill (the real menu is black too and would not show), --ink3, --print */
+.set-sw.dark { --sw-bg: #000000; --sw-side: #1A2029; --sw-text: #9A9A9A; --sw-acc: #7098F6; }
 
 /* ---------- Interface language: a segmented control ----------
    The three cards hold only a short native name, so they sit on one soft track; the picked one is the raised chip
@@ -158,7 +152,7 @@
 
 /* v2.6 preview: Settings › Text — each card names itself in its own face */
 .set-text-normal { font-family: inherit; }
-.set-text-hand { font-family: 'Xexam Hand', var(--en); font-size: 1.08em; }
+.set-text-hand { font-family: 'Xexam Hand Latin', var(--en); font-size: 1.08em; }
 html:lang(zh-CN) .set-text-hand { font-family: 'Xexam Hand', var(--zh); }
 html:lang(ja) .set-text-hand { font-family: 'Xexam Hand', var(--jp); }
 

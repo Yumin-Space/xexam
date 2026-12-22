@@ -121,15 +121,51 @@ fn scan_retry(v: &Value, depth: u8, delay: &mut Option<u64>, daily: &mut bool) {
     }
 }
 
-/// `retry in 12.5s` in a message, as milliseconds.
+/// Milliseconds of a whole unit word (`ms` is never read as `m`); `None` for any other word.
+fn unit_ms(word: &str) -> Option<f64> {
+    Some(match word {
+        "ms" | "msec" | "msecs" | "millisecond" | "milliseconds" => 1.0,
+        "s" | "sec" | "secs" | "second" | "seconds" => 1000.0,
+        "m" | "min" | "mins" | "minute" | "minutes" => 60_000.0,
+        "h" | "hr" | "hrs" | "hour" | "hours" => 3_600_000.0,
+        "d" | "day" | "days" => 86_400_000.0,
+        _ => return None,
+    })
+}
+
+/// The wait a message names after `retry in`, as milliseconds: numbers with their units, added up (`12.5s`, `950ms`,
+/// `1m3s`, `2 minutes 5 seconds`). A first number without a known unit counts as seconds.
 fn message_delay_ms(msg: &str) -> Option<u64> {
     let lower = msg.to_ascii_lowercase();
-    let rest = &lower[lower.find("retry in ")? + "retry in ".len()..];
-    let end = rest
-        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
-        .unwrap_or(rest.len());
-    let secs: f64 = rest.get(..end)?.parse().ok()?;
-    (secs.is_finite() && (0.0..=1.0e9).contains(&secs)).then(|| (secs * 1000.0).round() as u64)
+    let mut rest = &lower[lower.find("retry in ")? + "retry in ".len()..];
+    let mut total: Option<f64> = None;
+    loop {
+        rest = rest.trim_start();
+        let end = rest
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(rest.len());
+        // a full stop that ends the sentence is not part of the number
+        let Ok(n) = rest[..end].trim_end_matches('.').parse::<f64>() else {
+            break;
+        };
+        let after = rest[end..].trim_start();
+        let word_end = after
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(after.len());
+        match (unit_ms(&after[..word_end]), total) {
+            (Some(unit), _) => {
+                total = Some(total.unwrap_or(0.0) + n * unit);
+                rest = &after[word_end..];
+            }
+            (None, None) => {
+                total = Some(n * 1000.0);
+                break;
+            }
+            (None, Some(_)) => break,
+        }
+    }
+    let ms = total?;
+    (ms.is_finite() && (0.0..=1.0e12).contains(&ms)).then(|| ms.round() as u64)
 }
 
 /// For a 429: how long to wait (the response header first, then the body) and whether the quota is a daily one.
@@ -358,6 +394,42 @@ mod tests {
         assert!(UpCode::Auth.is_config());
         assert!(!UpCode::Timeout.is_config());
         assert!(!UpCode::RateLimit.is_config());
+    }
+
+    #[test]
+    fn retry_hint_reads_the_unit_of_a_wait_named_in_the_message() {
+        for (text, want) in [
+            ("retry in 950ms", (Some(950), false)),
+            ("retry in 853.1ms.", (Some(853), false)),
+            ("retry in 1m3s", (Some(63_000), false)),
+            ("retry in 1m 3.5s", (Some(63_500), false)),
+            ("retry in 23.5s", (Some(23_500), false)),
+            ("retry in 12.5s.", (Some(12_500), false)),
+            ("retry in 30 seconds", (Some(30_000), false)),
+            ("retry in 5 minutes.", (Some(300_000), false)),
+            ("retry in 2h", (Some(7_200_000), true)),
+            ("retry in 1 hour 30 minutes", (Some(5_400_000), true)),
+            ("retry in 1 day", (Some(86_400_000), true)),
+            ("retry in 1d2h.", (Some(93_600_000), true)),
+            // no unit, or an unknown word: seconds, as before
+            ("retry in 20", (Some(20_000), false)),
+            ("retry in 20.", (Some(20_000), false)),
+            ("retry in 20 or later", (Some(20_000), false)),
+            // a number that does not belong to the wait ends it
+            ("retry in 10s (code 7)", (Some(10_000), false)),
+            ("retry in 10s 7 times", (Some(10_000), false)),
+            ("retry in a moment", (None, false)),
+            ("retry in ", (None, false)),
+            ("retry in 1.2.3s", (None, false)),
+        ] {
+            let body =
+                serde_json::json!({"error": {"message": format!("Rate limited. Please {text}")}});
+            assert_eq!(
+                retry_hint(429, body.to_string().as_bytes(), None),
+                want,
+                "{text}"
+            );
+        }
     }
 
     #[test]

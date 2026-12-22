@@ -252,11 +252,11 @@ fn open_store(data_dir: &Path, journal: JournalMode) -> Result<Arc<Store>, Strin
             data_dir.join(xexam_backend::database::BACKUP_DIR).display()
         ),
         DbError::Migration(_) => {
-            // The copy written before the upgrade stays; the newest file in the backup directory is that copy
+            // The copy written before the upgrade, or the one an earlier failed start kept, is the newest file there
             let dir = data_dir.join(xexam_backend::database::BACKUP_DIR);
             match newest_backup(&dir) {
                 Some(copy) => format!(
-                    "cannot open database: {e}. Nothing was changed; the copy {} was written.",
+                    "cannot open database: {e}. Nothing was changed; a copy is kept at {}.",
                     copy.display()
                 ),
                 None => format!("cannot open database: {e}. Nothing was changed."),

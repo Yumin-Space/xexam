@@ -1,7 +1,7 @@
 # Screenshot tool
 
-Retakes every screenshot of the READMEs and docs (`docs/<lang>/screenshots/`, 30 desktop and 12 iPhone images per
-language, 42 in all, plus two iPhone images of the practice answer effects for the README gallery) from a throw-away Xexam instance that holds only made-up demo data. Every value the images show is
+Retakes every screenshot of the READMEs and docs (`docs/<lang>/screenshots/`, 31 desktop and 12 iPhone images per
+language, 43 in all, plus two iPhone images of the practice answer effects for the README gallery) from a throw-away Xexam instance that holds only made-up demo data. Every value the images show is
 made up, also on the AI pages: the stub's address `http://ai-stub:9000/v1`, the fake key (shown as `…9c21`), the
 `demo-*` models, the demo users and banks. The tool never connects to any other instance, so real addresses, keys or
 model choices cannot appear. Run it from the repository root:
@@ -46,7 +46,7 @@ A full run of the three languages takes a few minutes, plus the image builds whe
 4. `seed.py` signs in as the default administrator (who chooses a demo password), imports the banks, adds the users
    alex, sam, kim and lee and some study records (v2.6: every user signs in with an e-mail such as `sam@example.com` and
    has a display name; `seed.Session.sign_in` passes the first-sign-in gate, `seed.login_of` / `seed.name_of` map the short
-   handles; the administrator's two practice records leave five questions with wrong answers, so the most-missed board of the Home has five places), sets up AI with the made-up provider and a made-up key (provider,
+   handles; right before each Home image `seed.open_board` answers five questions of the first bank wrong, so the most-missed board of the Home has five places), sets up AI with the made-up provider and a made-up key (provider,
    key, model, test, the AI+ feature on) and saves two memories of the administrator. Because a user's AI+ feature can
    be switched only while AI+ is available, sam and alex get it only after that, and alex's AI+ feature is then
    paused: Users shows a bright (sam) and a dark (alex) badge, AI settings an Active and a Paused row. No AI chat
@@ -65,11 +65,11 @@ A full run of the three languages takes a few minutes, plus the image builds whe
 5. `scenes.py` opens one headless Chrome per language (temporary profile, UTC clock, light theme unless the scene is the
    dark one) and drives the real UI through DOM clicks. Tall pages are cut where no text line, control or card is
    split; the System log image is sized so its whole card (lead, filters, lines, note) is in view. Two pages are
-   shortened in the page itself so their card ends inside the image: Question banks shows the guide unfolded with
-   only its first two sections (basics and the six columns), and About shows only the first bullets of the newest
+   shortened in the page itself so their card ends inside the image: Question banks shows the guide opened at
+   its first section (the basics; the other sections stay folded), and About shows only the first bullets of the newest
    version. The AI Chat scene (as the administrator) turns the administrator's free mode on through `POST /api/ai/free`, so the green
    "Free mode" tag shows right of the title (AI Chat has no mode switch; the choice is in Settings, in the
-   administrator-only AI chat mode section that the Settings image shows, with Normal selected), starts a chat through the
+   administrator-only AI chat mode section, below the part of the page that the Settings image shows), starts a chat through the
    API in the language of the run, opens it, sends a second question through its composer and deletes the chat again
    and turns free mode off afterwards; its conversation box follows the window height, so the window is made just tall enough for the whole
    conversation and the image ends below it.
@@ -133,7 +133,7 @@ first is retried with another one), and `npm ci` (only when `frontend/node_modul
 | `retake.py` | Entry point: options, backend and ai-service, frontend, seeding, the languages, clean-up |
 | `demo_banks.py` | The made-up demo question banks (and which made-up category holds each, `CATEGORY_OF`) |
 | `seed.py` | Users, banks, records, the AI setup (with the AI+ feature of sam and alex, alex paused) and the System log activity, through the API |
-| `scenes.py` | The 42 scenes and the two answer-effect scenes (the AI+ panel, result, summary, AI Chat, the AI settings tabs and safety limits included), the layout / feedback checks, and how each image is sized |
+| `scenes.py` | The 43 scenes and the two answer-effect scenes (the AI+ panel, result, summary, AI Chat, the AI settings tabs and safety limits included), the layout / feedback checks, and how each image is sized |
 | `browser.py` | Finding and starting Chrome, a small DevTools (CDP) client, PNG metadata removal |
 | `../../tests/integration/ai_stub.py` | The made-up AI provider (shared with the stack check of CI) |
 

@@ -254,6 +254,16 @@ fn put_qstat(c: &Connection, user: i64, qid: &str, attempts: i64, correct: i64) 
     .expect("stats");
 }
 
+/// [`put_qstat`] with a streak and the time of the last answer.
+fn put_qstat_at(c: &Connection, user: i64, qid: &str, n: (i64, i64, i64), at: Option<&str>) {
+    let (attempts, correct, streak) = n;
+    c.execute(
+        "INSERT INTO user_stats(user_id, question_id, attempts, correct, wrong, streak, at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![user, qid, attempts, correct, attempts - correct, streak, at],
+    )
+    .expect("stats");
+}
+
 fn set_display(c: &Connection, user: i64, name: &str) {
     c.execute(
         "UPDATE users SET display_name=?1 WHERE id=?2",
@@ -280,6 +290,28 @@ fn wrong_ids(j: &Value) -> Vec<String> {
         .collect()
 }
 
+/// `wrongTop.banks` as `(bank id, question ids)`; `items` always repeats the first bank's list.
+fn boards(j: &Value) -> Vec<(i64, Vec<String>)> {
+    let banks = j["wrongTop"]["banks"].as_array().expect("banks");
+    let first = banks
+        .first()
+        .map_or_else(|| json!([]), |b| b["items"].clone());
+    assert_eq!(j["wrongTop"]["items"], first);
+    banks
+        .iter()
+        .map(|b| {
+            let id = b["bankId"].as_i64().expect("bankId");
+            let items = b["items"].as_array().expect("items");
+            assert!(items.iter().all(|i| i["bankId"] == json!(id)));
+            let ids = items
+                .iter()
+                .map(|i| i["questionId"].as_str().expect("id").to_string())
+                .collect();
+            (id, ids)
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------- tests
 
 #[tokio::test]
@@ -290,7 +322,8 @@ async fn empty_install_has_the_exact_shape() {
     assert_eq!(keys(&j), ["ranking", "wrongTop"]);
     assert_eq!(keys(&j["ranking"]), ["me", "top", "users"]);
     assert_eq!(keys(&j["ranking"]["me"]), ["answered", "correct", "rank"]);
-    assert_eq!(keys(&j["wrongTop"]), ["items"]);
+    assert_eq!(keys(&j["wrongTop"]), ["banks", "items"]);
+    assert_eq!(j["wrongTop"]["banks"], json!([]));
     assert_eq!(j["ranking"]["top"], json!([]));
     assert_eq!(j["ranking"]["users"], json!(0));
     assert_eq!(j["ranking"]["me"]["rank"], Value::Null);
@@ -316,6 +349,7 @@ async fn entries_have_the_exact_keys_and_need_a_session() {
         keys(&j["wrongTop"]["items"][0]),
         ["attempts", "bankId", "questionId", "wrong"]
     );
+    assert_eq!(keys(&j["wrongTop"]["banks"][0]), ["bankId", "items"]);
     let r = send(
         &a.router,
         build("GET", "/api/dashboard", Some(HOST), &[], Body::empty()),
@@ -476,7 +510,7 @@ async fn pruning_keeps_the_ranking_and_reset_clears_both_lists() {
                 &Attempt {
                     results: vec![AttemptResult {
                         id: "q1".into(),
-                        correct: i % 3 != 0,
+                        correct: i % 3 != 2, // the last answer is wrong, so the question is still open
                     }],
                     sheets: vec!["S".into()],
                     mode: "all".into(),
@@ -547,10 +581,17 @@ async fn most_missed_follows_the_bank_scope() {
         put_qstat(&c, w.id, "one", 3, 2);
     }
     let jb = dash_json(&a, &b).await;
-    assert_eq!(wrong_ids(&jb), ["one"]);
+    assert_eq!(boards(&jb), [(bank1, vec!["one".to_string()])]);
     assert!(!jb.to_string().contains("two"));
     let ja = dash_json(&a, &adm).await;
-    assert_eq!(wrong_ids(&ja), ["two", "one"]);
+    assert_eq!(
+        boards(&ja),
+        [
+            (bank1, vec!["one".to_string()]),
+            (bank2, vec!["two".to_string()])
+        ]
+    );
+    let ja = json!({"wrongTop": ja["wrongTop"]["banks"][1]});
     assert_eq!(ja["wrongTop"]["items"][0]["wrong"], json!(5));
     assert_eq!(ja["wrongTop"]["items"][0]["attempts"], json!(6));
     assert_eq!(ja["wrongTop"]["items"][0]["bankId"], json!(bank2));
@@ -609,19 +650,160 @@ async fn ordering_ties_are_stable_and_capped_at_five() {
         put_q(&c, &format!("t{i}"), Some(bank), true, i);
     }
     put_q(&c, "b2", Some(bank2), true, 1);
+    put_q(&c, "t0", Some(bank), true, 0);
     put_qstat(&c, adm.id, "t1", 4, 1); // wrong 3, correct 1
     put_qstat(&c, adm.id, "t2", 3, 0); // wrong 3, correct 0: before t1
     put_qstat(&c, adm.id, "t3", 5, 3); // wrong 2
     put_qstat(&c, adm.id, "t4", 5, 3); // identical to t3: position order
-    put_qstat(&c, adm.id, "b2", 5, 3); // identical, later bank
+    put_qstat(&c, adm.id, "t0", 6, 4); // same wrong, more correct: after t3 and t4
+    put_qstat(&c, adm.id, "b2", 9, 0); // another bank: its own board
     put_qstat(&c, adm.id, "t5", 2, 1); // wrong 1: cut by the cap of five
     put_qstat(&c, adm.id, "t6", 3, 2); // wrong 1
     put_qstat(&c, adm.id, "t7", 3, 3); // no wrong
     for _ in 0..2 {
         let j = dash_json(&a, &adm).await;
-        assert_eq!(wrong_ids(&j), ["t2", "t1", "t3", "t4", "b2"]);
+        assert_eq!(wrong_ids(&j), ["t2", "t1", "t3", "t4", "t0"]);
+        // no answer times: the bank with more open questions first
+        assert_eq!(boards(&j)[1], (bank2, vec!["b2".to_string()]));
         assert_eq!(j["wrongTop"]["items"].as_array().expect("items").len(), 5);
     }
+}
+
+#[tokio::test]
+async fn banks_come_latest_answer_first_and_a_finished_bank_stays_listed() {
+    let a = app();
+    let w = user(&a, "wanda");
+    let c = raw(&a.db);
+    let ids: Vec<i64> = (1..=6)
+        .map(|i| put_bank(&c, &format!("Sample {i}")))
+        .collect();
+    for (i, bank) in ids.iter().enumerate() {
+        grant(&c, w.id, *bank);
+        for k in 0..3 {
+            put_q(&c, &format!("b{}q{k}", i + 1), Some(*bank), true, k);
+        }
+    }
+    // bank 1: long ago, by far the most misses; bank 2: the latest answer; bank 3: nothing open any more
+    put_qstat_at(&c, w.id, "b1q0", (40, 3, 0), Some("2026-01-05 09:00"));
+    put_qstat_at(&c, w.id, "b1q1", (30, 3, 1), Some("2026-01-05 09:10"));
+    put_qstat_at(&c, w.id, "b2q0", (3, 1, 0), Some("2026-11-20 08:00"));
+    put_qstat_at(&c, w.id, "b2q1", (1, 1, 1), Some("2026-11-22 13:00")); // a right answer counts as practice
+    put_qstat_at(&c, w.id, "b3q0", (5, 3, 2), Some("2026-06-01 10:00"));
+    // banks 4 and 5: the same minute, bank 5 has more open questions; bank 6: never answered
+    put_qstat_at(&c, w.id, "b4q0", (2, 1, 0), Some("2026-03-01 10:00"));
+    put_qstat_at(&c, w.id, "b5q0", (2, 1, 0), Some("2026-03-01 10:00"));
+    put_qstat_at(&c, w.id, "b5q1", (2, 1, 0), Some("2026-03-01 09:00"));
+    let s = |v: &[&str]| v.iter().map(ToString::to_string).collect::<Vec<_>>();
+    let j = dash_json(&a, &w).await;
+    assert_eq!(
+        boards(&j),
+        [
+            (ids[1], s(&["b2q0"])),
+            (ids[2], s(&[])),
+            (ids[4], s(&["b5q0", "b5q1"])),
+            (ids[3], s(&["b4q0"])),
+            (ids[0], s(&["b1q0", "b1q1"])),
+        ]
+    );
+    // a bank taken away disappears, and so do banks with only retired questions
+    c.execute(
+        "DELETE FROM user_banks WHERE user_id=?1 AND bank_id=?2",
+        params![w.id, ids[1]],
+    )
+    .expect("revoke");
+    c.execute(
+        "UPDATE questions SET active=0 WHERE bank_id=?1",
+        params![ids[0]],
+    )
+    .expect("retire");
+    let left: Vec<i64> = boards(&dash_json(&a, &w).await)
+        .iter()
+        .map(|(b, _)| *b)
+        .collect();
+    assert_eq!(left, [ids[2], ids[4], ids[3]]);
+}
+
+#[tokio::test]
+async fn two_right_answers_in_a_row_take_a_question_off_the_board() {
+    let n = Arc::new(AtomicUsize::new(0));
+    let a = app_with(Arc::new(FnClock(move || {
+        format!("2026-11-22 14:{:02}", n.fetch_add(1, Ordering::SeqCst) % 60)
+    })));
+    let w = user(&a, "tara");
+    let bank = {
+        let c = raw(&a.db);
+        let bank = put_bank(&c, "Sample bank");
+        grant(&c, w.id, bank);
+        put_q(&c, "q1", Some(bank), true, 1);
+        bank
+    };
+    let answer = |correct: bool| {
+        a.store
+            .record_attempt(
+                w.id,
+                &Attempt {
+                    results: vec![AttemptResult {
+                        id: "q1".into(),
+                        correct,
+                    }],
+                    sheets: vec!["S".into()],
+                    mode: "all".into(),
+                    seconds: 5,
+                    kind: AttemptKind::Practice,
+                    limit: None,
+                    end: None,
+                },
+            )
+            .expect("record");
+    };
+    // wrong, right, wrong, right: the streak starts again after a miss; the second right answer in a row clears it
+    for (correct, on_board) in [
+        (false, true),
+        (true, true),
+        (false, true),
+        (true, true),
+        (true, false),
+        (true, false),
+        (false, true),
+    ] {
+        answer(correct);
+        let j = dash_json(&a, &w).await;
+        assert_eq!(wrong_ids(&j).len(), usize::from(on_board));
+        assert_eq!(boards(&j)[0].0, bank, "the bank stays listed");
+    }
+}
+
+/// `cargo test --release --test v26_dashboard -- --ignored --nocapture`: the time of one request with 20 banks and 20,000
+/// answered questions.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn measure_twenty_banks_with_twenty_thousand_answers() {
+    let a = app();
+    let mut c = raw(&a.db);
+    let banks: Vec<i64> = (0..20)
+        .map(|i| put_bank(&c, &format!("Sample {i}")))
+        .collect();
+    let tx = c.transaction().expect("tx");
+    for i in 0..20_000_i64 {
+        let id = format!("{:016x}", i.wrapping_mul(0x9E37_79B9_7F4A_7C15_u64 as i64));
+        put_q(&tx, &id, Some(banks[(i % 20) as usize]), true, i / 20);
+        let at = format!("2026-{:02}-{:02} 10:00", i % 12 + 1, i % 28 + 1);
+        put_qstat_at(
+            &tx,
+            1,
+            &id,
+            (i % 9 + 1, i % 4 % (i % 9 + 1), i % 3),
+            Some(&at),
+        );
+    }
+    tx.commit().expect("commit");
+    let v = Viewer::admin(1);
+    a.store.dashboard_as(&v).expect("warm");
+    let t = std::time::Instant::now();
+    for _ in 0..50 {
+        a.store.dashboard_as(&v).expect("dashboard");
+    }
+    println!("one dashboard: {:?}", t.elapsed() / 50);
 }
 
 #[tokio::test]

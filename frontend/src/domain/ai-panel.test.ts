@@ -70,6 +70,16 @@ describe('pressPlan', () => {
   });
 });
 
+describe('pressPlan while the saved answer is looked up (v3.5)', () => {
+  it('expanded or collapsed: the press goes through open, never lost and never a blind ask', () => {
+    assert.deepEqual(pressPlan(showing(hint('q1')), hint('q1'), false, true), { switchTo: false, expand: true, action: 'open', scroll: true });
+    assert.equal(pressPlan(showing(hint('q1'), true), hint('q1'), false, true).action, 'open');
+  });
+  it('expanded with a finished answer still sends nothing', () => {
+    assert.equal(pressPlan(showing(hint('q1')), hint('q1'), false, false).action, 'none');
+  });
+});
+
 describe('chevronPlan', () => {
   it('idle: expands, no request (nothing to peek)', () => {
     assert.deepEqual(chevronPlan(idle, null), { switchTo: false, collapsed: false, action: 'none', scroll: false });

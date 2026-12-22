@@ -293,7 +293,8 @@ fn insert_row(c: &Connection, r: &ActivityRow) -> Result<(), DbError> {
             if r.ok { "ok" } else { "fail" },
             opt_cut(&r.reason, 80),
             ip,
-            opt_cut(&r.country, 2),
+            // A two-letter code, or the country name of a lookup answer without a code
+            opt_cut(&r.country, 64),
             opt_cut(&r.region, 64),
             opt_cut(&r.city, 64),
             opt_cut(&r.ua, UA_MAX),

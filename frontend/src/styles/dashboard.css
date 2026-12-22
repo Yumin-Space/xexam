@@ -2,11 +2,10 @@
    Accents: the navy hero tile, the amber thread of the AI card and its button, the small chalk board (v2.6 --board / --chalk
    tokens) of the most missed questions; everything else is quiet. Prefix dash-. */
 
-/* v2.6 preview (owner): the whole Home in a hand-written face: a ~210 KB subset of Xiaolai (OFL, github.com/lxgw/kose-font;
-   licence in public/fonts/Xiaolai-OFL.txt, shipped as /fonts/Xiaolai-OFL.txt) holding the characters of the UI texts in zh / ja / en, kana and ASCII. Not in it: the AI
-   assessment card and the question text (any character can appear there), which keep the page font of their language. */
+/* v2.6 preview (owner): the whole Home in the hand-written face (hand-font.css). Not in it: the question text (any character
+   can appear there), which keeps the page font of its language. */
 /* Only in blackboard mode (the top-bar pencil switch, html[data-hand]) */
-html[data-hand] .page-dash { font-family: 'Xexam Hand', var(--en); }
+html[data-hand] .page-dash { font-family: 'Xexam Hand Latin', var(--en); }
 html[data-hand]:lang(zh-CN) .page-dash { font-family: 'Xexam Hand', var(--zh); }
 html[data-hand]:lang(ja) .page-dash { font-family: 'Xexam Hand', var(--jp); }
 /* Blackboard mode: the Home's line icons look hand-drawn (a wobble filter from domain/hand-mode.ts and an offset retrace) */
@@ -31,12 +30,16 @@ html[data-hand] .page-dash :is(.dash-pick-stem, .dash-pick-ans-l):lang(ja) { fon
 .dash-ico { width: 28px; height: 28px; flex: none; }
 
 .dash-hero { align-items: center; gap: 16px; min-height: 80px; padding: 16px 20px; background: var(--primary); color: var(--on-primary); }
-/* Blackboard mode only: a hand-drawn paper plane on a looping flight line across the tile (decoration, behind the words) */
-.dash-doodle { display: none; flex: 1 1 0; min-width: 0; max-width: 220px; max-height: 48px; height: auto; margin-inline: 12px 2px; pointer-events: none; overflow: hidden; }
+/* Blackboard mode only: a hand-drawn paper plane on a looping flight line across the tile (decoration, behind the words). Its
+   box takes the room left beside the words and is a size container: under 60 px the plane would be a smudge and is not drawn */
+.dash-doodle-box { display: none; flex: 1 1 0; min-width: 0; max-width: 220px; margin-inline: 12px 2px; align-items: center; container-type: inline-size; pointer-events: none; }
+.dash-doodle { display: none; flex: 1 1 0; min-width: 0; max-height: 48px; height: auto; overflow: hidden; }
 /* Owner: the tile keeps the height it has in the normal mode, and its words never wrap for the plane */
 /* In blackboard mode the words take only their own width and the plane fills the room between them and the arrow, so it
-   never lies over the words (on a narrow phone it simply gets smaller) */
+   never lies over the words (it gets smaller with the room, and is left out where too little is left) */
+html[data-hand] .dash-doodle-box { display: flex; }
 html[data-hand] .dash-doodle { display: block; }
+@container (max-width: 60px) { html[data-hand] .dash-doodle { display: none; } }
 html[data-hand] .dash-hero-text { flex: 0 1 auto; }
 html[data-hand] .dash-hero { gap: 10px; }
 .dash-doodle path { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
@@ -97,6 +100,53 @@ html[data-hand] .dash-hero { gap: 10px; }
 .dash-h { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; margin-bottom: 8px; }
 .page-dash .dash-h h2 { font-size: 15px; font-weight: 600; margin: 0; }
 .dash-meta { font-size: var(--fs-xs); color: var(--ink3); }
+/* The most missed board's bank (components/bank-picker.ts): the title keeps its width, the box takes the room left of it. The
+   button is 44 px high for the finger, its face 32 px; the negative margins keep the row as high as the face */
+.dash-h:has(> .dash-bank, > .dash-bank-one) { position: relative; flex-wrap: nowrap; align-items: center; min-height: 32px; }
+.dash-h:has(> .dash-bank, > .dash-bank-one) h2 { flex: none; }
+.dash-bank { display: flex; justify-content: flex-end; flex: 0 1 auto; min-width: 0; }
+.dash-bank-one { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--ink3); }
+.dash-bank-btn {
+  display: flex; align-items: center; min-width: 0; min-height: 44px; margin: -6px 0; padding: 0; border: 0; background: none;
+  color: var(--ink2); font: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent;
+}
+.dash-bank-face {
+  display: flex; align-items: center; gap: 6px; min-width: 0; height: 32px; padding: 0 8px 0 12px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--card);
+}
+.dash-bank-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 1.5; }
+.dash-bank-ic { flex: none; width: 14px; height: 14px; }
+.dash-bank-chev { color: var(--ink3); transition: transform .15s ease; }
+.dash-bank-btn[aria-expanded="true"] .dash-bank-chev { transform: rotate(180deg); }
+.dash-bank-btn[aria-expanded="true"] .dash-bank-face, .dash-bank-btn:active .dash-bank-face { background: var(--hover-strong); color: var(--ink); }
+.dash-bank-btn:focus-visible { outline: none; }
+.dash-bank-btn:focus-visible .dash-bank-face { outline: 2px solid var(--print); outline-offset: 2px; }
+/* Hangs from the row, so it may be as wide as the card */
+.dash-bank-menu {
+  position: absolute; z-index: 20; top: calc(100% + var(--pop-gap)); right: 0; box-sizing: border-box; display: grid; gap: 1px; align-content: start;
+  width: max-content; min-width: min(220px, 100%); max-width: min(360px, 100%); max-height: 360px; padding: var(--pop-pad); overflow-y: auto; overscroll-behavior: contain;
+  border: 1px solid var(--pop-border); border-radius: var(--pop-radius); background: var(--card); box-shadow: var(--shadow-pop);
+  animation: nav-pop-in .12s ease-out;
+}
+.dash-bank-menu.up { top: auto; bottom: calc(100% + var(--pop-gap)); }
+.dash-bank-item {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 36px; margin: 0; padding: 6px 10px 6px 8px; border: 0;
+  border-radius: var(--pop-item-radius); background: transparent; color: var(--ink); font: inherit; font-size: 14px; line-height: 1.4; text-align: left;
+  cursor: pointer; -webkit-tap-highlight-color: transparent;
+}
+.dash-bank-item[aria-checked="true"] { font-weight: 600; }
+.dash-bank-item:active { background: var(--hover-strong); }
+.dash-bank-item:focus-visible { outline: 2px solid var(--print); outline-offset: -2px; }
+.dash-bank-chk { flex: none; display: flex; width: 16px; height: 16px; color: var(--print); }
+.dash-bank-chk .dash-bank-ic { width: 16px; height: 16px; }
+.dash-bank-lbl { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.dash-bank-n { flex: none; min-width: 1.5ch; text-align: right; font-size: 13px; font-weight: 400; font-variant-numeric: tabular-nums; color: var(--ink3); }
+@media (hover: hover) {
+  .dash-bank-btn:hover .dash-bank-face { background: var(--hover); }
+  .dash-bank-item:hover { background: var(--hover); }
+}
+@media (pointer: coarse) { .dash-bank-item { min-height: 44px; } }
+@media (prefers-reduced-motion: reduce) { .dash-bank-chev { transition: none; } .dash-bank-menu { animation: none; } }
 .dash-none { margin-top: 12px; font-size: 13.5px; overflow-wrap: anywhere; }
 .dash-fail { display: grid; gap: 8px; justify-items: start; }
 
@@ -154,6 +204,13 @@ html[data-hand] .dash-hero { gap: 10px; }
 /* A long label beside a dot steps down a size before it moves under the dot (domain/dash.ts boardLayout) */
 .dash-curve-t.dash-t11 { font-size: 11px; }
 .dash-curve-t.dash-t10 { font-size: 10px; }
+/* Nothing open in this bank: one line in the middle of the clean board */
+/* The visible empty board covers an invisible drawn one that gives it its height (components/chalk-board.ts emptyBoard) */
+.dash-none-stack { display: grid; }
+.dash-none-stack > * { grid-area: 1 / 1; min-width: 0; }
+.dash-none-stack > .dash-board-wrap { visibility: hidden; }
+.dash-board-none { display: grid; place-items: center; padding: 16px; text-align: center; }
+.dash-board-none p { margin: 0; max-width: 24em; font-size: 14.5px; line-height: 1.6; color: var(--chalk-dim); overflow-wrap: anywhere; text-wrap: balance; }
 .dash-board-skel .dash-chalk path { opacity: .25; }
 /* The points' tap targets: transparent buttons over the drawing (>= 44 px; the page sets their place and size) */
 .dash-pts { list-style: none; margin: 0; padding: 0; }
@@ -173,6 +230,12 @@ html[data-hand] .dash-hero { gap: 10px; }
 .dash-pick-layer { grid-area: 1 / 1; display: grid; gap: 6px; align-content: start; min-width: 0; }
 .dash-pick-layer:not(.on) { visibility: hidden; }
 @media not ((hover: hover) and (pointer: fine)) { .dash-pick-layer:not(.on) { display: none; } }
+/* One very long question may not stretch the cards of every bank: a longer one scrolls inside the region (296 = 320 less the
+   region's padding, so a hidden question alone never makes a scrollbar) */
+@media (hover: hover) and (pointer: fine) {
+  .dash-pick-stack { max-height: 320px; overflow-y: auto; overscroll-behavior: contain; }
+  .dash-pick-layer:not(.on) { max-height: 296px; overflow: hidden; }
+}
 .dash-pick-stem { margin: 0; font-size: 14.5px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); }
 /* The correct answer under the stem: a small green label, then one line per correct option / hotspot item */
 .dash-pick-ans { display: grid; gap: 2px; margin: 0; padding-left: 10px; border-left: 3px solid var(--answer-right); }
@@ -190,7 +253,8 @@ html[data-hand] .dash-hero { gap: 10px; }
   .dash-hello h1 { font-size: 22px; }
   .dash-hero { min-height: 72px; padding: 14px 16px; gap: 12px; }
   /* the plane only takes the room left beside the words (they stay on one line), as far right as the arrow allows */
-  .dash-doodle { max-height: 40px; margin-inline: 8px 0; }
+  .dash-doodle-box { margin-inline: 8px 0; }
+  .dash-doodle { max-height: 40px; }
   .dash-row { gap: 8px; }
   .dash-row .dash-tile { min-height: 88px; padding: 10px 6px; }
   /* Four tiles (a bank manager with AI Chat) would be about 68 px each at 320 px: two by two */
@@ -214,11 +278,13 @@ html[data-hand] .dash-hero { gap: 10px; }
   .page-dash { max-width: 1080px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .page-dash > * { grid-column: 1 / -1; }
   .page-dash > .dash-rank, .page-dash > .dash-wrong { grid-column: auto; }
+  /* The two titles stand on one line and the two boards start at the same height, box or not */
+  .page-dash .dash-h { min-height: 32px; align-items: center; }
   /* Every small tile in ONE row, whatever their number (4 to 6) */
   .dash-row, .dash-row:is([data-n="4"], [data-n="5"], [data-n="6"]) { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-columns: none; }
   /* The plane fills the room between the words and the arrow (its drawing keeps its proportions and is centred there); the
      48 px height cap keeps the hero at its normal height */
-  .dash-doodle { max-width: none; }
+  .dash-doodle-box { max-width: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

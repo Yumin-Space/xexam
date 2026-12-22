@@ -1,5 +1,6 @@
 //! The AI database (`<XEXAM_AI_DATA>/xexam-ai.db`, spec 2.2): one `Mutex<Connection>`, every write in
-//! `BEGIN IMMEDIATE … COMMIT`, the lock never held across an `.await`.
+//! `BEGIN IMMEDIATE … COMMIT`, the lock never held across an `.await`. The calls block; [`blocking`] keeps the other
+//! tasks of the service running meanwhile.
 //!
 //! Deleted user content: `secure_delete=ON` zeroes freed pages, and every delete of user content schedules a
 //! `PRAGMA wal_checkpoint(TRUNCATE)` (coalesced, at most one run per 10 s, see `app::spawn_checkpointer`) so the old page
@@ -36,6 +37,17 @@ pub struct Store {
     journal: String,
     checkpoint: Arc<Notify>,
     checkpoint_runs: AtomicU64,
+}
+
+/// Runs database work (the wait for the lock included). On a worker of the multi-thread runtime the other tasks move to
+/// another thread first, so one slow query does not stop the whole service on a one-CPU server. Elsewhere (a
+/// current-thread runtime, no runtime) `block_in_place` is not allowed or not needed: a direct call.
+fn blocking<T>(f: impl FnOnce() -> T) -> T {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+    match Handle::try_current().map(|h| h.runtime_flavor()) {
+        Ok(RuntimeFlavor::MultiThread) => tokio::task::block_in_place(f),
+        _ => f(),
+    }
 }
 
 fn create_dir_private(dir: &Path) -> std::io::Result<()> {
@@ -327,7 +339,8 @@ pub fn write_schema9_fixture(path: &Path) -> rusqlite::Result<()> {
 }
 
 /// Copies the whole database (`VACUUM INTO`) to `<backups>/xexam-ai-schema<from>-<YYYYMMDD-HHMMSS>.db` (local time;
-/// `-2`, `-3`, ... when the name is taken) and returns the path. The directory is created private (0700).
+/// `-2`, `-3`, ... when the name is taken) and returns the path. The directory is created private (0700). A copy that
+/// could not be finished is removed again.
 fn backup_copy(conn: &Connection, backups: &Path, from: &str) -> Result<PathBuf, String> {
     create_dir_private(backups).map_err(|e| format!("{}: {}", backups.display(), e.kind()))?;
     let stamp = jiff::Zoned::now().strftime("%Y%m%d-%H%M%S").to_string();
@@ -351,9 +364,55 @@ fn backup_copy(conn: &Connection, backups: &Path, from: &str) -> Result<PathBuf,
     let text = target
         .to_str()
         .ok_or_else(|| format!("{}: not a UTF-8 path", target.display()))?;
-    conn.execute("VACUUM INTO ?1", [text])
-        .map_err(|e| format!("{}: {e}", target.display()))?;
+    if let Err(e) = conn.execute("VACUUM INTO ?1", [text]) {
+        // the name was free above, so this can only be the part this call wrote
+        let _ = std::fs::remove_file(&target);
+        return Err(format!("{}: {e}", target.display()));
+    }
     Ok(target)
+}
+
+/// The schema number stored in a database.
+fn schema_number(c: &Connection) -> rusqlite::Result<String> {
+    c.query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| {
+        r.get(0)
+    })
+}
+
+/// `true` when `backups` holds another readable copy of schema `from` than `copy`.
+fn has_other_copy(backups: &Path, from: &str, copy: &Path) -> bool {
+    let prefix = format!("xexam-ai-schema{from}-");
+    let Ok(dir) = std::fs::read_dir(backups) else {
+        return false;
+    };
+    dir.flatten().any(|e| {
+        let path = e.path();
+        let name = e.file_name();
+        let named = name
+            .to_str()
+            .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".db"));
+        // opened read-only: a cut-off or empty file has no schema row
+        named
+            && path != copy
+            && Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .and_then(|c| schema_number(&c))
+                .is_ok_and(|v| v == from)
+    })
+}
+
+/// After a failed upgrade: a service that is restarted again and again would add one full copy per start. The copy this
+/// start wrote is removed only when the database still has schema `from` (the transaction was rolled back) and an
+/// earlier copy of that schema exists; so the first copy always stays.
+fn drop_repeated_copy(conn: &Connection, backups: &Path, from: &str, copy: &Path) {
+    if schema_number(conn).is_ok_and(|v| v == from) && has_other_copy(backups, from, copy) {
+        match std::fs::remove_file(copy) {
+            Ok(()) => tracing::info!(
+                "The upgrade failed again, so the copy {} was removed; an earlier copy of schema {from} is kept.",
+                copy.display()
+            ),
+            Err(e) => tracing::warn!("cannot remove {}: {}", copy.display(), e.kind()),
+        }
+    }
 }
 
 /// Host part of a base URL, cut to 40 characters; `connection-1` when there is none.
@@ -608,9 +667,6 @@ impl Store {
                 let copy = backup_copy(&conn, backups, v).map_err(|e| {
                     format!("cannot back up the AI database before the upgrade ({e}); nothing was changed")
                 })?;
-                let tx = conn
-                    .transaction_with_behavior(TransactionBehavior::Immediate)
-                    .map_err(|e| format!("cannot upgrade the AI database {{path}}: {e}"))?;
                 let run = |tx: &Transaction| -> rusqlite::Result<UpgradeReport> {
                     let from: u32 = v.parse().unwrap_or(0);
                     // adds what a '1' … '4' file lacks; a no-op for the rest. A schema-10 file already dropped its retired
@@ -696,10 +752,18 @@ impl Store {
                     families,
                     cleared,
                     pace,
-                } = run(&tx)
-                    .map_err(|e| format!("cannot upgrade the AI database {{path}}: {e}"))?;
-                tx.commit()
-                    .map_err(|e| format!("cannot upgrade the AI database {{path}}: {e}"))?;
+                } = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .and_then(|tx| {
+                        let report = run(&tx)?;
+                        tx.commit()?;
+                        Ok(report)
+                    })
+                    .map_err(|e| {
+                        // the transaction is gone (rolled back) here
+                        drop_repeated_copy(&conn, backups, v, &copy);
+                        format!("cannot upgrade the AI database {{path}}: {e}")
+                    })?;
                 tracing::info!(
                     "Upgraded the AI database to schema {}. A copy of the previous version was saved first: {}.",
                     schema::SCHEMA_VERSION,
@@ -881,7 +945,7 @@ impl Store {
         &self,
         f: impl FnOnce(&Connection) -> rusqlite::Result<T>,
     ) -> rusqlite::Result<T> {
-        f(&self.lock())
+        blocking(|| f(&self.lock()))
     }
 
     /// Runs `f` in one `BEGIN IMMEDIATE … COMMIT` transaction (rolled back when `f` fails).
@@ -889,11 +953,13 @@ impl Store {
         &self,
         f: impl FnOnce(&Transaction) -> Result<T, E>,
     ) -> Result<T, E> {
-        let mut conn = self.lock();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let out = f(&tx)?;
-        tx.commit()?;
-        Ok(out)
+        blocking(|| {
+            let mut conn = self.lock();
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let out = f(&tx)?;
+            tx.commit()?;
+            Ok(out)
+        })
     }
 
     /// Asks for a `wal_checkpoint(TRUNCATE)` soon (coalesced by the checkpoint task).
@@ -909,12 +975,14 @@ impl Store {
     /// Runs `PRAGMA wal_checkpoint(TRUNCATE)` now; `Ok(true)` when it could not finish (busy).
     pub fn checkpoint_now(&self) -> rusqlite::Result<bool> {
         self.checkpoint_runs.fetch_add(1, Ordering::Relaxed);
-        let conn = self.lock();
         if self.journal != "wal" {
             return Ok(false);
         }
-        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
-            Ok(r.get::<_, i64>(0)? != 0)
+        blocking(|| {
+            self.lock()
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                    Ok(r.get::<_, i64>(0)? != 0)
+                })
         })
     }
 
@@ -937,6 +1005,83 @@ mod tests {
             .query_row("PRAGMA cache_size", [], |r| r.get(0))
             .expect("pragma");
         assert_eq!(size, -16384);
+    }
+
+    fn copies(dir: &Path) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
+            .expect("backups")
+            .map(|e| e.expect("entry").path())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn a_copy_that_fails_half_way_leaves_no_file() {
+        let dir = tempfile::tempdir().expect("dir");
+        let backups = dir.path().join(BACKUP_DIR);
+        let path = dir.path().join("x.db");
+        // a damaged last page: VACUUM creates the target file, then fails while it copies the rows
+        Connection::open(&path)
+            .and_then(|c| {
+                c.execute_batch(
+                    "CREATE TABLE t (a TEXT);
+                     WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+                     INSERT INTO t SELECT hex(zeroblob(100)) FROM n;",
+                )
+            })
+            .expect("fixture");
+        let mut bytes = std::fs::read(&path).expect("read");
+        let last = bytes.len() - 4096;
+        bytes[last..].fill(0xFF);
+        std::fs::write(&path, bytes).expect("damage");
+        let c = Connection::open(&path).expect("open");
+        let raw = dir.path().join("raw.db");
+        assert!(c
+            .execute("VACUUM INTO ?1", [raw.to_str().expect("utf-8")])
+            .is_err());
+        assert!(raw.exists(), "SQLite itself leaves the partial file");
+        let err = backup_copy(&c, &backups, "10").expect_err("the copy fails");
+        assert!(err.contains("malformed"), "{err}");
+        assert!(copies(&backups).is_empty());
+    }
+
+    #[test]
+    fn only_a_repeated_copy_of_an_unchanged_schema_is_removed() {
+        let dir = tempfile::tempdir().expect("dir");
+        let backups = dir.path().join(BACKUP_DIR);
+        let c = Connection::open(dir.path().join("x.db")).expect("open");
+        c.execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO meta VALUES ('schema', '10');",
+        )
+        .expect("fixture");
+        let first = backup_copy(&c, &backups, "10").expect("first");
+        drop_repeated_copy(&c, &backups, "10", &first);
+        assert!(first.exists(), "the only copy stays");
+        // copies that do not count: another schema, an empty file, a cut-off file
+        c.execute("UPDATE meta SET value = '1'", []).expect("one");
+        let one = backup_copy(&c, &backups, "1").expect("other schema");
+        std::fs::rename(&first, dir.path().join("away.db")).expect("away");
+        c.execute("UPDATE meta SET value = '10'", []).expect("ten");
+        std::fs::write(backups.join("xexam-ai-schema10-20260101-000000.db"), b"").expect("empty");
+        std::fs::write(
+            backups.join("xexam-ai-schema10-20260101-000001.db"),
+            b"SQLite format 3\0 cut",
+        )
+        .expect("cut");
+        let second = backup_copy(&c, &backups, "10").expect("second");
+        drop_repeated_copy(&c, &backups, "10", &second);
+        assert!(second.exists(), "no other usable copy of schema 10");
+        // a repeated copy goes, but not when the database has moved on (an error after the commit)
+        let third = backup_copy(&c, &backups, "10").expect("third");
+        c.execute("UPDATE meta SET value = '11'", [])
+            .expect("eleven");
+        drop_repeated_copy(&c, &backups, "10", &third);
+        assert!(third.exists(), "the schema changed: the copy stays");
+        c.execute("UPDATE meta SET value = '10'", []).expect("ten");
+        drop_repeated_copy(&c, &backups, "10", &third);
+        assert!(!third.exists() && second.exists() && one.exists());
     }
 
     fn has_column(c: &Connection, table: &str, column: &str) -> bool {

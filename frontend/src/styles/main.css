@@ -204,7 +204,7 @@
     --shadow-xs: none;
     --shadow-sm: 0 0 0 1px rgba(255, 255, 255, .2);
     --shadow-pop: 0 0 0 1px rgba(255, 255, 255, .15), 0 8px 24px rgba(0, 0, 0, .5);
-    --field-line: rgba(255, 255, 255, .2);
+    --field-line: #6E7681;
     --seg-on-line: #6E7681;
     --answer-right: #3FB950;
     --answer-right-soft: rgba(46, 160, 67, .15);
@@ -288,7 +288,7 @@
   --shadow-xs: none;
   --shadow-sm: 0 0 0 1px rgba(255, 255, 255, .2);
   --shadow-pop: 0 0 0 1px rgba(255, 255, 255, .15), 0 8px 24px rgba(0, 0, 0, .5);
-  --field-line: rgba(255, 255, 255, .2);
+  --field-line: #6E7681;
   --seg-on-line: #6E7681;
   --answer-right: #3FB950;
   --answer-right-soft: rgba(46, 160, 67, .15);
@@ -426,10 +426,7 @@ input, select, textarea { font: inherit; color: var(--ink); }
 @media (hover: hover) { .acct-btn:hover { background: var(--hover); color: var(--ink); } }
 .acct-btn[aria-expanded="true"] { color: var(--ink); }
 /* v2.1: light / dark toggle left of the account label; never dropped by the fitting steps */
-/* v2.6 preview: the hand-written face of blackboard mode, a ~1.1 MB subset of Xiaolai (OFL, github.com/lxgw/kose-font; licence
-   in public/fonts/Xiaolai-OFL.txt, shipped as /fonts/Xiaolai-OFL.txt): every character of the UI texts, the 3755 common simplified Chinese characters (GB2312 level 1), the
-   2965 common Japanese kanji (JIS level 1), kana and ASCII. A browser fetches it only once a page uses it (blackboard mode). */
-@font-face { font-family: 'Xexam Hand'; src: url('../assets/fonts/xiaolai-hand.woff2') format('woff2'); font-display: swap; }
+/* The hand-written face of blackboard mode ('Xexam Hand', and 'Xexam Hand Latin' for English text) is declared in hand-font.css */
 .theme-btn, .hand-btn { color: var(--ink2); }
 .hand-aa { font-size: 16px; font-weight: 600; line-height: 1; letter-spacing: .01em; }
 /* v2.6: the correct / incorrect marks (utils/dom.ts svgMark): plain tick and cross, or in hand-written mode a teacher's red
@@ -520,6 +517,9 @@ html[data-hand] .brand-name { font-family: 'Xexam Hand', var(--en); font-weight:
   /* When the row wraps, the negative margins would eat the gap: the row gaps give it back */
   .page-head { row-gap: calc(12px + (44px - var(--fs-h) * 1.3) / 2); }
   .page-head .page-acts { row-gap: calc(8px + 44px - var(--fs-h) * 1.3); }
+  /* v3.5: the part of a bordered button that hangs under the title is added to the space below, so it never touches the next
+     block (the borderless back button has no edge to touch) */
+  .page-head:has(> .btn:not(.quiet), .page-acts .btn:not(.quiet)) { margin-bottom: calc(var(--sp-3) + 9px); }
 }
 @media (pointer: coarse) and (min-width: 481px) and (max-width: 900px) {
   .page-head > .btn, .page-head .page-acts .btn { margin-block: calc((26px * 1.25 - 44px) / 2 + 1px) calc((26px * 1.25 - 44px) / 2 - 1px); }
@@ -946,6 +946,8 @@ legend { padding: 0; margin-bottom: 8px; font-weight: 600; }
 .okbox .acts { margin-top: 12px; }
 .emptybank { display: grid; justify-items: start; gap: 12px; }
 .acts { display: flex; flex-wrap: wrap; gap: 8px; }
+/* The Retry row under an error text (no added weight: a page's own margin still wins) */
+:where(.err > p) + .acts { margin-top: 8px; }
 
 /* ---------- Dialogs / toasts ---------- */
 dialog {
@@ -1036,6 +1038,8 @@ dialog.dlg :is(ul, ol, .rows) { max-height: none; overflow: visible; }
 /* Short landscape (a phone turned sideways, SH-12): the page title, the cards and the dialogs (sheets, above) get smaller */
 @media (orientation: landscape) and (max-height: 500px) {
   .page-head { margin-bottom: var(--sp-2); }
+  /* v3.5: a bordered button hangs under the title here too (see the 480 px block) */
+  .page-head:has(> .btn:not(.quiet), .page-acts .btn:not(.quiet)) { margin-bottom: calc(var(--sp-2) + 8px); }
   .page-head h1, .page-head h1:lang(zh), .page-head h1:lang(ja) { font-size: 18px; line-height: 1.3; }
   .panel, .paper { padding: 8px 12px; }
 }
@@ -1106,6 +1110,8 @@ html:lang(zh-CN) :is(.rec-table th, .ais-table thead th, .bk-cols thead th) { fo
 :root[data-theme="dark"] { --cat-head: var(--primary); --cat-ink: var(--on-primary); --cat-edge: var(--primary); --cat-rail: rgba(60, 108, 240, .6); --cat-body: rgba(60, 108, 240, .07); }
 /* The tick boxes on the head bar take the bar's text colour, so a ticked box stands out on the blue */
 .home-cathead .home-catbox, .us-cat-row .us-cat-box { accent-color: var(--cat-ink); }
+/* v3.5: and their keyboard focus ring too (the blue ring is under 3:1 on the blue bar) */
+.home-cathead .home-catbox:focus-visible, .us-cat-row .us-cat-box:focus-visible { outline-color: var(--cat-ink); }
 /* The folder glyph in front of a category name */
 .cat-folder::before {
   content: ""; flex: none; width: 18px; height: 18px; background: currentColor;

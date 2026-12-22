@@ -25,7 +25,7 @@ export async function loadUsage(): Promise<void> {
     A.usage = u;
     A.usageError = null;
   } catch (e) {
-    if (aiDown(e)) return;
+    if (days !== A.usageDays || aiDown(e)) return;
     A.usageError = e;
   }
   redraw();

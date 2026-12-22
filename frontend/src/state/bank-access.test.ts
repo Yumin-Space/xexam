@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   accessChange, accessOf, accessView, bankPageView, deselectAllBanks, draftOf, editChange, isTicked, listedBanks, manageableBanks,
-  mayDownloadBanks, mayManageBanks, mayOpenBanks, navAllowed, ownedBankNames, ownerView, sameAccess, selectAllBanks, selectAllState, toggleAll, toggleBank, toolState,
+  mayDownloadBanks, mayManageBanks, mayOpenBanks, navAllowed, ownedBankNames, ownerView, selectAllBanks, selectAllState, toggleAll, toggleBank, toolState,
 } from './bank-access.ts';
 import type { UserRow } from '../types/api.ts';
 
@@ -135,16 +135,6 @@ test('the checklist drops a bank that was deleted while it was open', () => {
   assert.deepEqual(accessOf({ ids: [1, 3, 5], later: false, manage: false, download: false }, BANKS), { banks: [1, 5], newBanks: false, canManageBanks: false, canDownloadBanks: false });
 });
 
-test('two settings are the same regardless of order; "Manage banks" counts too (v0.8)', () => {
-  const c = (banks: number[], newBanks: boolean, canManageBanks = false, canDownloadBanks = false) => ({ banks, newBanks, canManageBanks, canDownloadBanks });
-  assert.equal(sameAccess(c([2, 1], false), c([1, 2], false)), true);
-  assert.equal(sameAccess(c([1], false), c([1, 2], false)), false);
-  assert.equal(sameAccess(c([1], true), c([1], false)), false);
-  assert.equal(sameAccess(c([], true), c([], true)), true);
-  assert.equal(sameAccess(c([1], false, true), c([1], false, false)), false);
-  assert.equal(sameAccess(c([1], false, true), c([1], false, true)), true);
-});
-
 test('the Edit dialog sends only what changed, including the bank-manager permission', () => {
   const u = row({ id: 3, username: 'demo-user', role: 'user', disabled: false, canManageBanks: false });
   const same = { username: 'demo-user', role: 'user' as const, enabled: true, canManageBanks: false };
@@ -181,17 +171,28 @@ test('the "Change" dialog: only Manage banks changed sends {id, canManageBanks}'
   const same = draftOf([1], false, false);
   assert.deepEqual(accessChange(u, same, BANKS), { body: null, banks: false, manage: false, download: false });
   assert.deepEqual(accessChange(u, { ...same, manage: true, download: false }, BANKS), { body: { id: 7, canManageBanks: true }, banks: false, manage: true, download: false });
-  // banks changed: banks and newBanks, not the permission
+  // banks changed: only the difference (v3.5), not the permission
   assert.deepEqual(accessChange(u, draftOf([1, 5], false, false), BANKS),
-    { body: { id: 7, banks: [1, 5], newBanks: false }, banks: true, manage: false, download: false });
+    { body: { id: 7, addBanks: [5] }, banks: true, manage: false, download: false });
   // only "later" changed counts as a bank change too
   assert.deepEqual(accessChange(u, draftOf([1], true, false), BANKS),
-    { body: { id: 7, banks: [1], newBanks: true }, banks: true, manage: false, download: false });
+    { body: { id: 7, newBanks: true }, banks: true, manage: false, download: false });
   // both
   assert.deepEqual(accessChange(row({ id: 7, banks: [], canManageBanks: true }), draftOf([2], false, false), BANKS),
-    { body: { id: 7, banks: [2], newBanks: false, canManageBanks: false }, banks: true, manage: true, download: false });
+    { body: { id: 7, addBanks: [2], canManageBanks: false }, banks: true, manage: true, download: false });
   // the order of the stored ids does not matter; a bank deleted meanwhile is dropped
   assert.deepEqual(accessChange(row({ id: 7, banks: [5, 1] }), draftOf([1, 5, 9], false), BANKS).body, null);
+});
+
+test('v3.5: the "Change" dialog sends the banks as added / removed, never the whole list', () => {
+  const change = (base: number[], ticked: number[]) => accessChange(row({ id: 7, banks: base }), draftOf(ticked, false), BANKS).body;
+  assert.deepEqual(change([1], [1, 2]), { id: 7, addBanks: [2] });
+  assert.deepEqual(change([1, 2], [1]), { id: 7, removeBanks: [2] });
+  assert.deepEqual(change([1], [5, 2]), { id: 7, addBanks: [2, 5], removeBanks: [1] });
+  assert.equal(change([2, 1], [1, 2]), null);
+  // not in the list (deleted, or imported after the list was read): in neither, whatever the draft says
+  assert.equal(change([1, 9], [1]), null);
+  assert.deepEqual(change([1, 9], [1, 2, 8, 9]), { id: 7, addBanks: [2] });
 });
 
 test('AI Chat is in the menu when the user can use AI now or has AI data; never while loading or unreachable', () => {
@@ -251,11 +252,8 @@ test('v1.6: the draft keeps the download right through select all, deselect all 
   assert.equal(toggleBank(d, 1, true).download, true);
 });
 
-test('v1.6: accessOf and sameAccess carry canDownloadBanks', () => {
+test('v1.6: accessOf carries canDownloadBanks', () => {
   assert.deepEqual(accessOf(draftOf([1], false, false, true), BANKS), { banks: [1], newBanks: false, canManageBanks: false, canDownloadBanks: true });
-  const c = (dl: boolean) => ({ banks: [1], newBanks: false, canManageBanks: false, canDownloadBanks: dl });
-  assert.equal(sameAccess(c(true), c(false)), false);
-  assert.equal(sameAccess(c(true), c(true)), true);
 });
 
 test('v1.6: the Change dialog sends canDownloadBanks only when it changed', () => {
@@ -268,8 +266,8 @@ test('v1.6: the Change dialog sends canDownloadBanks only when it changed', () =
     { body: { id: 7, canDownloadBanks: false }, banks: false, manage: false, download: true });
   // unchanged right: the key is not sent, other changes still are
   assert.deepEqual(accessChange(on, draftOf([1, 5], false, false, true), BANKS),
-    { body: { id: 7, banks: [1, 5], newBanks: false }, banks: true, manage: false, download: false });
+    { body: { id: 7, addBanks: [5] }, banks: true, manage: false, download: false });
   // all three
   assert.deepEqual(accessChange(u, draftOf([2], true, true, true), BANKS),
-    { body: { id: 7, banks: [2], newBanks: true, canManageBanks: true, canDownloadBanks: true }, banks: true, manage: true, download: true });
+    { body: { id: 7, addBanks: [2], removeBanks: [1], newBanks: true, canManageBanks: true, canDownloadBanks: true }, banks: true, manage: true, download: true });
 });

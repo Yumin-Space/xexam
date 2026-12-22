@@ -4,7 +4,7 @@
 # In a clone of the repository this file is docker/docker-compose.yml; run it from the repository root with
 #     docker compose -f docker/docker-compose.yml up -d
 # and add the same -f docker/docker-compose.yml to the other docker compose commands below.
-# (The same images are also on ghcr.io/yumin-space as a private mirror; that one needs docker login ghcr.io first.)
+# (The same images are also on ghcr.io/yumin-space as a public mirror; no login needed there either.)
 # Then open http://localhost:8765 in a browser
 #
 #   Browser ──> xexam-frontend (Nginx, :8080, published as XEXAM_BIND; the only externally exposed entry point)
@@ -85,8 +85,10 @@ services:
       # (push-vapid.key in the data volume). Nothing below is enabled by default; see docs/en/deployment.md.
       # XEXAM_PUSH_SUBJECT:  (derived from the https host in XEXAM_ALLOWED_HOSTS / XEXAM_ALLOWED_ORIGINS, else mailto:admin@localhost)
       # Or: XEXAM_PUSH_SUBJECT:  https://xexam.example.com (or mailto:admin@example.com) - the contact the push services see
+      XEXAM_PUSH_SUBJECT:
       # XEXAM_PUSH_VAPID_KEY:  (the key file above)
       # Or: XEXAM_PUSH_VAPID_KEY:  <base64url PKCS#8, see deployment.md> (the same key on several hosts; replaces the file)
+      XEXAM_PUSH_VAPID_KEY:
       # Not set = the default, a random token in the ai_auth volume (the same value goes to ai-service):
       # XEXAM_INTERNAL_TOKEN:  (random)
       # Or: XEXAM_INTERNAL_TOKEN:  the output of openssl rand -hex 32 (at least 32 printable ASCII characters, no spaces)
@@ -237,7 +239,7 @@ services:
   # http://frontend:8080. It reaches the frontend over the tunnel network, so Nginx sees the real visitor address
   # (CF-Connecting-IP) and Cloudflare's location headers with no setting. Without the profile it is never created.
   cloudflared:
-    image: docker.io/cloudflare/cloudflared:2025.11.1
+    image: docker.io/cloudflare/cloudflared:2026.12.2
     container_name: xexam-cloudflared
     profiles: [tunnel]
     restart: unless-stopped

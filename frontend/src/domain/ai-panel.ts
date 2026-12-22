@@ -56,13 +56,15 @@ export interface PressPlan {
  * The answer the panel already shows (the pressed one) → it asks only when the entry is empty (`notAsked`), exactly like the
  * first press; otherwise it never asks again and never collapses: a collapsed panel expands, then it scrolls into view.
  * A filled entry shown again after a chevron expand is read through `open` (memory first; a GET at most), never an ask.
+ * `loading` = its saved answer is still being looked up (a question change peeks): the press counts, `open` asks when nothing
+ * is saved.
  */
-export function pressPlan(state: PanelState, req: PanelTarget, notAsked: boolean): PressPlan {
+export function pressPlan(state: PanelState, req: PanelTarget, notAsked: boolean, loading = false): PressPlan {
   const same = state.pair != null && state.pair === req.pair && state.dock === req.dock;
   if (!same) return { switchTo: true, expand: true, action: 'open', scroll: true };
   if (notAsked) return { switchTo: false, expand: true, action: 'ask', scroll: true };
-  // The panel already shows it and it is expanded: scroll only, no request at all
-  return { switchTo: false, expand: true, action: state.collapsed ? 'open' : 'none', scroll: true };
+  // The panel already shows it (nothing is being looked up) and it is expanded: scroll only, no request at all
+  return { switchTo: false, expand: true, action: state.collapsed || loading ? 'open' : 'none', scroll: true };
 }
 
 // ---------------------------------------------------------------- the chevron / the head tap

@@ -39,6 +39,12 @@ pub struct GenBackend {
     pub create_refusal: Option<String>,
     /// Answer create with HTTP 500
     pub create_down: bool,
+    /// Answer the next create calls with HTTP 500 (counts down)
+    pub create_fails: usize,
+    /// Answer lookup with HTTP 500
+    pub lookup_down: bool,
+    /// The `made` the lookup reports for a found bank (`None` = 20)
+    pub lookup_made: Option<i64>,
     /// Answer create with HTTP 400 when the body carries `categoryId` (a v3.3 backend)
     pub refuse_category: bool,
     pub banks_by_job: HashMap<String, (i64, String)>,
@@ -302,6 +308,10 @@ pub fn answer(s: &mut BackendState, path: &str, body: &Value) -> Result<Value, u
             if s.gen.create_down {
                 return Err(500);
             }
+            if s.gen.create_fails > 0 {
+                s.gen.create_fails -= 1;
+                return Err(500);
+            }
             if s.gen.refuse_category && body.get("categoryId").is_some() {
                 return Err(400);
             }
@@ -328,10 +338,14 @@ pub fn answer(s: &mut BackendState, path: &str, body: &Value) -> Result<Value, u
             Ok(json!({"ok": true, "bankId": id, "name": name, "created": true}))
         }
         "/internal/ai/gen/lookup" => {
+            if s.gen.lookup_down {
+                return Err(500);
+            }
+            let made = s.gen.lookup_made.unwrap_or(20);
             let job = body.get("job").and_then(Value::as_str).unwrap_or("");
             Ok(match s.gen.banks_by_job.get(job) {
                 Some((id, n)) => {
-                    json!({"ok": true, "bank": {"id": id, "name": n, "made": 20, "goal": 20}})
+                    json!({"ok": true, "bank": {"id": id, "name": n, "made": made, "goal": 20}})
                 }
                 None => json!({"ok": true, "bank": null}),
             })

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { beforeEach, test } from 'node:test';
-import { adoptLegacySession, clearSaved, loadSaved, newSessionKey, saveSession } from './session-storage.ts';
+import { adoptLegacySession, clearSaved, loadSaved, newSessionKey, saveSession, storedSessionKey } from './session-storage.ts';
 import { setStorageOwner } from './storage-keys.ts';
 import type { Bank, Question } from '../types/api.ts';
 
@@ -114,6 +114,25 @@ test('bad values of flags / idx / elapsed / mode / sheets are corrected', () => 
   assert.equal(r.idx, 0);
   assert.equal(r.elapsed, 0);
   assert.deepEqual([...r.flags], ['s']);
+});
+
+test('v3.5: clearSaved with a key removes only that session; an old or damaged save goes either way', () => {
+  const A = 'a'.repeat(32);
+  const save = (): void => saveSession({ qs: bank.questions, answers: { s: ['B'] }, flags: new Set(), idx: 0, elapsedSeconds: 1, mode: 'all', sheets: ['S'], kind: 'exam', checked: new Set(), key: K1, startedAt: T1 });
+  save();
+  clearSaved(A);
+  assert.equal(storedSessionKey(), K1);
+  assert.deepEqual(loadSaved(bank)?.answers, { s: ['B'] });
+  clearSaved(K1);
+  assert.equal(mem.has(KEY), false);
+  save();
+  clearSaved();
+  assert.equal(mem.has(KEY), false);
+  for (const old of [{ v: 1, ids: ['s'] }, { v: 1, ids: ['s'], key: 'x' }, 'not json']) {
+    put(old);
+    clearSaved(A);
+    assert.equal(mem.has(KEY), false);
+  }
 });
 
 test('clearSaved clears the saved exam; keys from the old version are not read', () => {

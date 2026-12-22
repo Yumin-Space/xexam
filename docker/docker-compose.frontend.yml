@@ -60,7 +60,7 @@ services:
   # http://frontend:8080. It reaches the frontend over the tunnel network, so Nginx sees the real visitor address
   # (CF-Connecting-IP) and Cloudflare's location headers with no setting. Without the profile it is never created.
   cloudflared:
-    image: docker.io/cloudflare/cloudflared:2025.11.1
+    image: docker.io/cloudflare/cloudflared:2026.12.2
     container_name: xexam-cloudflared
     profiles: [tunnel]
     restart: unless-stopped

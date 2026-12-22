@@ -193,7 +193,7 @@ flowchart LR
 公開。ボディ：`{"username": "…", "password": "…"}`（どちらも文字列。そうでなければ **400** `请求的格式不对。`）。ユーザー名は前後の空白を除き、大文字小文字を区別せずに比べます。`username` はログイン ID です（*v2.6*：メールアドレス）。表示名はここでは決して受け付けません。どのログイン ID も他のアカウントの表示名と同じにはならないためです。ログインページ自体は、`admin` を除き、メールアドレスに見えないものを受け付けません。サーバーはこれまでどおり、どのログイン ID も受け付けます。
 
 - **200** `{"user": {…}}`（`GET /api/auth/state` と同じオブジェクト）と、2 つの Cookie：
-  - `xexam_session=<43 文字>; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000`（30 日）。ログインのたびに新しいランダムなトークンが発行され、データベースにはその SHA-256 だけが保存されます。1 人のユーザーのセッションは最大 20 個で、それを超えてログインすると、期限の早いセッションから終了します。
+  - `xexam_session=<43 文字>; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000`（30 日）。ログインのたびに新しいランダムなトークンが発行され、データベースにはその SHA-256 だけが保存されます。1 人のユーザーのセッションは最大 20 個で、それを超えてログインすると、ほかのセッションのうち期限の早いものから終了します。新しいセッションは必ず残ります *(v3.5)*。
   - `xexam_device=<43 文字>; HttpOnly; SameSite=Strict; Path=/api/auth; Max-Age=34560000`（400 日）：このアカウントが以前ログインしたブラウザであることを示します。アカウントの現在のパスワードハッシュをキーにしたハッシュなので、パスワードが変わると使えなくなります。サーバーには何も保存しません。
   - どちらも、リクエストの `Origin` が `https://…` のとき、または `XEXAM_COOKIE_SECURE=1` のときだけ `Secure` が付くので、LAN 内の HTTP でもログインできます。
 - **401** `邮箱或密码不对。`（「メールアドレスまたはパスワードが正しくありません。」。v2.6 より前は `用户名或密码不对。`）：パスワードの間違い、存在しないユーザー名、無効なアカウントのどれでも、同じだけの処理をしてから返すので、応答からユーザー名が存在するかどうかは分かりません。
@@ -273,12 +273,13 @@ flowchart LR
 | **409** `{"error": "请先在 AI 设置里开启 AI+ 功能。", "code": "ai.serviceOff"}`（「先に AI 設定で AI+ 機能をオンにしてください。」） *(v0.8、ラウンド 2)* | `ai: true` なのに AI+ が利用できない。ボディの検証の後（形式の正しくない `ai` は今でも 400）、何かを書き込む前、パスワードをハッシュする前に確認します |
 
 ### `POST /api/users/update` *(v0.6)*
-管理者。ボディ：`{"id": <int>, "username"?, "role"?, "disabled"?, "banks"?, "newBanks"?, "canManageBanks"?, "ai"?}`。省略したキーは変わりません。応答：`{"users": [...]}`。
+管理者。ボディ：`{"id": <int>, "username"?, "role"?, "disabled"?, "banks"?, "addBanks"?, "removeBanks"?, "newBanks"?, "canManageBanks"?, "canDownloadBanks"?, "ai"?}`。省略したキーは変わりません。応答：`{"users": [...]}`。
 
 - アカウントを無効にするか権限を変えると、そのセッションは終了します。名前の変更、`banks`、`newBanks`、`canManageBanks`、`ai` の変更ではセッションは残り、変更はユーザーの次のリクエストから反映されます。
 - `ai` *(v0.8)* は、ユーザーの **AI+ 機能** をオンまたはオフにします。次の AI のリクエストからすぐに反映され（バックエンドは AI のリクエストをすべて確認します）、オフにすると、そのユーザーのために作成中の回答は約 2 秒以内に止まります。そのユーザーの AI チャットとメモは残ります。変更は `user "<admin>" turned AI+ on for user "<name>"`（または `off`）としてログに出ます。
 - *(v0.8、ラウンド 2)* AI+ が利用できない間（ai-service が接続されていない、または AI 設定で AI+ 機能がオフ）は、**`ai` キーを含むリクエストは全体が拒否されます**。**409** `{"error": "请先在 AI 设置里开启 AI+ 功能。", "code": "ai.serviceOff"}`：`true` でも `false` でも、保存されている値と同じでも違っても、単独でもほかのフィールドと一緒でも同じです。何も書き込まれず、何もログに出ません。`ai` のないリクエストには影響しません。これは、バックエンド自身のルートのエラーで `code` を持つ唯一のものです。すべてのユーザーの保存されているスイッチは AI+ が利用できない間も保持され、利用できるようになるとまた有効になります。
 - `banks` は選ばれた問題集を置き換えます（id のリスト、`[]` = 問題集なし。または `"all"` で、今あるすべての問題集。`newBanks` を指定しなければ `newBanks: true` にもなります）。`newBanks` だけを送ると、フラグだけが変わります。オフにしても、ユーザーが今見られる問題集はそのままです。
+- *(v3.5)* `addBanks` と `removeBanks`（問題集の id のリスト。省略または `[]` = 変更なし）は、リスト全体ではなく個々の問題集を変えます。結果は、保存の時点でユーザーが持っている問題集に `addBanks` を加え、`removeBanks` を除いたものです。そのため、その間に付与された問題集は残ります。`newBanks` は変わらず、`banks` 以外のどのフィールドとも一緒に送れます。重複した id、ユーザーがすでに持っている `addBanks` の id、もう存在しないか付与されていない `removeBanks` の id はエラーになりません。`banks` と一緒に送ったとき（空のリストでも）、同じ id が両方にあるとき、整数のリストでないときは **400** `请求的格式不对。`。`addBanks` の id が存在しない問題集のとき、またはどちらかに 1 未満の id があるときは **400** `选择的题库中有不存在的（可能已被删除），请刷新页面后再试。`。拒否されたときは、ほかのフィールドも含めて何も書き込まれません。`POST /api/users/create` にこの 2 つはありません。ユーザー管理のページはこれを使います。
 - **400**：作成と同じです（`username`、`role`、`banks`、`newBanks`、`canManageBanks`、`ai`。`disabled` が真偽値でない → `请求的格式不对。`。`id` がない、または整数でない（真偽値は整数とみなしません）→ `请求的格式不对。`）。
 - **404** `这个用户不存在（可能已被删除），请刷新页面后再试。`（「このユーザーは存在しません……」）。
 - **409** `不能对自己的账户做这个操作。`（「自分のアカウントにはこの操作はできません。」）：自分を無効にしたり、自分の権限を変えたりしたとき。`至少要保留一个启用的管理员。`（「有効な管理者を少なくとも 1 人残す必要があります。」）：変更すると有効な管理者がいなくなるとき。`这个邮箱已经有人用了。` *(v2.6。それより前は `这个用户名已经有人用了。`)*：ほかのアカウントが新しいログイン ID をログイン ID または表示名として持っているとき。
@@ -335,12 +336,12 @@ v0.5 からは、どの問題にも最後にキーが 1 つ追加されます。
 *(v2.5、v2.6)* ログイン済み、読み取り専用（何も書き込まず、ボディもありません）。ホームのダッシュボードの 2 つのブロックを、2 つのクエリで返します。
 
 ```json
-{"ranking": {"users": 12, "top": [{"rank": 1, "name": "Ann", "answered": 320, "correct": 290, "self": false}], "me": {"rank": 2, "answered": 300, "correct": 251}}, "wrongTop": {"items": [{"questionId": "1a2b3c4d5e6f", "bankId": 3, "wrong": 4, "attempts": 6}]}}
+{"ranking": {"users": 12, "top": [{"rank": 1, "name": "Ann", "answered": 320, "correct": 290, "self": false}], "me": {"rank": 2, "answered": 300, "correct": 251}}, "wrongTop": {"items": [{"questionId": "1a2b3c4d5e6f", "bankId": 3, "wrong": 4, "attempts": 6}], "banks": [{"bankId": 3, "items": [{"questionId": "1a2b3c4d5e6f", "bankId": 3, "wrong": 4, "attempts": 6}]}, {"bankId": 1, "items": []}]}}
 ```
 
 - **`ranking`**：問題ごとの統計（古い学習記録が整理されても残ります）から出す累計の数字で、解答が 1 件以上ある有効なユーザーが対象です。管理者を含み、すべての問題集が対象です。順序は `correct` の降順、次に `answered` の昇順、次にユーザー ID です。`users` は順位のついたユーザー数、`top` は 0〜5 件です（v3.2。以前は 0〜3 件）。`me` は必ずあり、解答のないユーザーでは `rank` が `null`、2 つの数は 0 です。
 - **名前** はどの閲覧者に対しても（管理者にも）サーバーが決めます。*(v2.6)* 表示名を設定したユーザーは、その名前をそのまま全員に送ります。表示名のないユーザー（`users.display_name` が NULL）は、閲覧者自身の行（`self: true`）ではログイン ID 全体で、他の人には v2.5 の規則で送ります：普通のログイン ID はそのまま、メールアドレスのログイン ID は伏せたローカル部分だけ（最初の文字、`***`、最後の文字。1〜2 文字なら最初の文字と `***`、空なら `***`）。ドメイン、ユーザー ID、メールアドレスは送られません。
-- **`wrongTop`** *(v2.6、`popular` に代わるもの)*：**呼び出したユーザー自身の** 問題のうち、誤答が 1 回以上あるもので、呼び出したユーザー自身の問題ごとの統計だけから作ります（累計。他のユーザーの統計は数えず、未解答の試験項目もそこには入りません）。呼び出したユーザーが見られる問題集の **有効な** 問題が対象です。最大 5 件で、`wrong` の降順、次に正解の少ない順、次に `attempts` の降順、次に問題集と位置の順です。送るのは `questionId`、`bankId`、`wrong`、`attempts` だけで、問題文と正解はページが `GET /api/bank` から取り出します。廃止された問題と孤立した問題は含まれません。
+- **`wrongTop`** *(v2.6、`popular` に代わるもの)*：**呼び出したユーザー自身の** よく間違える問題です。*(v3.5)* 問題集ごとに 1 つの一覧になります。呼び出したユーザー自身の問題ごとの統計だけから作り（他のユーザーの統計は数えず、未解答の試験項目もそこには入りません）、呼び出したユーザーが見られる問題集の **有効な** 問題が対象です。`banks` *(v3.5)* には、そのうち有効な問題に 1 問以上解答した問題集ごとに `{"bankId", "items"}` が 1 つあり、最後に解答した問題集が先頭です（時刻は分単位。同じなら、残っている間違えた問題の多い順、次に ID の小さい順）。問題は、間違いノートに入っている間だけ、その問題集の `items` に入ります。つまり、誤答が 1 回以上あり、その後の連続正解が 2 回未満のもの（`GET /api/progress` の `masterStreak`）です。2 回続けて正解すると外れ、また間違えると戻ります。問題集ごとに最大 5 件で、`wrong` の降順、次に正解の少ない順、次に `attempts` の降順、次に位置の順です。`wrong` と `attempts` は累計です。練習したことがあり、残っている問題のない問題集では `items` が空です。`wrongTop.items` は先頭の問題集の一覧と同じ内容です（問題集がなければ `[]`）。v3.4 までは、すべての問題集を合わせた、誤答のある問題すべてからの 1 つの一覧でした。送るのは `questionId`、`bankId`、`wrong`、`attempts` だけで、問題文と正解はページが `GET /api/bank` から取り出します。廃止された問題と孤立した問題は含まれません。
 - 先にパスワード変更またはユーザー名の設定が必要なユーザーは、他のルートと同じく 403 になります。この呼び出しは通常の操作履歴の行になります。
 
 ### `GET /api/progress`
@@ -404,14 +405,14 @@ v0.5 からは、どの問題にも最後にキーが 1 つ追加されます。
 問題集の管理。呼び出した人自身の確認待ちのアップロードを破棄します（ほかのユーザーのアップロードは残ります）。確認コードは不要です。応答：`{"ok": true}`。
 
 ### `POST /api/banks/delete` *(v0.5)*
-問題集の管理。リクエストボディ：`{"id": <int>, "withRecords": <bool、既定は false>}`。1 つのトランザクションで、問題集の問題（有効・無効の両方）、インポート履歴、ユーザーのその問題集へのアクセス、問題集自体を削除します。`withRecords: true` の場合は、その問題集の学習データも削除します。対象は、それらの問題の統計（間違いノート）、問題ごとの明細、そしてこの問題集から出題され、現在も存在する問題集からは出題されていない学習記録すべてです（通常は、この問題集だけから出題された記録です。以前に削除した問題集も使っていた記録も、中身のない記録として残らないように一緒に削除されます）。`withRecords` がない場合、学習記録と統計は残り、その明細では問題が削除済みと表示されます。
+問題集の管理。リクエストボディ：`{"id": <int>, "withRecords": <bool、既定は false>, "slim": <bool、既定は false>}`。1 つのトランザクションで、問題集の問題（有効・無効の両方）、インポート履歴、ユーザーのその問題集へのアクセス、問題集自体を削除します。`withRecords: true` の場合は、その問題集の学習データも削除します。対象は、それらの問題の統計（間違いノート）、問題ごとの明細、そしてこの問題集から出題され、現在も存在する問題集からは出題されていない学習記録すべてです（通常は、この問題集だけから出題された記録です。以前に削除した問題集も使っていた記録も、中身のない記録として残らないように一緒に削除されます）。`withRecords` がない場合、学習記録と統計は残り、その明細では問題が削除済みと表示されます。
 
 - 管理者はどの問題集でも削除でき、`withRecords` は**すべての**ユーザーの学習データを削除します。
 - 問題集の管理権限を持つユーザーは *(v0.7)* 自分が所有する問題集だけを削除でき（それ以外は **403** `这个题库不是你上传的，只能更新或删除你自己上传的题库。`、何も書き込まれません）、`withRecords` は**自分の**学習データだけを削除します。ほかのユーザーの記録は残り、その問題は削除済みと表示されます。
 
 この問題集をインポート先にしている確認待ちのアップロード（この id へのアップロード、またはこれがレガシー問題集のときの `X-Bank-Target` なしのアップロード）は、どのユーザーのものでも破棄されます。
 
-レスポンス：`{"banks": [...], "bank": <GET /api/bank>, "progress": <GET /api/progress>}`。3 つとも、呼び出した人から見たものです。`id` がない、または整数でない場合（真偽値は整数とみなしません）、あるいは `withRecords` があるのに真偽値でない場合 → **400** `请求的格式不对。`。存在しない id → **404** `这个题库不存在（可能已被删除），请刷新页面后再试。`。
+レスポンス：`{"banks": [...], "bank": <GET /api/bank>, "progress": <GET /api/progress>}`。3 つとも、呼び出した人から見たものです。*(v3.5)* `"slim": true` を付けると、応答から `bank`（問題のデータ全体）が省かれ、`{"banks": [...], "progress": {...}}` になります。複数の問題集を削除するときは、アプリと同じように最後に 1 回だけ `GET /api/bank` を読みます。`id` がない、または整数でない場合（真偽値は整数とみなしません）、あるいは `withRecords` か `slim` があるのに真偽値でない場合（何も削除されません）→ **400** `请求的格式不对。`。存在しない id → **404** `这个题库不存在（可能已被删除），请刷新页面后再试。`。
 
 ### `GET /api/banks/download?id=<bank>&format=xlsx|docx` *(v1.6)*
 管理者、または **問題集のダウンロード** の権限を持つユーザー。1 つの問題集をファイルとして返します（`Content-Disposition: attachment`。`HEAD` は本文なし）。`id` は問題集の id、`format` は `xlsx` または `docx` です。
@@ -642,7 +643,7 @@ v0.5 からは、どの問題にも最後にキーが 1 つ追加されます。
 - **`POST /api/users/signin-info/clear`**（管理者、本文 `{}`）は、保存済みのログインのアドレスと場所をすべて消去します（`users.last_login_ip` / `_country` / `_region` / `_city`、`sessions.ip`、操作履歴の `ip` / `country` / `region` / `city`。操作履歴は 5000 行ずつ）。目が開いていても閉じていても使え、ユーザーの応答を返します。元に戻せません。目が開いてから記録される情報はそのまま残ります。操作履歴の項目は `users.signinInfoClear` で、`{"rows": <変更した行数>}` が付きます。
 - *(v1.4)* **最終アクティブと所在地の取得元。** ユーザー応答にはトップレベルのキーが 2 つ増え、`geoSource`（`"cloudflare"` または `"api"`）と `aiServiceUp`（ai-service が接続されている間 `true`。AI+ のオン・オフに関係なし）があります。各ユーザーには `lastActiveIp`（文字列または `null`）と `lastActiveLocation`（`{"country", "region", "city"}`、不明なものは `null`。3 つとも不明のときだけ全体が `null`）があり、どちらも目が閉じている間は `null` です。さらに `lastActiveUa`（最後の操作のクリーニング済み User-Agent、最大 256 文字。目が閉じていても入る）があります。これらは `lastActiveAt` と同時に、最大で 1 分に 1 回、IP と場所は目が開いている間だけ（User-Agent は常に）書かれ、匿名のリクエストでは書かれません。`lastLoginLocation` と `lastActiveLocation` の `country` には 2 文字の国コードまたは国名が入り、`country` 自体が `null` のこともあります。場所は取得元が決めます。Cloudflare モードではリクエストの `X-Geo-*`、`api` モードではその IP について記憶した照会結果です（5.9 節）。**`POST /api/users/signin-info/clear`** は `users.last_active_ip` / `_country` / `_region` / `_city`（`last_active_ua` は除く）と照会の記憶とキューも消去します。目を閉じる（`POST /api/users/signin-info`）と待機中の照会は破棄されます。
 - **`POST /api/users/geo-source`** *(v1.4、管理者)* `{"source": "cloudflare"}` のみ（`"api"` や他のキーは 400。外部の取得元への切り替えは、テスト済みの設定だけを有効にできるよう ai-service の `/api/ai/admin/geo/enable` を通ります）。`system_settings` の `geo.source` を書き、キューを空にして、ユーザー応答を返します。操作履歴 `users.geoSource`、`{"source": "cloudflare"}`。
-- **`GET /api/activity`**（管理者）`?before=<id>&after=<id>&limit=<1..200>&user=<id|system|anon>&group=<auth|users|banks|study|settings|visit|ai|system>&action=<code>&result=<ok|fail>&facets=<0|1>` は `{"entries": [...], "next", "newest", "facets", "settings"}` を返します。新しい順、キーセットによるページ送りです。`GET /api/activity/settings` と `POST /api/activity/settings`（`{"retentionDays": 7..3650, "userVisits": bool}`、どちらのキーも省略可）。ログイン情報がオフの間、`ip` と `location` は `null` です。これらの読み込みはセッションを延ばさず、記録もされません。
+- **`GET /api/activity`**（管理者）`?before=<id>&after=<id>&limit=<1..200>&user=<id|system|anon>&group=<auth|users|banks|study|settings|visit|ai|system>&action=<code>&result=<ok|fail>&facets=<0|1>` は `{"entries": [...], "next", "newest", "facets", "settings"}` を返します。新しい順、キーセットによるページ送りです。`GET /api/activity/settings` と `POST /api/activity/settings`（`{"retentionDays": 7..3650, "userVisits": bool}`、どちらのキーも省略可）。ログイン情報がオフの間、`ip` と `location` は `null` です。場所の `country` は 2 文字の国コードか、所在地の照会がコードを返さないときは国名です *(v3.5：64 文字まで、切らずに保存)*。これらの読み込みはセッションを延ばさず、記録もされません。
 - **`POST /api/activity/visit`** `{"page": "home"}`（ログイン中。`page` は `home`、`study`、`banks`、`users`、`logs`、`records`、`record`、`wrong`、`settings`、`profile`、`about`、`quiz`、`result`、`ai`、`aiSettings` のいずれか。それ以外は 400）：管理者は記録され、ユーザーは設定がオンのときだけ記録されます。ユーザーごとに 1 分あたり最大 30 回の書き込みです。
   - *(v2.5)* `study` は **試験・練習** ページです。`home` はダッシュボードを指すようになりました。以前 `home` で書かれた履歴の行は **ホーム** のままです。
   - *(v2.6)* `profile` は **プロフィール** ページです。操作履歴には操作 `auth.name`（**ユーザー名を設定**、`POST /api/auth/name`。詳細 `{"oldName", "newName"}`）も加わりました。
@@ -667,7 +668,7 @@ v0.5 からは、どの問題にも最後にキーが 1 つ追加されます。
 - **`POST /api/auth/password`**：アカウントのほかの端末がログアウトされます（セッション、プッシュの購読、キューにある通知）。今の端末は購読を保ち、新しいセッションを受け取ります。管理者によるパスワードのリセット（`POST /api/users/password`）、ユーザーの無効化やロールの変更（`POST /api/users/update`）、コマンドラインの `reset-password`、ユーザーの削除（`POST /api/users/delete`）は、そのユーザーのすべての端末をログアウトさせるか、削除します。
 - **古いバージョンのセッション**：v3.1 より前に作られたセッションには端末がありません。最初の `POST /api/devices/hello`（アプリは起動のたびに送ります）、または `Origin` を持つ任意の `POST` が結び付けます。`GET` はクッキーを作りません。
 - **`POST /api/attempt`**：保存に成功すると、そのセッションの保存セッションのマーカーを消します（消せなくても保存は失敗しません）。
-- **`POST /api/users/update`**：更新で一般ユーザーに既存の問題集が付与されると、そのユーザーの端末に通知が送られます（問題集ごとに 1 件。一度に複数なら「あと N 件」の 1 件）。管理者には送りません。[database.md](database.md) の 4.12 節を参照してください。
+- **`POST /api/users/update`**：更新で一般ユーザーに既存の問題集が付与されると、*(v3.5)* `addBanks` による場合も、そのユーザーの端末に通知が送られます（問題集ごとに 1 件。一度に複数なら「あと N 件」の 1 件）。管理者には送りません。[database.md](database.md) の 4.12 節を参照してください。
 - **`GET /api/banks`、`GET /api/auth/state`、`GET /api/users`、`GET` / `POST /api/settings`**：上のキー。
 - **アクティビティログ**：新しいアクション `auth.signoutDevice`、`auth.signoutOthers`、`users.signoutDevice`、`settings.pushOn`、`settings.pushOff`、`settings.pushTest`、`bank.categories`、`bank.categoryMove` と、システムの行 `system.pushVersion`（`{"from", "to", "devices"}`）、`system.pushAuth`（`{"host"}`）。拒否されたログインの行は、最後の試行から 90 日後に削除されます（成功したログインはこれまでどおり残ります）。
 - **Nginx**：`/sw.js` と `/manifest.webmanifest` は専用のヘッダーを持つ静的ファイルです（[deployment.md](deployment.md) の 4 節）。`/api/` は引き続き `GET`、`HEAD`、`POST` だけを許可します。
@@ -807,7 +808,7 @@ Usage         {"days": n|null, "period": "7d"|"30d"|"90d"|"365d"|"12h"|"today", 
 AdminUserRow  {"id": n, "username": str, "role": "admin"|"user", "ai": bool, "aiAllowed": bool, "disabled": bool,
                "exists": bool, "suspended": bool,   // suspended：一時停止中（管理者では決して true にならない）
                "chats": n, "messages": n, "memories": n, "lastUsedAt": n|null,
-               "tokensIn": n, "tokensOut": n,
+               "tokensIn": n, "tokensOut": n,   // 全期間。v3.5 からは lastUsedAt とトークンに、問題集の AI 作成とファイルのインポートも含む、ユーザーのすべての AI の呼び出しが入る（リクエストの上限には、これまでどおり数えない）
                "calls": {"used": {"minute": n, "hour": n, "day": n}, "blocked": null | {"cap", "limit", "retryAt"}}}   // v1.0：いま数えている呼び出し（5.6）。Status の caps のない形と同じ
 StudySample   {"used": n, "usable": n, "wrong": n}   // v0.9、まとめ：送った間違い / 問題がまだ存在する間違い / 記録にある間違い
 StudyAnswer   {"messageId": n, "kind": "hint"|"explain", "questionId": str, "questionNo": n, "source": "practice"|"result",
@@ -949,9 +950,9 @@ data: {"status":"done","tokensIn":38,"tokensOut":112,"truncated":false}
 | `ai.up.badRequest` | 502 | AI プロバイダーがリクエストを拒否しました。 |
 | `ai.up.timeout` | 504 | AI プロバイダーが時間内に応答しませんでした。 |
 | `ai.up.connect` | 502 | AI プロバイダーに接続できませんでした。 |
-| `ai.up.protocol` | 502 | プロバイダーの応答を読み取れませんでした（リダイレクトや、`message_stop` なしで終わる Anthropic のストリームも）。 |
+| `ai.up.protocol` | 502 | プロバイダーの応答を読み取れませんでした（リダイレクトや、`message_stop` なしで終わる Anthropic のストリームも）。*(v3.5)* 本文が空のまま終わったヒント、解説、まとめもこれになります。AI チャットでは、そのような返信はこれまでどおり `done` として保存されます。 |
 | `ai.up.refused` | 502 | AI は回答を断りました。 |
-| `ai.up.tooLong` | （ストリーム） | 回答が長すぎたため途中で切れました。 |
+| `ai.up.tooLong` | （ストリーム） | 回答が長すぎたため途中で切れました。*(v3.5)* 本文が出る前に（推論などで）長さの上限を使い切ったヒント、解説、まとめもこれになります。 |
 
 プロバイダーの応答を `ai.up.*` のコードに対応付ける方法：まずボディの中のエラーの種類やコード（200 の後にストリームの中で届くエラーも。一部の Gateway はそう送ります。そこにある数値のコードは HTTP ステータスと同じように読みます）、それがなければ HTTP ステータス：401 / 403 は `auth`、402 は `quota`、404 は `notFound`、429 は `rateLimit`、503 / 529 は `overloaded`、そのほかの 5xx は `server`、そのほかの 4xx は `badRequest`、3xx と読めない応答は `protocol`、文章のない拒否やコンテンツフィルターは `refused`。使用量の統計では、コードは `ai.up.` を除いて保存します。
 
@@ -1091,7 +1092,7 @@ v2.5 の `GET /api/ai/assess/saved` に代わります（削除され、今は 4
 | `POST /api/ai/import/confirm` | ジョブの所有者 | プレビューを確定します。本文は `{"id", "name"}`：`name` は確認ステップで入力した問題集名です（必須・前後の空白は除去。空なら 400 `ai.import.nameEmpty`、長すぎる・制御文字を含むなら 400 `ai.gen.badName`、同名の問題集があれば 409 `ai.import.nameTaken`。ジョブは待機のままで、何も作られません）。*(v3.4)* 任意の `categoryId`（`<int>` または `null`、管理者のみ）：新しい問題集をその分類に入れます。正の整数でない値や、管理者でない人の分類は 400 `ai.badRequest` で、ジョブは待機のままです。権限は再度確認され、問題集はバックエンドが作り、1 日の枠はここで計上されます。 |
 | `POST /api/ai/admin/free` | 管理者 | 管理者アカウントのフリーモード。管理者でない対象は 409 `ai.freeAdminOnly`。 |
 | `POST /api/ai/admin/features` | 管理者 | ユーザーの機能の権限を設定します：v2.5 までは 6 つのキー（`chat`、`hint`、`explain`、`summary`、`generate`、`import`）、v2.6 からは **7 つ**（`summary` の後に `assess`。オブジェクトはちょうど 7 つの真偽値を持たなければならず、そうでなければ 400 `ai.badRequest`）。管理者はユーザーごとの機能の制限で拒否されません。 |
-| `POST /api/banks/sheets/delete` | 問題集管理（メインアプリ） | 本文 `{"id": <問題集 ID>, "sheets": ["…"], "withRecords": true または false}`。管理できる問題集の一部のシートを削除します。404 `MSG_BANK_NOT_FOUND`。すべてのシートを指定すると 400 `MSG_SHEETS_ALL`（その場合は問題集ごと削除）。AI 問題集では 400 `MSG_AI_BANK_SHEETS`。 |
+| `POST /api/banks/sheets/delete` | 問題集管理（メインアプリ） | 本文 `{"id": <問題集 ID>, "sheets": ["…"], "withRecords": true または false}`。管理できる問題集の一部のシートを削除し、`POST /api/banks/delete` と同じ形で応答します。*(v3.5)* 省略できる `"slim": true` を付けると、ここでも応答から `bank` が省かれます。404 `MSG_BANK_NOT_FOUND`。すべてのシートを指定すると 400 `MSG_SHEETS_ALL`（その場合は問題集ごと削除）。AI 問題集では 400 `MSG_AI_BANK_SHEETS`。 |
 
 見るかもしれない状態コード：`ai.gen.quota`（429、1 日の生成枠を使い切った。`Retry-After` が付く）、`ai.gen.busy`（409、同じユーザーのほかのジョブが実行中。`job` は `null` のことがある）、`ai.gen.aiSource`（422、AI 問題集は元にできない）、`ai.featureOff`（403、そのユーザーではその機能がオフ）、`ai.gen.forbidden`（403、ジョブの待機中に権限が失われた）、`ai.suspended`（403、そのユーザーでは AI が一時停止中）。
 
@@ -1123,7 +1124,7 @@ v2.5 の `GET /api/ai/assess/saved` に代わります（削除され、今は 4
 
 **ヒント、解説、まとめ。** `POST /api/ai/study/ask` は任意の真偽値 `fresh`（送るのは**再生成**だけ）を受け取り、`start` フレームに `shared: true | false` があります。共有の命中の回答は 1 つの `delta` で届きます。`GET /api/ai/status` はユーザーごとの `features`（全体スイッチ、ユーザーのチェック、使えるモデル。管理者は使えるモデルのみ）、`calls.exempt`、管理者には `chatDefault` を持ちます。
 
-**生成。** `after` を付けた `GET /api/ai/gen/job?id=&after=&lang=` は `items`（最大 20 件、`lang` の書き上がった問題）、`last`、`gone` も返します。ジョブには `phase`（`planning`、`writing`、`saving`）、`chunks`、`prefixTokens` があります。`POST /api/ai/gen/start`：元データが `genMaxChunks` を超えるパートを必要とするときは `409 ai.gen.tooBig`（`tokens`、`chunks`、`limit` 付き）。1 日の Token 予算に達している間（一般ユーザー）は `429 ai.budget`。
+**生成。** `after` を付けた `GET /api/ai/gen/job?id=&after=&lang=` は `items`（最大 20 件、`lang` の書き上がった問題）、`last`、`gone` も返します。ジョブには `phase`（`planning`、`writing`、`saving`）、`chunks`、`prefixTokens` があります。`POST /api/ai/gen/start`：元データが `genMaxChunks` を超えるパートを必要とするときは `409 ai.gen.tooBig`（`tokens`、`chunks`、`limit` 付き）。1 日の Token 予算に達している間（一般ユーザー）は `429 ai.budget`。*(v3.5)* `phase` が `saving` の間、保存に応答がないときは最長 2 分間やり直し、それでもだめならジョブは `ai.gen.save` で失敗します。保存中に ai-service が止まったジョブは、次の起動時に最長 10 分間照会され、実際の問題数を `made` に入れて `done` で終わるか、`ai.gen.interrupted`（回数に数えません）で終わります。AI インポートも同じ方法で問題集を保存します。
 
 **管理者**（`/api/ai/admin/*`。POST はそれぞれ操作履歴を 1 件書きます）。`POST /api/ai/admin/verify` と `POST /api/ai/admin/models` は廃止され、`POST /api/ai/admin/settings` は `retentionDays` だけを受け取ります。
 
@@ -1491,6 +1492,13 @@ AI のルートだけが変わり、どの変更も追加か既定値です。�
 
 - **変更**：`POST /api/import/confirm`、`POST /api/ai/import/confirm`、`POST /api/ai/gen/start`（`scope` と `wrong`）は、新しい問題集の分類として任意の `categoryId` を受け付けます（管理者のみ）。存在しない分類には、`POST /api/import/confirm` が確認コードを使う前に **404** `banks.categoryNotFound` を返します。内部の `POST /internal/ai/gen/create` も同じ任意のキーを受け付けます。
 - **変更なし**：そのほかのすべてのルート、フィールド、メッセージ。3 つのルートの応答。スキーマは変更なし。
+
+### v3.5 での変更（v3.4 との比較）
+
+- **変更**：`POST /api/users/update` は任意の `addBanks` と `removeBanks` を受け付けます（`banks` と一緒には使えません）。`POST /api/banks/delete` と `POST /api/banks/sheets/delete` は、応答から `bank` を省く任意の `slim` を受け付けます。新しいキーがなければ、3 つともこれまでどおりに動きます。
+- **変更**：`GET /api/dashboard` の `wrongTop` に、練習した問題集ごとの一覧 `banks` が加わり、2 回続けて正解した問題は一覧から外れます。`wrongTop.items` の形は変わりませんが、すべての問題集を合わせた一覧ではなく、最後に解答した問題集の一覧になりました。
+- **変更**：20 個のセッションの上限を超えてログインしても、新しいセッションは必ず残ります。本文が空のヒント、解説、まとめは、`done` ではなく `ai.up.protocol` または `ai.up.tooLong` で終わります。`AdminUserRow` の `lastUsedAt`、`tokensIn`、`tokensOut` に、問題集の AI 作成とファイルのインポートが含まれます。操作履歴は国名を切らずに保存します。
+- **変更なし**：そのほかのすべてのルート、フィールド、メッセージ。スキーマは変更なし。
 
 ## 8. 呼び出し例
 

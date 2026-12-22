@@ -742,15 +742,16 @@ async fn get_route(
                     return Ok(response::not_modified(tag));
                 }
             }
-            let value = blocking(move || {
+            // The body is written in the blocking task too: a library can be tens of megabytes
+            let body = blocking(move || {
                 if banks {
-                    eng.banks_as(&v)
+                    Ok(json::py_json(&eng.banks_as(&v)?))
                 } else {
-                    eng.bank_as(&v)
+                    eng.bank_json_as(&v)
                 }
             })
             .await?;
-            let resp = json_resp(StatusCode::OK, &value, head_only);
+            let resp = response::make(StatusCode::OK, response::JSON_CT, body, head_only);
             return Ok(match &etag {
                 Some(tag) => response::with_etag(resp, tag),
                 None => resp,
@@ -1118,13 +1119,35 @@ async fn confirm(st: &AppState, a: &Authed, data: &PyVal) -> Result<Response, Ap
     }
 }
 
-/// `POST /api/banks/delete` `{"id": <int>, "withRecords": <bool, default false>}` →
-/// `{"banks": [...], "bank": <GET /api/bank>, "progress": <GET /api/progress>}`, all three as the signed-in user sees them.
+/// The answer of a bank or sheet deletion: `{"banks": [...], "bank": <GET /api/bank>, "progress": <GET /api/progress>}`, all
+/// three as `v` sees them. With `slim` (v3.5) `bank`, the whole library, is left out (the caller reads it once itself).
+async fn after_delete(st: &AppState, v: Viewer, slim: bool) -> Result<Response, AppError> {
+    let eng = st.0.engine.clone();
+    let body = blocking(move || {
+        let mut out = json!({ "banks": take_key(&mut eng.banks_as(&v)?, "banks") });
+        if !slim {
+            out["bank"] = eng.bank_as(&v)?;
+        }
+        out["progress"] = eng.progress_as(&v)?;
+        Ok(json::py_json(&out))
+    })
+    .await?;
+    Ok(response::make(
+        StatusCode::OK,
+        response::JSON_CT,
+        body,
+        false,
+    ))
+}
+
+/// `POST /api/banks/delete` `{"id": <int>, "withRecords": <bool, default false>, "slim": <bool, default false>}` →
+/// see [`after_delete`].
 /// An administrator deletes any bank, and `withRecords` removes the study data of every user; a bank manager deletes only the
 /// banks they own (403 `MSG_NOT_BANK_OWNER` otherwise), and `withRecords` removes only their own study data.
 async fn delete_bank(st: &AppState, a: &Authed, data: &PyVal) -> Result<Response, AppError> {
     let id = body_id(data.get("id"))?;
     let with_records = body_flag(data.get("withRecords"))?;
+    let slim = body_flag(data.get("slim"))?;
     let id = id.ok_or(AppError::NotFoundMsg(MSG_BANK_NOT_FOUND))?;
     let v = auth::viewer(st, a).await?;
     let eng = st.0.engine.clone();
@@ -1140,24 +1163,15 @@ async fn delete_bank(st: &AppState, a: &Authed, data: &PyVal) -> Result<Response
         );
     }
     let bank_name = deleted.name.clone();
-    let eng = st.0.engine.clone();
-    let body = blocking(move || {
-        Ok(json!({
-            "banks": take_key(&mut eng.banks_as(&v)?, "banks"),
-            "bank": eng.bank_as(&v)?,
-            "progress": eng.progress_as(&v)?,
-        }))
-    })
-    .await?;
     Ok(crate::activity::with_note(
-        json_resp(StatusCode::OK, &body, false),
+        after_delete(st, v, slim).await?,
         Some(bank_name),
         None,
     ))
 }
 
-/// `POST /api/banks/sheets/delete` (v1.1, C-B1) `{"id": <int>, "sheets": ["name", ...], "withRecords": <bool>}` (exactly these
-/// keys; `withRecords` may be left out = false; 1 ... 200 distinct names) → the answer of `/api/banks/delete`. 404
+/// `POST /api/banks/sheets/delete` (v1.1, C-B1) `{"id": <int>, "sheets": ["name", ...], "withRecords": <bool>, "slim": <bool>}` (only
+/// these keys; the two flags may be left out = false; 1 ... 200 distinct names) → the answer of `/api/banks/delete`. 404
 /// `MSG_BANK_NOT_FOUND` for a missing or not manageable bank or an unknown sheet; 400 `MSG_SHEETS_ALL` when every sheet is
 /// named, 400 `MSG_AI_BANK_SHEETS` for an AI bank.
 async fn delete_sheets(st: &AppState, a: &Authed, data: &PyVal) -> Result<Response, AppError> {
@@ -1166,12 +1180,13 @@ async fn delete_sheets(st: &AppState, a: &Authed, data: &PyVal) -> Result<Respon
     };
     if entries
         .iter()
-        .any(|(k, _)| !matches!(k.as_str(), "id" | "sheets" | "withRecords"))
+        .any(|(k, _)| !matches!(k.as_str(), "id" | "sheets" | "withRecords" | "slim"))
     {
         return Err(bad_request());
     }
     let id = body_id(data.get("id"))?;
     let with_records = body_flag(data.get("withRecords"))?;
+    let slim = body_flag(data.get("slim"))?;
     let Some(PyVal::List(items)) = data.get("sheets") else {
         return Err(bad_request());
     };
@@ -1201,17 +1216,8 @@ async fn delete_sheets(st: &AppState, a: &Authed, data: &PyVal) -> Result<Respon
         );
     }
     let bank_name = touched.name.clone();
-    let eng = st.0.engine.clone();
-    let body = blocking(move || {
-        Ok(json!({
-            "banks": take_key(&mut eng.banks_as(&v)?, "banks"),
-            "bank": eng.bank_as(&v)?,
-            "progress": eng.progress_as(&v)?,
-        }))
-    })
-    .await?;
     Ok(crate::activity::with_note(
-        json_resp(StatusCode::OK, &body, false),
+        after_delete(st, v, slim).await?,
         Some(bank_name),
         Some(json!({ "sheets": sheet_count })),
     ))

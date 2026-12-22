@@ -7,6 +7,7 @@
 //     answered (wrong) - whatever was chosen on it without checking. This is practice only: an exam follows the
 //     "not completed" rule of exam-timer.ts (v1.1, TL-7).
 import type { AttemptKind, Question } from '../types/api.ts';
+import { isEmptyAnswer } from './exam-timer.ts';
 import { grade, stateOf, type Answer } from './grading.ts';
 
 type Q = Pick<Question, 'kind' | 'items' | 'answer'>;
@@ -71,6 +72,20 @@ export function openNumbers<T extends Q & { id: string }>(
   return out;
 }
 
+/**
+ * v3.5: the open questions the finish dialog lists, so the numbers add up to its title. An exam with empty questions counts
+ * only those in the title (partly answered hotspots have their own sentence); otherwise the same as openNumbers.
+ */
+export function dialogOpenNumbers<T extends Q & { id: string }>(
+  kind: AttemptKind,
+  qs: readonly T[],
+  answers: Readonly<Record<string, Answer>>,
+  checked: ReadonlySet<string>,
+): number[] {
+  const empty = kind === 'exam' ? qs.flatMap((q, i) => (isEmptyAnswer(answers[q.id]) ? [i + 1] : [])) : [];
+  return empty.length ? empty : openNumbers(kind, qs, answers, checked);
+}
+
 /** "4, 9, 12" for up to `max` numbers; `more` is how many were left out (0 = none) */
 export function listNumbers(nums: readonly number[], max = 10): { shown: number[]; more: number } {
   return { shown: nums.slice(0, max), more: Math.max(0, nums.length - max) };
@@ -84,6 +99,11 @@ export function sheetMatches(f: SheetFilter, tile: { open: boolean; wrong: boole
   if (f === 'wrong') return tile.wrong;
   if (f === 'flag') return tile.flagged;
   return true;
+}
+
+/** v3.5: the filter to use when `count` questions match it: one that matches nothing any more falls back to "all" */
+export function sheetFilterOf(f: SheetFilter, count: number): SheetFilter {
+  return count > 0 ? f : 'all';
 }
 
 /**

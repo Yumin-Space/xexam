@@ -1,10 +1,11 @@
 // v2.5: the Home dashboard's data. The last result is kept in memory, so the page paints at once and refreshes in the
 // background on each visit; it never polls and is forgotten on sign-out. Nothing is written to the browser's storage.
-// Each visit also reads the study records again (state/dash-visit.ts), so the newest-record time is the server's.
+// Each visit also reads the study records again (state/dash-visit.ts), so the newest-record time is the server's; only the
+// visit right after the app's start uses the records that start has just read.
 import { fetchDashboard, type Dashboard } from '../api/dashboard.ts';
 import { fetchRecords } from '../api/progress.ts';
 import { onRouteChange, render } from './actions.ts';
-import { loadVisit } from './dash-visit.ts';
+import { loadVisit, takeRecordsRead } from './dash-visit.ts';
 import { onClearUserData, S } from './store.ts';
 
 let last: Dashboard | null = null;
@@ -30,7 +31,8 @@ function load(): void {
   inflight = true;
   asked = true;
   const mine = epoch;
-  void loadVisit({ dashboard: fetchDashboard, records: fetchRecords })
+  const records = takeRecordsRead() ? async () => null : fetchRecords;
+  void loadVisit({ dashboard: fetchDashboard, records })
     .then(({ data, records }) => {
       if (mine !== epoch) return;
       if (records) {
@@ -60,9 +62,11 @@ export function retryDashboard(): void {
 }
 
 onRouteChange((from) => {
+  takeRecordsRead();
   if (from.name === 'home') asked = false;
 });
 onClearUserData(() => {
+  takeRecordsRead();
   epoch++;
   last = null;
   failed = false;

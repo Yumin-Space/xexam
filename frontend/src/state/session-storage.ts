@@ -96,9 +96,17 @@ export function saveSession(se: SessionToSave): void {
   }
 }
 
-export function clearSaved(): void {
+/**
+ * Removes the saved exam / practice. With `onlyKey` (v3.5: a finished session) only when the save is that session's: another
+ * quiz saved meanwhile stays. A save without a valid key (old or damaged) is removed in both cases.
+ */
+export function clearSaved(onlyKey?: string): void {
   const k = key();
   if (!k) return;
+  if (onlyKey !== undefined) {
+    const stored = storedSessionKey();
+    if (stored != null && stored !== onlyKey) return;
+  }
   try {
     localStorage.removeItem(k);
   } catch {

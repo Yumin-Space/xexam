@@ -1065,13 +1065,24 @@ async function currentBanks(): Promise<BankSummary[]> {
   }
 }
 
+/** v3.5: the user's row read afresh (a bank imported meanwhile may have been added to it), or the one in memory when that fails */
+async function currentRow(u: UserRow): Promise<UserRow> {
+  try {
+    const answer = await fetchUsers();
+    adopt(answer);
+    return answer.users.find((x) => x.id === u.id) ?? u;
+  } catch {
+    return u;
+  }
+}
+
 /**
  * "Change" in a plain user's bank line: the bank choice in a dialog (the chosen banks, whether later ones are included and,
  * v0.8, Manage banks). It opens with the focus on the first bank (never on Manage banks).
  */
-function chooseBanks(u: UserRow): Promise<void> {
+function chooseBanks(row: UserRow): Promise<void> {
   return guarded(async () => {
-    const banks = await currentBanks();
+    const [banks, u] = await Promise.all([currentBanks(), currentRow(row)]);
     if (!onUsersPage()) return;
     let draft = draftOf(u.banks, u.newBanks, u.canManageBanks, u.canDownloadBanks);
     const list = bankChecklist({

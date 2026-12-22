@@ -48,6 +48,10 @@ interface Live {
   /** Bumped by every start / stop / clear, so a late answer of an older request is ignored */
   gen: number;
   pollFailures: number;
+  /** The `gen` whose poll request is in flight (its timer is null meanwhile): a second loop must not start beside it */
+  pollGen: number | null;
+  /** The running read is a peek, which never asks: a press takes it over */
+  peeking: boolean;
 }
 
 export interface Runner {
@@ -84,7 +88,7 @@ export function createRunner(env: RunnerEnv): Runner {
   const lv = (key: string): Live => {
     let l = live.get(key);
     if (!l) {
-      l = { abort: null, timer: null, gen: 0, pollFailures: 0 };
+      l = { abort: null, timer: null, gen: 0, pollFailures: 0, pollGen: null, peeking: false };
       live.set(key, l);
     }
     return l;
@@ -116,18 +120,21 @@ export function createRunner(env: RunnerEnv): Runner {
 
   const startPoll = (key: string, spec: RunSpec): void => {
     const l = lv(key);
-    if (l.timer != null) return;
+    if (l.timer != null || l.pollGen === l.gen) return;
     const gen = l.gen;
     const tick = (): void => {
       l.timer = null;
       if (l.gen !== gen) return;
+      l.pollGen = gen;
       void spec.loadSaved().then((saved) => {
         if (l.gen !== gen) return;
+        l.pollGen = null;
         l.pollFailures = 0;
         if (saved) apply(key, { type: 'saved', saved });
         if (entries.get(key)?.polling) l.timer = env.setTimer(tick, pollMs);
       }, (err: unknown) => {
         if (l.gen !== gen) return;
+        l.pollGen = null;
         l.pollFailures += 1;
         if (l.pollFailures >= maxFail) {
           apply(key, { type: 'loadFailed', error: asAskError(err) });
@@ -199,6 +206,7 @@ export function createRunner(env: RunnerEnv): Runner {
   const read = async (key: string, spec: RunSpec): Promise<void> => {
     const l = lv(key);
     l.gen += 1;
+    l.peeking = false;
     const gen = l.gen;
     apply(key, { type: 'loading' });
     let saved: SavedPayload | null;
@@ -252,7 +260,8 @@ export function createRunner(env: RunnerEnv): Runner {
         else if (!cur.requesting && cur.attempt?.status !== 'streaming') verify(key, spec);
         return;
       }
-      if (cur?.loading && lv(key).abort == null) return; // a read is already running
+      // A read is already running and asks at its end. A running peek never asks: this press takes over (one read more, one ask)
+      if (cur?.loading && lv(key).abort == null && !lv(key).peeking) return;
       await read(key, spec);
     },
     regenerate: (key, spec) => startAsk(key, spec),
@@ -267,6 +276,7 @@ export function createRunner(env: RunnerEnv): Runner {
       if (cur?.loading) return;
       const l = lv(key);
       l.gen += 1;
+      l.peeking = true;
       const gen = l.gen;
       apply(key, { type: 'loading' });
       let saved: SavedPayload | null;
@@ -308,11 +318,16 @@ export function createRunner(env: RunnerEnv): Runner {
     async stopAndAsk(key, spec, runningChatId) {
       // Blocked: the other answer is left running (stopping it would lose it for nothing)
       if (refuseWhenBlocked(key)) return;
+      const l = lv(key);
+      l.gen += 1;
+      const gen = l.gen;
       try {
         await spec.stopChat(runningChatId);
       } catch {
         // Ended already, or refused: the ask below shows the busy note again if it is still running
       }
+      // Pressed again, or signed out, while the stop was on its way: only the newest press asks
+      if (l.gen !== gen) return;
       await startAsk(key, spec);
     },
     drop(key) {

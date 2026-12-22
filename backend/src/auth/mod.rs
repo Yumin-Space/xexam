@@ -470,10 +470,11 @@ pub fn session_token(headers: &axum::http::HeaderMap) -> Option<String> {
 
 /// The session token of an AI request (v0.8, the auth step `GET /internal/ai/auth`), read so that it is always the key
 /// Nginx gives the per-session limit on starting AI answers (`limit_req_zone $cookie_xexam_session`). Nginx takes the
-/// first cookie whose name matches in any letter case (a new pair starts after a `;` or a `,`, then spaces; the value
-/// runs to the next `;`), with its value as written, and does not count an empty value; so an empty `xexam_session=` in
-/// front, a second cookie of that name in another case or behind a comma or a tab, or a padded or quoted value would put
-/// a signed-in request under another key, or under none. Therefore:
+/// first cookie whose name matches in any letter case (a new pair starts after a `;`, up to Nginx 1.29.5 also after a `,`,
+/// then spaces; the value runs to the next `;`), with its value as written, and does not count an empty value; so an empty
+/// `xexam_session=` in front, a second cookie of that name in another case or behind a comma or a tab, or a padded or
+/// quoted value would put a signed-in request under another key, or under none. Therefore (the comma is still counted,
+/// which is only stricter with a newer Nginx):
 /// - exactly one cookie may be named `xexam_session` in any letter case, counted over every `Cookie` header, with pairs
 ///   split at `;` and also at `,`, names trimmed of whitespace and headers read as bytes (a header that is not ASCII is
 ///   counted too);

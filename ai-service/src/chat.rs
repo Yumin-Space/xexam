@@ -739,6 +739,17 @@ pub async fn run(g: Generation) {
         text.clear();
         truncated = false;
     }
+    // A study or summary answer that ended without any text failed: a `done` one would hide the last good answer. AI
+    // Chat keeps such a reply, its reasoning is shown.
+    if matches!(outcome, Outcome::Done) && !keep_reasoning && text.trim().is_empty() {
+        let code = if truncated {
+            UpCode::TooLong
+        } else {
+            UpCode::Protocol
+        };
+        outcome = Outcome::Failed(UpError::new(code, Some(200)));
+        truncated = false;
+    }
 
     let (status, code, usage_status, usage_code): (&str, Option<&str>, &str, Option<String>) =
         match &outcome {

@@ -33,6 +33,7 @@ test('upRoute', () => {
 test('backDepth: pages, layers, forced zero', () => {
   assert.equal(backDepth(snap('#/')), 0);
   assert.equal(backDepth(snap('#/', { layers: { menu: true } })), 1);
+  assert.equal(backDepth(snap('#/', { layers: { dashBank: true } })), 1);
   assert.equal(backDepth(snap('#/quiz', { layers: { qzSheet: true } })), 3);
   assert.equal(backDepth(snap('#/users/4/records/9')), 3);
   assert.equal(backDepth(snap('#/ai', { layers: { aiDrawer: true } })), 2);
@@ -54,6 +55,7 @@ test('planBack: every row of 2.3', () => {
   assert.equal(planBack(snap('#/quiz', { layers: { qzSheet: true, menu: true } })).close, 'qzSheet');
   assert.equal(planBack(snap('#/ai', { layers: { aiDrawer: true, aiMemory: true } })).close, 'aiDrawer');
   assert.deepEqual(planBack(snap('#/', { layers: { menu: true } })), { close: 'menu', to: null });
+  assert.deepEqual(planBack(snap('#/', { layers: { dashBank: true } })), { close: 'dashBank', to: null });
   assert.deepEqual(planBack(snap('#/ai', { layers: { aiMemory: true } })), { close: 'aiMemory', to: null });
   // pages
   assert.deepEqual(planBack(snap('#/records/7')), { close: null, to: { name: 'records' } });

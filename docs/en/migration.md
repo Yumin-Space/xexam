@@ -2,27 +2,29 @@
 
 # Migration and rollback
 
-> This document covers every upgrade path, newest first:
+> This document covers every upgrade path, newest first. From v0.8 → v0.9 on, each section has the name of its entry (for example **v3.0 → v3.1**); the older ones are numbered:
 >
-> - **v3.0 → v3.1** (section 000000000000000000): `docker compose pull` and `docker compose up -d`, nothing else is required. The main database moves to schema 13 on start after the copy `backups/xexam-schema12-<date-time>.db` (five new tables and three new columns: question bank categories, signed-in devices, notifications and the markers of unfinished practices); the AI database stays at schema 11. Two optional new variables (`XEXAM_PUSH_SUBJECT`, `XEXAM_PUSH_VAPID_KEY`), no required `docker-compose.yml` or Nginx change for a standard install. Rolling back to v3.0 works without a restore; deleting a user afterwards needs the SQL of section 000000000000000000.4.
-> - **v2.9 → v3.0** (section 00000000000000000): nothing to do besides `docker compose pull` and `docker compose up -d`. No database change (main schema 12, AI schema 11), no new variable, no `docker-compose.yml` or Nginx change. Rolling back to v2.9 needs no restore.
-> - **v2.8 → v2.9** (section 0000000000000000): nothing to do besides `docker compose pull` and `docker compose up -d`. No database change (main schema 12, AI schema 11), no new variable, no `docker-compose.yml` or Nginx change. Rolling back to v2.8 needs no restore.
-> - **v2.7 → v2.8** (section 000000000000000): nothing to do besides `docker compose pull` and `docker compose up -d`. No database change (main schema 12, AI schema 11), no new variable, no `docker-compose.yml` or Nginx change. Rolling back to v2.7 needs no restore.
-> - **v2.6 → v2.7** (section 00000000000000): nothing to do besides `docker compose pull` and `docker compose up -d`. No database change (main schema 12, AI schema 11), no new variable, no `docker-compose.yml` or Nginx change. Rolling back to v2.6 needs no restore.
-> - **v2.5 → v2.6** (section 0000000000000): nothing to do besides `docker compose pull` and `docker compose up -d`. The main database moves to schema 12 on start after the copy `backups/xexam-schema11-<date-time>.db` (one new column, `users.display_name`); the AI database stays at schema 11 and only gains a table, columns and a model slot. Every existing user sets a username at the next sign-in, and users who never chose a question language now start in English. No new variable and no `docker-compose.yml` edit. Rolling back to v2.5 needs no restore.
-> - **v2.4 → v2.5** (section 000000000000): nothing to do besides `docker compose pull` and `docker compose up -d`. No database change (main schema 11, AI schema 11), no new variable and no `docker-compose.yml` edit; Home becomes a dashboard and the old Home is the page Exam & practice. Rolling back to v2.4 needs no restore.
-> - **v2.3 → v2.3.1** (section 00000000000): nothing to do besides `docker compose pull` and `docker compose up -d`. The AI service's container is renamed from `ai-service` to `xexam-ai-service` (the Compose service keeps its name); no variable, no `docker-compose.yml` edit and no database change. Rolling back to v2.3 needs no restore.
-> - **v2.2 → v2.3** (section 0000000000): nothing to do. A change to the screens only (AI Chat layout and the top bar): no `docker-compose.yml` change, no new variable, and neither database changes. Rolling back to v2.2 needs no restore.
-> - **v2.1 → v2.2** (section 000000000): no `docker-compose.yml` change is required and no new variable (the compose files only show the internal ports). The AI database stays at schema 11; a one-time step moves the pacing default to 13 / 230 000 after the copy `backups/xexam-ai-schema11-<date-time>.db`. Rolling back to v2.1 needs no restore.
-> - **v2.0 → v2.1** (section 00000000): no `docker-compose.yml` change and no new variable. The AI database moves to schema 11 on start after the copy `backups/xexam-ai-schema10-<date-time>.db`; the main database does not change. Rolling back to v2.0 needs that copy restored (section 00000000.4).
-> - **v1.9 → v2.0** (section 0000000): no `docker-compose.yml` change and no new variable; a database clean-up with nothing visible in the app. The main database moves to schema 11 and the AI database to schema 10 on start, each after its own backup copy (`backups/xexam-schema10-<date-time>.db`, `backups/xexam-ai-schema9-<date-time>.db`); keep about twice the size of the main database free. Rolling back to v1.9 needs the AI copy restored, the main database does not (section 0000000.4).
-> - **v1.8 → v1.9** (section 000000; also from v1.6 or v1.7, which share the AI schema 8): no required `docker-compose.yml` change for one host; the AI database moves to schema 9 on start after the copy `backups/xexam-ai-schema8-<date-time>.db`; the main database does not change. New optional variables and three per-machine compose files (section 12 of [deployment.md](deployment.md)). Rolling back needs that copy restored (section 000000.4).
-> - **v1.5 → v1.6** (section 00000): no new `docker-compose.yml` variable; the main database moves to schema 10 automatically after its own backup copy is written (additive: one column, `users.can_download_banks`). The AI database stays at schema 8 (one column, `model_slots.effort`, is added by itself, with no backup copy). Rolling back to v1.5 needs no restore.
-> - **v1.3 → v1.4** (section 0000): the main database moves to schema 9 and the AI database to schema 8, each automatically after its own backup copy is written (additive: last-activity columns, and the table of the external location lookup). **The Docker volumes are renamed** (`xexam_data` → `xexam_backend_data`, `xexam_link` → `xexam_ai_auth`): copy `xexam_data` into `xexam_backend_data` before the first v1.4 start, or Xexam starts with an empty database. Rolling back to v1.3 uses `xexam_data` again; the AI database needs its copy back (section 0000.4).
-> - **v1.2 → v1.3** (section 000): a new `docker-compose.yml` is recommended (a `tunnel` network and the optional `cloudflared` service, for real client addresses); the main database moves to schema 8 and the AI database to schema 7, each automatically after its own backup copy is written. The main database rolls back without a restore; the AI database needs its copy back (section 000.4).
-> - **v0.9.1 → v1.0** (section 0): no new `docker-compose.yml`; the AI database moves to schema 4 after its backup copy `backups/xexam-ai-schema3-<date-time>.db` is written; the main database does not change. Rolling back to v0.9.1 needs that copy restored (section 0.4).
+> - **v3.1 → v3.5** (also from v3.1.1, v3.2, v3.3 and v3.4): `docker compose pull` and `docker compose up -d`, nothing else is required. No schema change (main schema 13, AI schema 11), no new variable. You need the new `docker-compose.yml` only if you set `XEXAM_PUSH_SUBJECT` or `XEXAM_PUSH_VAPID_KEY` in `.env`, or use the bundled `cloudflared`. Rolling back needs no restore.
+> - **v3.0 → v3.1**: `docker compose pull` and `docker compose up -d`, nothing else is required. The main database moves to schema 13 on start after the copy `backups/xexam-schema12-<date-time>.db` (five new tables and three new columns: question bank categories, signed-in devices, notifications and the markers of unfinished practices); the AI database stays at schema 11. Two optional new variables (`XEXAM_PUSH_SUBJECT`, `XEXAM_PUSH_VAPID_KEY`), no required `docker-compose.yml` or Nginx change for a standard install. Rolling back to v3.0 works without a restore; deleting a user afterwards needs the SQL of “Going back to v3.0”.
+> - **v2.9 → v3.0**: nothing to do besides `docker compose pull` and `docker compose up -d`. No database change (main schema 12, AI schema 11), no new variable, no `docker-compose.yml` or Nginx change. Rolling back to v2.9 needs no restore.
+> - **v2.8 → v2.9**: nothing to do besides `docker compose pull` and `docker compose up -d`. No database change (main schema 12, AI schema 11), no new variable, no `docker-compose.yml` or Nginx change. Rolling back to v2.8 needs no restore.
+> - **v2.7 → v2.8**: nothing to do besides `docker compose pull` and `docker compose up -d`. No database change (main schema 12, AI schema 11), no new variable, no `docker-compose.yml` or Nginx change. Rolling back to v2.7 needs no restore.
+> - **v2.6 → v2.7**: nothing to do besides `docker compose pull` and `docker compose up -d`. No database change (main schema 12, AI schema 11), no new variable, no `docker-compose.yml` or Nginx change. Rolling back to v2.6 needs no restore.
+> - **v2.5 → v2.6**: nothing to do besides `docker compose pull` and `docker compose up -d`. The main database moves to schema 12 on start after the copy `backups/xexam-schema11-<date-time>.db` (one new column, `users.display_name`); the AI database stays at schema 11 and only gains a table, columns and a model slot. Every existing user sets a username at the next sign-in, and users who never chose a question language now start in English. No new variable and no `docker-compose.yml` edit. Rolling back to v2.5 needs no restore.
+> - **v2.4 → v2.5**: nothing to do besides `docker compose pull` and `docker compose up -d`. No database change (main schema 11, AI schema 11), no new variable and no `docker-compose.yml` edit; Home becomes a dashboard and the old Home is the page Exam & practice. Rolling back to v2.4 needs no restore.
+> - **v2.3 → v2.3.1**: nothing to do besides `docker compose pull` and `docker compose up -d`. The AI service's container is renamed from `ai-service` to `xexam-ai-service` (the Compose service keeps its name); no variable, no `docker-compose.yml` edit and no database change. Rolling back to v2.3 needs no restore.
+> - **v2.2 → v2.3**: nothing to do. A change to the screens only (AI Chat layout and the top bar): no `docker-compose.yml` change, no new variable, and neither database changes. Rolling back to v2.2 needs no restore.
+> - **v2.1 → v2.2**: no `docker-compose.yml` change is required and no new variable (the compose files only show the internal ports). The AI database stays at schema 11; a one-time step moves the pacing default to 13 / 230 000 after the copy `backups/xexam-ai-schema11-<date-time>.db`. Rolling back to v2.1 needs no restore.
+> - **v2.0 → v2.1**: no `docker-compose.yml` change and no new variable. The AI database moves to schema 11 on start after the copy `backups/xexam-ai-schema10-<date-time>.db`; the main database does not change. Rolling back to v2.0 needs that copy restored (see “Going back to v2.0”).
+> - **v1.9 → v2.0**: no `docker-compose.yml` change and no new variable; a database clean-up with nothing visible in the app. The main database moves to schema 11 and the AI database to schema 10 on start, each after its own backup copy (`backups/xexam-schema10-<date-time>.db`, `backups/xexam-ai-schema9-<date-time>.db`); keep about twice the size of the main database free. Rolling back to v1.9 needs the AI copy restored, the main database does not (see “Rollback to v1.9”).
+> - **v1.8 → v1.9** (also from v1.6 or v1.7, which share the AI schema 8): no required `docker-compose.yml` change for one host; the AI database moves to schema 9 on start after the copy `backups/xexam-ai-schema8-<date-time>.db`; the main database does not change. New optional variables and three per-machine compose files (section 12 of [deployment.md](deployment.md)). Rolling back needs that copy restored (see “Rollback to v1.8”).
+> - **v1.5 → v1.6**: no new `docker-compose.yml` variable; the main database moves to schema 10 automatically after its own backup copy is written (additive: one column, `users.can_download_banks`). The AI database stays at schema 8 (one column, `model_slots.effort`, is added by itself, with no backup copy). Rolling back to v1.5 needs no restore.
+> - **v1.3 → v1.4**: the main database moves to schema 9 and the AI database to schema 8, each automatically after its own backup copy is written (additive: last-activity columns, and the table of the external location lookup). **The Docker volumes are renamed** (`xexam_data` → `xexam_backend_data`, `xexam_link` → `xexam_ai_auth`): copy `xexam_data` into `xexam_backend_data` before the first v1.4 start, or Xexam starts with an empty database. Rolling back to v1.3 uses `xexam_data` again; the AI database needs its copy back (see “Rollback to v1.3”).
+> - **v1.2 → v1.3**: a new `docker-compose.yml` is recommended (a `tunnel` network and the optional `cloudflared` service, for real client addresses); the main database moves to schema 8 and the AI database to schema 7, each automatically after its own backup copy is written. The main database rolls back without a restore; the AI database needs its copy back (see “Rollback to v1.2”).
+> - **v1.0 → v1.1**: no `docker-compose.yml` change and no new variable; the main database moves to schema 7 and the AI database to schema 6, each automatically after its own backup copy is written. Rolling back to v1.0 needs both copies restored (see “Rollback to v1.0”).
+> - **v0.9.1 → v1.0**: no new `docker-compose.yml`; the AI database moves to schema 4 after its backup copy `backups/xexam-ai-schema3-<date-time>.db` is written; the main database does not change. Rolling back to v0.9.1 needs that copy restored (see “Rollback to v0.9.1”).
 > - **v0.9 → v0.9.1** (no section of its own): nothing to do besides `docker compose pull` and `docker compose up -d`; no database change, no new setting and no new `docker-compose.yml`. Rolling back to v0.9 is changing `:latest` to `:v0.9` for the three images and running `docker compose up -d`; the databases stay as they are.
-> - **v0.8 → v0.9** (section 0b): no new `docker-compose.yml`; the main database moves to schema v6 and the AI database to schema 3, each automatically after its own backup copy is written. The main database rolls back without a restore; the AI database needs its copy back. (This section is numbered 0b so that the numbers of the others, which other documents link to, stay as they are.)
+> - **v0.8 → v0.9**: no new `docker-compose.yml`; the main database moves to schema v6 and the AI database to schema 3, each automatically after its own backup copy is written. The main database rolls back without a restore; the AI database needs its copy back.
 > - **v0.7.5 or v0.7 → v0.8** (section 1): a new `docker-compose.yml` with the AI service, `ai-service` (a third image, `xexam-ai-service`, and two volumes); the database moves to schema v5 automatically, after a backup copy is written; AI stays off until an administrator sets it up.
 > - **v0.6 → v0.8** (section 2): the database moves to schema v5 and to WAL mode, automatically, after a backup copy is written; then the questions of the old three- and four-column Excel layouts are retired, and you update the banks with six-column workbooks.
 > - **v0.5 or v0.5.1 → v0.8** (section 3): sign-in arrives together with the later schemas, in one step.
@@ -30,17 +32,50 @@
 > - **Python v0.2.x → Rust + TypeScript + Nginx (v0.3)** (sections 5–11): the database file and its schema did not change then; the switch meant "swapping the program", not "moving data". Basis for that decision: [migration-plan.md](../zh-CN/history/migration-plan.md). Risks: [risk-assessment.md](../zh-CN/history/risk-assessment.md).
 > - **v0.1 → later** (section 12): the database file name.
 >
-> Every upgrade that changes the schema writes **one** copy of the database first, named after the schema it had: `backups/xexam-schema<N>-<YYYYmmdd-HHMMSS>.db` next to `xexam.db` (in Docker: `/data/backups/` in the volume `xexam_backend_data`; `xexam_data` before v1.4). Rolling back means **restoring that copy** and running the older images, with one exception: v0.8 opens the schema-6 main database of v0.9 as it is (section 0b.4). The AI database has its own copies, `xexam-ai-schema<N>-<YYYYMMDD-HHMMSS>.db` in `/data/backups/` of the volume `xexam_ai_data`; the AI service of v0.8 cannot open the schema-3 database of v0.9, so rolling back to v0.8 means restoring the schema-2 copy there. The background is in section 6 of [database.md](database.md). A rollback of the main database never touches the AI database, and the other way round.
+> Every upgrade that changes the schema writes **one** copy of the database first, named after the schema it had: `backups/xexam-schema<N>-<YYYYmmdd-HHMMSS>.db` next to `xexam.db` (in Docker: `/data/backups/` in the volume `xexam_backend_data`; `xexam_data` before v1.4). Rolling back means **restoring that copy** and running the older images, with one exception: v0.8 opens the schema-6 main database of v0.9 as it is (see “Rollback to v0.8”). The AI database has its own copies, `xexam-ai-schema<N>-<YYYYMMDD-HHMMSS>.db` in `/data/backups/` of the volume `xexam_ai_data`; the AI service of v0.8 cannot open the schema-3 database of v0.9, so rolling back to v0.8 means restoring the schema-2 copy there. The background is in section 6 of [database.md](database.md). A rollback of the main database never touches the AI database, and the other way round.
 >
 > **Going straight to v1.0 from an older version** applies every step of the sections below in one go with the current images: one backup named after the schema the database had, then the migration to the current schema (6 for the main database, 4 for the AI database). The sections below are written for the version they lead to, so where one says schema 5, v1.0 ends at schema 6, the log says `Upgraded the database to schema 6`, `/api/info` shows `1.0` and ai-service creates its database at schema 4.
 >
 > **Every upgrade from v0.6 or older retires all your questions.** Since v0.7 only the six-column Excel layout can be imported, and every start retires the questions that were imported from the three- and four-column layouts of earlier versions; every question of v0.6 and older is in one of those. The banks, the study records and the statistics stay. Prepare a six-column version of each workbook before you upgrade (section 12 of [usage.md](usage.md)), and update each bank with it afterwards (section 2.4).
 
-## 000000000000000000. Upgrading from v3.0 to v3.1
+## v3.1 → v3.5
 
-This section is numbered 000000000000000000 because it is the newest one. The older sections keep their numbers.
+The steps are the same from v3.1.1, v3.2, v3.3 and v3.4 (none of them changed a schema, so they have no section).
 
-### 000000000000000000.1 What changes
+### What changes
+
+- **The databases** stay at schema 13 (main) and schema 11 (AI). No backup copy is written, because nothing is migrated. A database that lacks an index added since v3.1 gets it at the first start (no schema change).
+- **`docker-compose.yml`**: up to v3.4 the compose files did not hand `XEXAM_PUSH_SUBJECT` and `XEXAM_PUSH_VAPID_KEY` to the backend, so a value in `.env` had no effect. The new files do. If you use neither variable, the old file keeps working and nothing changes.
+- **Nginx** in the frontend image is now 1.30 (it was 1.27). The configuration is the same; only if you replaced the image's Nginx configuration with your own, test it with `nginx -t`.
+- **`cloudflared`** (only with the profile `tunnel`): the new compose file names version 2026.12.2. It connects to Cloudflare with TLS 1.3 only, so a firewall that inspects or limits TLS must allow that.
+- **Excel files with Windows line breaks**: some programs store them so that up to v3.4 the text `_x000D_` showed in questions. The import now reads them as line breaks. Questions already in the database stay as they are; to clean them, import the workbook again with **Update a bank**. Questions that had it in the English question (column A) are then retired and the clean ones added as new questions, so their statistics start over; the others are corrected in place.
+- **Scripts that call the API** keep working; `POST /api/users/update`, `POST /api/banks/delete` and `POST /api/banks/sheets/delete` have new optional fields ([api.md](api.md)). One answer changes its meaning: `wrongTop.items` of `GET /api/dashboard` now holds only the questions of the bank practised last that are still in the wrong-answer notebook; the lists of all practised banks are in the new `wrongTop.banks`.
+
+### Upgrade
+
+`docker compose pull`, then `docker compose up -d`; upgrade the three images together. The data volumes stay as they are.
+
+Only if you set one of the two push variables: download the new [`docker-compose.yml`](../../docker/docker-compose.yml) first (and repeat your own changes in it), or add these two lines to your file, without a value:
+
+```yaml
+      # backend → environment:
+      XEXAM_PUSH_SUBJECT:
+      XEXAM_PUSH_VAPID_KEY:
+```
+
+A changed `XEXAM_PUSH_VAPID_KEY` is a new key: every device then subscribes again the next time the app is opened. With `cloudflared`, take the new file (or change its `image:` line) and add `--profile tunnel` to both commands.
+
+### Check
+
+The app menu shows **Xexam v3.5**. If you set `XEXAM_PUSH_VAPID_KEY`, `docker compose logs backend` shows `push: VAPID key … (from the environment)`; `docker compose exec backend printenv XEXAM_PUSH_SUBJECT` prints the contact address. (Do not print the key itself: it is a secret.) With notifications enabled, **Send a test** in **Settings** → **Notifications** shows a notification within a minute.
+
+### Going back to v3.4 or earlier
+
+Change `:latest` to the version you came from (for example `:v3.4`) for the three images and run `docker compose up -d`. **No restore is needed**: every version from v3.1 on opens the same files. The new `docker-compose.yml` can stay; those versions read the two variables as well. To go back further, continue with "Going back to v3.0" below.
+
+## v3.0 → v3.1
+
+### What changes
 
 - **The main database** moves from schema 12 to **schema 13**, once, on the first start of the v3.1 backend, after the copy `backups/xexam-schema12-<date-time>.db` (only when the file holds data; from an older schema the upgrade goes straight to 13 with the one backup of that older schema). The step only adds: the tables `bank_categories`, `devices`, `push_subscriptions`, `saved_sessions` and `push_outbox`, the columns `banks.category_id`, `banks.sort` and `sessions.device_id`, and five indexes; it drops one unused index (`idx_questions_sheet`). No row is changed. Keep free disk space of about the size of the database for the copy. Details: section 6.21 of [database.md](database.md).
 - **The AI database** stays at **schema 11**; nothing changes in it. The heartbeat between the services is unchanged, so a v3.0 backend with a v3.1 ai-service, and the other way round, still work (without notifications; section 5 of [architecture.md](architecture.md)).
@@ -50,15 +85,15 @@ This section is numbered 000000000000000000 because it is the newest one. The ol
 - **Nginx**: the frontend image serves `/sw.js` and `/manifest.webmanifest` with their own headers. If you replaced the Nginx configuration of the image with your own, add the two `location` blocks (section 4 of [deployment.md](deployment.md)). Behind Cloudflare Access, test the install icon and, if it is missing, add an Access bypass for the static paths (never for `/api/`).
 - **Scripts that call the API**: `GET /api/banks` has `categories` and the keys `categoryId` and `sort` per bank; `GET /api/auth/state` has `categories`; `GET /api/users` rows have `devices`; `GET` / `POST /api/settings` have the keys `push` and `tz`; thirteen new routes. See "Changes in v3.1" in section 7 of [api.md](api.md).
 
-### 000000000000000000.2 Upgrade
+### Upgrade
 
 `docker compose pull`, then `docker compose up -d`. The data volumes stay as they are. The backend log says `Upgraded the database to schema 13. A copy of the previous version was saved first: /data/backups/xexam-schema12-….db …` and, at the same start, `push: …` lines about the key.
 
-### 000000000000000000.3 Check
+### Check
 
 The app menu shows **Xexam v3.1**. **Settings** has **Notifications**, **Install as an app** (phones and tablets only) and **Signed-in devices** (this device first); **Profile** has **Time zone**; the **Banks** page of an administrator has **Manage categories**; **User management** has a devices icon in every row. On a phone, Home shows the setup guide once. With notifications enabled, **Send a test** shows a notification within a minute (if it does not, the xexam-ai-service container is not running or cannot reach the push service: check `docker compose logs ai-service`).
 
-### 000000000000000000.4 Going back to v3.0
+### Going back to v3.0
 
 Change `:latest` to `:v3.0` for the three images and run `docker compose up -d`. **No restore is needed**: a v3.0 backend opens the schema-13 file as it is (it treats a newer schema as current, ignores the new tables and columns, and the sessions it creates have no device). New banks it creates are uncategorised; the settings keys `push` and `tz` are ignored. The only thing that fails afterwards is **deleting a user who has rows in `devices`, `push_subscriptions` or `saved_sessions`** (FOREIGN KEY constraint failed; the transaction rolls back and nothing is lost). Run this once, then delete again (stop the backend, or run it with `sqlite3` while it runs):
 
@@ -69,54 +104,48 @@ UPDATE sessions SET device_id = NULL; DELETE FROM devices;
 
 To get back the exact state from before the upgrade instead, stop the backend and restore `backups/xexam-schema12-<date-time>.db` (everything written since is lost). Upgrading to v3.1 again is a normal open: the file is already schema 13, devices register again at their next request and phones subscribe again at their next app open. The file `push-vapid.key` stays in the volume; v3.0 ignores it.
 
-## 00000000000000000. Upgrading from v2.9 to v3.0
+## v2.9 → v3.0
 
-This section is numbered 00000000000000000 because it is the newest one. The older sections keep their numbers.
-
-### 00000000000000000.1 What changes
+### What changes
 
 - **Nothing in the data or the servers.** Neither database changes (the main database stays at schema 12, the AI database at schema 11), there is no new variable, and neither `docker-compose.yml` nor the Nginx configuration needs an edit.
 - **Practice answer effects**: confetti for a right answer and two claw marks for a wrong one, with a new per-user switch **Answer effects** in Settings (on by default). It is stored in the existing settings table.
 
-### 00000000000000000.2 Upgrade
+### Upgrade
 
 `docker compose pull`, then `docker compose up -d`. The data volumes stay as they are.
 
-### 00000000000000000.3 Check
+### Check
 
 The app menu shows **Xexam v3.0**. Settings has **Answer effects** next to the auto-advance switch; in a practice, **Check answer** on a right answer throws confetti.
 
-### 00000000000000000.4 Going back to v2.9
+### Going back to v2.9
 
 Change `:latest` to `:v2.9` for the three images and run `docker compose up -d`. No restore is needed: the extra setting row stays in the table and is ignored.
 
-## 0000000000000000. Upgrading from v2.8 to v2.9
+## v2.8 → v2.9
 
-This section is numbered 0000000000000000 because it is the newest one. The older sections keep their numbers.
-
-### 0000000000000000.1 What changes
+### What changes
 
 - **Nothing in the data or the servers.** Neither database changes (the main database stays at schema 12, the AI database at schema 11), there is no new variable, and neither `docker-compose.yml` nor the Nginx configuration needs an edit.
 - **Dark theme**: graded options use the theme's own green and orange (the same as the status icons of AI settings) instead of the olive and red-brown of v2.8; the light theme is unchanged.
 - **For people who build Xexam themselves**: the full phone walk runs on GitHub Actions for every push to `dev`, and a push or manual run on `main` only releases a commit whose `dev` run passed (see the CI section of the development guide). Nothing changes for a server that pulls the images.
 
-### 0000000000000000.2 Upgrade
+### Upgrade
 
 `docker compose pull`, then `docker compose up -d`. The data volumes stay as they are.
 
-### 0000000000000000.3 Check
+### Check
 
 The app menu shows **Xexam v2.9**. In the dark theme a correct answer is a green card with a green line, like the status icons in AI settings.
 
-### 0000000000000000.4 Going back to v2.8
+### Going back to v2.8
 
 Change `:latest` to `:v2.8` for the three images and run `docker compose up -d`. No restore is needed: nothing in the data changed.
 
-## 000000000000000. Upgrading from v2.7 to v2.8
+## v2.7 → v2.8
 
-This section is numbered 000000000000000 because it is the newest one. The older sections keep their numbers.
-
-### 000000000000000.1 What changes
+### What changes
 
 - **Nothing in the data or the servers.** Neither database changes (the main database stays at schema 12, the AI database at schema 11), there is no new variable, and neither `docker-compose.yml` nor the Nginx configuration needs an edit.
 - **Dark theme**: graded options are tinted cards (correct: olive with a green line; wrong: red-brown with an orange-red line) instead of solid blocks; the light theme is unchanged.
@@ -125,23 +154,21 @@ This section is numbered 000000000000000 because it is the newest one. The older
 - **Sign-in lock**: reviewed, no change in behaviour.
 - **Tests and docs**: two flaky tests are deterministic, and the API reference, the database diagrams and the architecture page are brought up to date.
 
-### 000000000000000.2 Upgrade
+### Upgrade
 
 `docker compose pull`, then `docker compose up -d`. The data volumes stay as they are.
 
-### 000000000000000.3 Check
+### Check
 
 The app menu shows **Xexam v2.8**. In User management every row has a database icon right of the study-records book (greyed for administrators).
 
-### 000000000000000.4 Going back to v2.7
+### Going back to v2.7
 
 Change `:latest` to `:v2.7` for the three images and run `docker compose up -d`. No restore is needed: nothing in the data changed.
 
-## 00000000000000. Upgrading from v2.6 to v2.7
+## v2.6 → v2.7
 
-This section is numbered 00000000000000 because it is the newest one. The older sections keep their numbers.
-
-### 00000000000000.1 What changes
+### What changes
 
 - **Nothing in the data or the servers.** Neither database changes (the main database stays at schema 12, the AI database at schema 11), there is no new variable, and neither `docker-compose.yml` nor the Nginx configuration needs an edit.
 - **Two new read-only routes for administrators**: `GET /api/users/records?user=` and `GET /api/users/record?user=&id=` (Study records of any user, from User management). Each look is written to the activity log as `users.viewRecords`. Scripts are not affected.
@@ -150,23 +177,21 @@ This section is numbered 00000000000000 because it is the newest one. The older 
 - **Thinking room**: a call that sends a thinking strength asks the provider for **Tokens per answer** plus room for thinking (at most 32 768); nothing to set.
 - **Screens**: the answer sheet is a left drawer on phones, Study records and User management have numbered pages, and the dark theme is all black.
 
-### 00000000000000.2 Upgrade
+### Upgrade
 
 `docker compose pull`, then `docker compose up -d`. The data volumes stay as they are.
 
-### 00000000000000.3 Check
+### Check
 
 The app menu shows **Xexam v2.7**. In User management every row has a book icon left of the pencil; on a phone an exam or a practice has the answer sheet button at the top left.
 
-### 00000000000000.4 Going back to v2.6
+### Going back to v2.6
 
 Change `:latest` to `:v2.6` for the three images and run `docker compose up -d`. No restore is needed: nothing in the data changed.
 
-## 0000000000000. Upgrading from v2.5 to v2.6
+## v2.5 → v2.6
 
-This section is numbered 0000000000000 because it is the newest one. The older sections keep their numbers.
-
-### 0000000000000.1 What changes
+### What changes
 
 - **The main database** moves from schema 11 to **schema 12**, once, on the first start of the v2.6 backend, after the copy `backups/xexam-schema11-<date-time>.db`. The step adds one nullable column, `users.display_name` (the username others see), and the unique index `idx_users_display_name`; no row is changed and no login is rewritten. Keep free disk space of about the size of the database for the copy. Details: section 6.19 of [database.md](database.md).
 - **The AI database** stays at **schema 11**. On every start, without a copy, ai-service adds the table `assess_latest` (the latest study assessment of each user), the column `usage.assess`, the limits `assess_per_day` (3) and `assess_admins_exempt` (on) and the model slot `assess`, which starts with the model and thinking strength of the summary slot (section 8.2k of [database.md](database.md)). The AI study assessment is now its own feature, on for everyone after the upgrade; at most 3 successful assessments per user and day, administrators not limited.
@@ -177,187 +202,177 @@ This section is numbered 0000000000000 because it is the newest one. The older s
 - **Nginx**: the frontend image's configuration has one more body in `map $ai_deny $ai_forbidden_body` (`name`, `请先设置用户名。`, code `auth.name`). If you replaced the Nginx configuration of the image with your own, add that line; otherwise a user without a username gets the generic body on AI routes. The route `GET /api/ai/assess/saved` is gone (`GET /api/ai/assess/latest` replaces it); no Nginx change is needed for it.
 - **Scripts that call the API**: `GET /api/dashboard` answers `wrongTop` instead of `popular`; the login error texts say 邮箱 (`邮箱或密码不对。`, `这个邮箱已经有人用了。`); a session without a username gets 403 `请先设置用户名。` until `POST /api/auth/name` is called. See "Changes in v2.6" in section 7 of [api.md](api.md).
 
-### 0000000000000.2 Upgrade
+### Upgrade
 
 `docker compose pull`, then `docker compose up -d`. The data volumes stay as they are. The backend log says `Upgraded the database to schema 12. A copy of the previous version was saved first: /data/backups/xexam-schema11-….db …`.
 
-### 0000000000000.3 Check
+### Check
 
 The app menu shows **Xexam v2.6**. Sign in: you are asked for a username, then Home shows the leaderboard and **Most missed**, and the user row at the bottom of the menu opens **Profile**.
 
-### 0000000000000.4 Going back to v2.5
+### Going back to v2.5
 
 Change `:latest` to `:v2.5` for the three images and run `docker compose up -d`. **No restore is needed**: v2.5 opens the schema-12 main database as it is (it treats a newer schema as current and never reads `users.display_name`), and the AI database is still schema 11 (v2.5 ignores the new table, columns and slot). Usernames stay stored for a later v2.6; accounts made under v2.5 meanwhile are asked for one then. Before going back, switch the **AI study assessment** feature on again in AI settings if you had switched it off (section 8.2k of [database.md](database.md)). To get back the exact state from before the upgrade instead, stop the backend and restore `backups/xexam-schema11-<date-time>.db` as in section 5 of [database.md](database.md); everything written since is lost.
 
-## 000000000000. Upgrading from v2.4 to v2.5
+## v2.4 → v2.5
 
-This section is numbered 000000000000 because it is the newest one. The older sections keep their numbers.
-
-### 000000000000.1 What changes
+### What changes
 
 - **Nothing in the data or the servers.** Neither database changes (the main database stays at schema 11, the AI database at schema 11), there is no new variable, and `docker-compose.yml` needs no edit. The new routes are read-only or reuse the existing AI tables: `GET /api/dashboard`, `POST /internal/ai/assess`, `POST /api/ai/assess/ask` and `GET /api/ai/assess/saved`. An AI study assessment is stored as a `summary` chat with the reference `assess@<date>`, which v2.4 simply shows as a summary chat.
 - **Behaviour you will notice** (section 2.1 and section 3 of [usage.md](usage.md)): Home is a dashboard with a greeting, page tiles, the leaderboard, the most practised questions and, for AI+ users, the AI study assessment; the old Home (banks, sheets, **Start exam**, **Start practice**) is the page **Exam & practice**, second in the menu, at `#/study`. A bookmark of `#/` now opens the dashboard.
 - **Nginx**: the frontend image's configuration also streams `/api/ai/assess/ask` without buffering. If you replaced the Nginx configuration of the image with your own, add `assess/ask` to the streamed AI routes (the regular expression that lists `send`, `retry`, `regenerate`, `edit`, `study/ask` and `summary/ask`).
 
-### 000000000000.2 Upgrade
+### Upgrade
 
 `docker compose pull`, then `docker compose up -d`. The data volumes stay as they are.
 
-### 000000000000.3 Check
+### Check
 
 The app menu shows **Xexam v2.5** and lists **Home** and **Exam & practice** as its first two entries; Home shows the leaderboard.
 
-### 000000000000.4 Going back to v2.4
+### Going back to v2.4
 
 Change `:latest` to `:v2.4` for the three images and run `docker compose up -d`. No restore is needed: nothing in the data changed, and the saved assessment chats show as ordinary summary chats.
 
-## 00000000000. Upgrading from v2.3 to v2.3.1
+## v2.3 → v2.3.1
 
-This section is numbered 00000000000 because it is the newest one. The older sections keep their numbers.
-
-### 00000000000.1 What changes
+### What changes
 
 - **Only a name.** The container of the AI service is now called `xexam-ai-service` (it was `ai-service`), like `xexam-backend` and `xexam-frontend`. The Compose service is still `ai-service`, so `docker compose logs ai-service`, `docker compose exec ai-service …`, `http://ai-service:8766` and `XEXAM_AI_UPSTREAM` do not change. Neither database changes, there is no new variable, and `docker-compose.yml` needs no edit besides the `container_name` in the new file.
 - **Scripts**: anything that calls `docker logs ai-service`, `docker restart ai-service` or `docker exec ai-service …` by container name must use `xexam-ai-service` now.
 
-### 00000000000.2 Upgrade
+### Upgrade
 
 `docker compose pull`, then `docker compose up -d`. Compose replaces the old `ai-service` container with the one under the new name; the data volumes stay as they are.
 
-### 00000000000.3 Check
+### Check
 
 The app menu shows **Xexam v2.3.1**, and `docker compose ps` lists `xexam-frontend`, `xexam-backend` and `xexam-ai-service`, all `healthy`.
 
-### 00000000000.4 Going back to v2.3
+### Going back to v2.3
 
 Change `:latest` to `:v2.3` for the three images (and the container name in your compose file back to `ai-service` if you changed it) and run `docker compose up -d`. No restore is needed: nothing in the data changed.
 
-## 0000000000. Upgrading from v2.2 to v2.3
+## v2.2 → v2.3
 
-This section is numbered 0000000000 because it is the newest one. The older sections keep their numbers.
-
-### 0000000000.1 What changes
+### What changes
 
 - **Nothing in the data or the servers.** Neither database changes (the main database stays at schema 11, the AI database at schema 11), there is no new variable, and `docker-compose.yml` does not change.
 - **Behaviour you will notice** (section 16 of [usage.md](usage.md)): AI Chat opens a new chat every time and has a sidebar (a drawer on phones) instead of the Chats and Memory tabs; the top bar shows the logo icon again on tablets and desktops.
 
-### 0000000000.2 Upgrade
+### Upgrade
 
 `docker compose pull`, then `docker compose up -d`. Nothing else has to be done.
 
-### 0000000000.3 Check
+### Check
 
 The app menu shows **Xexam v2.3**. Open AI Chat: it starts with an empty new chat.
 
-### 0000000000.4 Going back to v2.2
+### Going back to v2.2
 
 Change `:latest` to `:v2.2` for the three images and run `docker compose up -d`. No restore is needed: nothing in the data changed.
 
-## 000000000. Upgrading from v2.1 to v2.2
+## v2.1 → v2.2
 
-This section is numbered 000000000 because it is the newest one. The older sections keep their numbers.
-
-### 000000000.1 What changes
+### What changes
 
 - **The AI database** stays at schema 11. On the first start of the new ai-service, a pacing setting still on the v2.1 default (13 requests / 240 000 tokens a minute) moves once to 13 / 230 000, after the copy `backups/xexam-ai-schema11-<date-time>.db`; the `meta` flag `pace_default_230k` marks it. Values you entered yourself are kept. Details: section 8.2i of [database.md](database.md).
 - **The main database** does not change.
 - **Behaviour you will notice** (section 17.9 of [usage.md](usage.md)): every thinking-strength dropdown starts with **Default** (no strength parameter is sent), and rows you never touched are Default too, so they no longer send the model's default level; AI Chat has a separate strength button; the phone top bar shows the person icon and a tip instead of the account name; the quiz screen has a theme button.
 
-### 000000000.2 Upgrade
+### Upgrade
 
 `docker compose pull`, then `docker compose up -d`. If you copied the compose files before, the new ones show `XEXAM_BACKEND_PORT` and `XEXAM_AI_PORT` in `.env`; nothing has to change when you keep the defaults.
 
-### 000000000.3 Check
+### Check
 
 The log of ai-service says it moved the pacing default (only when the values were still the old default). **AI safety → Server** shows 13 requests and 230 000 tokens a minute unless you set your own.
 
-### 000000000.4 Going back to v2.1
+### Going back to v2.1
 
 Change `:latest` to `:v2.1` for the three images and run `docker compose up -d`. No restore is needed: the schema is the same, and the pacing values stay as they are.
 
-## 00000000. Upgrading from v2.0 to v2.1
+## v2.0 → v2.1
 
-This section is numbered 00000000 because it is the newest one. The older sections keep their numbers.
-
-### 00000000.1 What changes
+### What changes
 
 - **The AI database** moves from schema 10 to **schema 11**, once, on the first start of the new ai-service, after the copy `backups/xexam-ai-schema10-<date-time>.db`. It adds `connections.effort_family` (inferred for each existing connection; check it in the connection form) and `chats.pick_effort`, and clears stored slot strengths that do not fit their connection's family. Details: section 8.2h of [database.md](database.md).
 - **The main database** does not change.
 - **Behaviour you will notice** (section 17.9 of [usage.md](usage.md)): the thinking strength is set per connection and every call sends a level (the model's default unless you chose one); the **Default** button is gone; model rows are greyed while AI+ is off; AI Chat has a **Strength** step; the top bar has a light / dark button.
 
-### 00000000.2 Upgrade
+### Upgrade
 
 `docker compose pull`, then `docker compose up -d`. No compose change. Afterwards open **AI settings → Connections and models** and check the **Thinking-strength parameter** of each connection.
 
-### 00000000.3 Check
+### Check
 
 The log of ai-service says it upgraded the database to schema 11 and prints one line per connection (id and family). **AI settings** shows the family on every connection card.
 
-### 00000000.4 Going back to v2.0
+### Going back to v2.0
 
 Stop the stack, restore `backups/xexam-ai-schema10-<date-time>.db` into the AI volume (section 8.4 of [database.md](database.md)), change `:latest` to `:v2.0` for the three images and run `docker compose up -d`. Settings, chats and usage written after the upgrade are lost. The main database needs no restore.
 
-## 0000000. Upgrading from v1.9 to v2.0
+## v1.9 → v2.0
 
-This section is numbered 0000000 because it is the newest one. The older sections keep their numbers. v2.0 is a database clean-up: nothing changes in how Xexam looks or behaves.
+v2.0 is a database clean-up: nothing changes in how Xexam looks or behaves.
 
-### 0000000.1 What changes
+### What changes
 
 - **The main database** moves from schema 10 to **schema 11**, once, on the first start of the new backend, after the copy `backups/xexam-schema10-<date-time>.db`. Nine tables are rebuilt with foreign keys, rows that point to nothing are removed or detached by fixed rules (counted and logged; the copy holds them), the unused legacy tables `stats` and `settings` are dropped, and three indexes are added (one is a unique index on `users.uid`, skipped with a warning if two users share a stamp). The whole step is one transaction that rolls back on any surprise. Details: section 6.17 of [database.md](database.md).
 - **The AI database** moves from schema 9 to **schema 10**, once, on the first start of the new ai-service, after the copy `backups/xexam-ai-schema9-<date-time>.db`. The old table `secrets`, sixteen unused columns of `settings`, `limits` and `chats` are dropped (counts are logged, never values). Details: section 8.2g of [database.md](database.md).
 - **Nothing else**: no new setting, no API change, no compose change; the screens and answers are the same.
 - **Disk and time**: keep about twice the size of the main database free on the volume of `xexam_backend_data` (the backup plus the rebuilt tables) and about the size of the AI database on the volume of `xexam_ai_data`. With a large history of study records the first start takes longer; the server listens only after both upgrades are done.
 
-### 0000000.2 Upgrade
+### Upgrade
 
 1. **Back up both data volumes** (stop first, as in the upgrade section of [README](../../README.md#upgrading)) and check the free disk space.
 2. `docker compose pull`, then `docker compose up -d`.
 
-### 0000000.3 Checks after the upgrade
+### Checks after the upgrade
 
 - `/api/info` and the **About** page show `2.0`.
 - The backend log has `Upgraded the database to schema 11` with the copy it wrote, and only when something was cleaned: `Removed <n> orphaned rows of <relation> (copy in the backup).`, `Detached <n> questions from a missing bank; they are kept in the legacy bank.` and `Removed the unused legacy table <stats|settings> (<n> rows, …)`. A line that starts with `Warning: <n> user identity stamps are shared by more than one user` means duplicates: see 6.17.
 - The ai-service log has `Upgraded the AI database to schema 10` and `Removed the unused legacy table secrets (<n> rows) and <k> unused columns (copy in the backup).`
-- If an upgrade fails, the log says `cannot open database: the upgrade to schema 11 stopped (<reason>). Nothing was changed; the copy <path> was written.` (or `cannot upgrade the AI database` for the AI side). The file is unchanged, the copy stays, and the next start tries again.
+- If an upgrade fails, the log says `cannot open database: the upgrade to schema 11 stopped (<reason>). Nothing was changed; a copy is kept at <path>.` (or `cannot upgrade the AI database` for the AI side). The file is unchanged, the copy stays, and the next start tries again (the copy of another failed try is removed, so one copy stays).
 
-### 0000000.4 Rollback to v1.9
+### Rollback to v1.9
 
 - **Main database**: nothing to restore. A v1.9 backend opens the schema-11 file as it is; an empty `stats` table that it re-creates is dropped again by v2.0 later (section 6.18 of [database.md](database.md)).
 - **AI database**: a v1.9 ai-service refuses schema 10 (`written by a newer ai-service`). Stop the stack, restore `backups/xexam-ai-schema9-<date-time>.db` into the AI volume as in section 8.4 of [database.md](database.md) (remove `xexam-ai.db-wal` and `xexam-ai.db-shm`), change the three images to `:v1.9` and run `docker compose up -d`. Settings, chats and usage written after the upgrade are not in the copy and are lost.
 - **Further back than v1.9**: restore the main copy `xexam-schema10-<date-time>.db` as well and follow the rollback of the version you return to (the sections below).
 - The backups made before the upgrade still hold the old provider keys (the table `secrets` of the AI copy): keep them private, or delete them when you no longer need them (section 11 of [security.md](security.md)).
 
-## 000000. Upgrading from v1.8 to v1.9
+## v1.8 → v1.9
 
-This section is numbered 000000 because it is the newest one. The older sections keep their numbers. The steps are the same from v1.6 and v1.7: they all have AI schema 8.
+The steps are the same from v1.6 and v1.7: they all have AI schema 8.
 
-### 000000.1 What changes
+### What changes
 
 - **The AI database** moves from schema 8 to **schema 9**, once, on the first start of the new ai-service, after the copy `backups/xexam-ai-schema8-<date-time>.db`. The step adds `connections.enabled` (every connection stays **on**) and the three pacing columns of `limits` (`pace_on` 1, `pace_rpm` 15, `pace_tpm` 250 000), rebuilds `model_slots` (the `study` row is copied to both `hint` and `explain`: both start with the old study model and thinking strength) and rewrites stored Gemma thinking strengths to the Google family with the same request. Details: section 8.2f of [database.md](database.md).
 - **The main database** does not change.
 - **Behaviour you will notice** (section 17.10 of [usage.md](usage.md)): feature switches are now one per model row and apply to administrators too; the pacing of AI generation and import is on by default (13 requests and 230 000 tokens a minute, used exactly as entered; since v2.1 there is no hidden 10 % margin, and an AI database upgraded to schema 11 moves values still on the old default 15 / 250 000 to 13 / 230 000 and keeps the others as entered); **AI safety** has seven sub-tabs; the **Gemma** thinking button is gone; requests to AI providers carry `xexam-ai-service/<version>` again as `User-Agent` unless `XEXAM_AI_USER_AGENT_NAME=none` (the v1.8 behaviour).
 - **Compose**: nothing is required for one host. The new variables (`XEXAM_FRONTEND_PEERS`, `XEXAM_INTERNAL_TOKEN_REQUIRED`, `XEXAM_BACKEND_UPSTREAM`, `XEXAM_AI_UPSTREAM`, `XEXAM_NGINX_RESOLVER`) and `docker-compose.frontend.yml`, `docker-compose.backend.yml`, `docker-compose.ai-service.yml` matter only when you run the services on different machines.
 
-### 000000.2 Upgrade
+### Upgrade
 
 1. **Back up both data volumes** (stop first, as in the upgrade section of [README](../../README.md#upgrading)).
 2. `docker compose pull`, then `docker compose up -d`.
 
-### 000000.3 Checks after the upgrade
+### Checks after the upgrade
 
 - `/api/info` and the **About** page show `1.9`; the ai-service log has `Upgraded the AI database to schema 9` with the copy it wrote.
 - **AI settings** shows a switch on every connection (on) and a switch on every model row except **Default**; **Hint** and **Analysis** are separate rows with the same model as the old **Study** row.
 
-### 000000.4 Rollback to v1.8
+### Rollback to v1.8
 
 - **Main database**: nothing to restore.
 - **AI database**: a v1.8 ai-service refuses schema 9 (`written by a newer ai-service`). Stop the stack, restore `backups/xexam-ai-schema8-<date-time>.db` into the AI volume as in section 8.4 of [database.md](database.md) (remove `xexam-ai.db-wal` and `xexam-ai.db-shm`), change the three images to `:v1.8` and run `docker compose up -d`. Settings, chats and usage written after the upgrade are not in the copy and are lost.
 
-## 00000. Upgrading from v1.5 to v1.6
+## v1.5 → v1.6
 
-This section is numbered 00000 because it is the newest one. The older sections keep their numbers. (v1.5 itself changed only the CI and has no section: upgrading to it needed nothing.)
+(v1.5 itself changed only the CI and has no section: upgrading to it needed nothing.)
 
-### 00000.1 What changes
+### What changes
 
 - **The main database** moves from schema 9 to **schema 10**, once, on the first start of the new backend, after the copy `backups/xexam-schema9-<date-time>.db`. The step is additive: `users` gets `can_download_banks` (0 for every user, so **nobody but administrators can download banks until an administrator ticks Download banks for them**). The log row is `system.migrate` with `from` 9 and `to` 10.
 - **The AI database** stays at **schema 8**. On start ai-service adds the nullable column `model_slots.effort` (the thinking strength of each slot; NULL = **Default**, nothing is sent), so every slot behaves as before until an administrator chooses a strength. No backup copy is written because the schema number does not change.
@@ -365,31 +380,29 @@ This section is numbered 00000 because it is the newest one. The older sections 
 - **Thinking strength** rows appear in **AI settings**; nothing is sent until one is chosen (section 17.9 of [usage.md](usage.md)). AI generation and import now ask for structured output where the provider supports it and use a larger plan budget; nothing needs to be set.
 - **Nginx** now passes `X-Geo-*` to ai-service, from trusted proxies only, so the **System log** rows written by ai-service carry the Cloudflare place too (nothing to configure). If you use the external lookup API, the first switch to it (or the next save of its settings) after the upgrade looks up places for old records without one (section 14.2 of [usage.md](usage.md)).
 
-### 00000.2 Upgrade
+### Upgrade
 
 1. **Back up both data volumes** (stop first, as in the upgrade section of [README](../../README.md#upgrading)).
 2. `docker compose pull`, then `docker compose up -d`. No change to `docker-compose.yml` or `.env` is needed.
 
-### 00000.3 Checks after the upgrade
+### Checks after the upgrade
 
 - `/api/info` and the **About** page show `1.6`; the backend log has `Upgraded the database to schema 10` with the copy it wrote. ai-service logs no schema upgrade (its schema is still 8).
 - As an administrator, **Question banks** shows a **Download** button on every bank; the **Question banks of ...** dialog in **User management** has **Download banks** (unticked) next to **Manage banks**.
 - **AI settings** shows **Thinking strength** with **Default** pressed in every model row.
 
-### 00000.4 Rollback to v1.5
+### Rollback to v1.5
 
 - **Main database**: nothing to restore. A v1.5 backend opens the schema-10 file as it is and ignores `can_download_banks` (its own inserts get the default 0); the copy `xexam-schema9-<date-time>.db` is optional. Download rights set under v1.6 are not used by v1.5 and are still there when you upgrade again.
 - **AI database**: nothing to restore. A v1.5 ai-service opens the file (schema 8) and never reads `model_slots.effort`; the strengths you chose are used again by v1.6.
 - Change the three images to `:v1.5` and run `docker compose up -d`. v1.6 does not delete the pre-migration copy; remove it by hand when you no longer need it.
 
-### 00000.5 What has been tested
+### What has been tested
 
 - The schema 9 to 10 step on files with data and on empty files (one backup, one `system.migrate` row, the same tables as a new file), the permission (off by default, kept across role changes, always on for administrators, 403 without it, read on every request), the Excel round trip (download, import again, same questions), the Word file (structure, language order, marked answers), the thinking-strength parameter of every family and its retry without the parameter after a 400 / 422, the structured-output fallback, the `answer` field, and the sign-in place backfill (one lookup per address, pause after a rate limit, no overwriting), with local stubs only.
 - Not covered by the release checks: a Word document opened in every Word version (the file uses built-in styles only), a provider on the real internet beyond a few manual calls, and the phone layouts on a real device.
 
-## 0000. Upgrading from v1.3 to v1.4
-
-This section is numbered 0000 because it is the newest one. The older sections keep their numbers.
+## v1.3 → v1.4
 
 **Upgrade step first: the volumes are renamed** (`xexam_data` → `xexam_backend_data`, `xexam_link` → `xexam_ai_auth`). After the update Xexam starts with an empty database until the old data is copied over:
 
@@ -399,40 +412,38 @@ This section is numbered 0000 because it is the newest one. The older sections k
 
 In Portainer, copy the contents of `xexam_data` into `xexam_backend_data` the same way. The old volumes `xexam_data` and `xexam_link` stay untouched until you remove them by hand (`docker volume rm`); `xexam_link` is not needed, a new token is created.
 
-### 0000.1 What changes
+### What changes
 
 - **The main database** moves from schema 8 to **schema 9**, once, on the first start of the new backend, after the copy `backups/xexam-schema8-<date-time>.db`. The step is additive: users get `last_active_ip`, `last_active_country`, `last_active_region`, `last_active_city` and `last_active_ua`; nothing is backfilled, so **Last active IP / Active location / Last active device** fill in as users are active again. The log row is `system.migrate` with `from` 8 and `to` 9.
 - **The AI database** moves from schema 7 to **schema 8**, once, on the first start of the new AI service, after the copy `backups/xexam-ai-schema7-<date-time>.db` in the AI volume. It adds the empty table `geo_settings` (the external location lookup).
 - **The location source** is **Cloudflare request headers** after the upgrade: nothing is looked up and nothing is sent anywhere until an administrator sets up and switches on the external lookup API (section 14.2 of [usage.md](usage.md)).
 - **User management** shows one more set of lines and the **Location source** setting; the **System log** rows show **IP · place · device**. The rest of v1.4 (the AI Chat model name rule and the trusted private-network proxy default) is described in the [changelog](changelog.md).
 
-### 0000.2 Upgrade
+### Upgrade
 
 1. **Back up both data volumes** (stop first, as in the upgrade section of [README](../../README.md#upgrading)).
 2. Take the new `docker-compose.yml` (it carries the `XEXAM_TRUSTED_PROXIES` default) and keep your `.env`, then `docker compose pull`, `docker compose down`, the copy command `docker run --rm -v xexam_data:/from:ro -v xexam_backend_data:/to alpine sh -c 'find /to -mindepth 1 -delete && cp -a /from/. /to/'` (the steps at the top of this section; **before** the first v1.4 start), and `docker compose up -d`. Do not use `down -v`.
 3. Optional: to show places without Cloudflare, see section 3.5 of [deployment.md](deployment.md).
 
-### 0000.3 Checks after the upgrade
+### Checks after the upgrade
 
 - `/api/info` and the **About** page show `1.4`; the log has `Upgraded the database to schema 9` (backend) and `Upgraded the AI database to schema 8` (ai-service), each with the copy it wrote.
 - Open the sign-in info eye in **User management**: users who are active again show **Last active IP**, **Active location** and **Last active device**; the **Location source** setting is on **Cloudflare request headers**.
 
-### 0000.4 Rollback to v1.3
+### Rollback to v1.3
 
 - **Main database**: v1.3 uses the volume `xexam_data` again, which still holds the state from before the upgrade (nothing was written there under v1.4); what was written under v1.4 is in `xexam_backend_data` (copy it back into `xexam_data` if you want to keep it: a v1.3 backend opens the schema-9 file as it is, the new columns are ignored). Restoring `xexam-schema8-<date-time>.db` is optional.
 - **AI database**: stop the stack, put `xexam-ai-schema7-<date-time>.db` back as the AI database (`/data/xexam-ai.db` in the volume `xexam_ai_data`), change the three images to `:v1.3` and start. What was written under v1.4 in the AI database (chats, usage, the external lookup settings and key) is lost. v1.3 refuses a schema-8 file, so nothing is damaged silently.
 - v1.4 does not delete the pre-migration copies; remove old ones by hand when you no longer need them.
 
-### 0000.5 What has been tested
+### What has been tested
 
 - Backend 583 tests, frontend 819, AI service 1113, all green, including: schema 8 to 9 and 7 to 9 on files with data (the old and the new file have the same tables, one backup and one `system.migrate` row), AI schema 1 to 7 to 8 (same tables on every path), the source rule (Cloudflare mode ignores the lookup; external mode ignores Cloudflare's place headers), no lookup while the eye is closed, **Clear records** wiping the last-active columns and the memory, the reserved-address filter, and the key never appearing in an answer, a log line or the database file, with a local stub provider only (success, timeout, HTTP 500, not JSON, missing fields, redirect refused, oversized).
 - Not covered by the release checks: a provider on the real internet beyond a few manual **Test** calls with the public example address `8.8.8.8`, and the phone layouts on a real device.
 
-## 000. Upgrading from v1.2 to v1.3
+## v1.2 → v1.3
 
-This section is numbered 000 because it is the newest one. The older sections keep their numbers.
-
-### 000.1 What changes
+### What changes
 
 - **The main database** moves from schema 7 to **schema 8**, once, on the first start of the new backend, after the copy `backups/xexam-schema7-<date-time>.db`. The step is additive: sessions get a start time, a remember flag, an address and a device; users get `last_active_at` and the four sign-in info columns; the tables `activity_log` and `system_settings` are new. Every session is given the upgrade time as its start, so an administrator is signed out at the latest 7 days after the upgrade.
 - **The AI database** moves from schema 6 to **schema 7**, once, on the first start of the new AI service, after the copy `backups/xexam-ai-schema6-<date-time>.db` in the AI volume. It also adds three nullable columns to the messages for the thinking of AI Chat answers (`reasoning`, `reasoning_ms`, `reasoning_truncated`; older answers have none and show no thinking block). Your provider settings and keys become **connection 1** (named after the host of your address; the keys are copied, not moved), the model of the settings becomes the **default** model, and AI+ keeps its on / off state, so every feature keeps using the same model as before. **AI hint** and **AI analysis** become one permission (**AI hint + analysis**): a user who had only one of the two keeps both. Chats become trees (each message points to the one before it, the last message is the shown branch). The old settings columns and the `secrets` table stay in the file unused.
@@ -441,36 +452,34 @@ This section is numbered 000 because it is the newest one. The older sections ke
 - **Real client address and location**: the new `docker-compose.yml` makes Nginx trust the bundled `cloudflared` container (default `XEXAM_TRUSTED_PROXIES=172.31.254.2`). With the old compose file nothing is trusted: everything works, but the IP column shows the address Nginx sees. If `cloudflared` runs on the host or on another machine, see section 3.5 of [deployment.md](deployment.md). The **sign-in IP and location eye** is closed (hidden) after the upgrade.
 - **Removed**: the AI settings routes `POST /api/ai/admin/verify` and `POST /api/ai/admin/models` (replaced by the connection and model routes) and the old settings screen. Open browser tabs of v1.2 show an error until they are reloaded.
 
-### 000.2 Upgrade
+### Upgrade
 
 1. **Back up both data volumes** (stop first, as in the upgrade section of [README](../../README.md#upgrading)).
 2. **Get the new `docker-compose.yml`** (recommended; it adds the `tunnel` network, the pinned `public` subnet, the Nginx variables and the `cloudflared` profile), keep your `.env`, then `docker compose pull` and `docker compose up -d`. Do not use `down -v`.
 3. To use the bundled tunnel: put `TUNNEL_TOKEN` in `.env`, set the public hostname of the tunnel to `http://frontend:8080` in the Cloudflare dashboard, and start with `docker compose --profile tunnel up -d`. Stop any `cloudflared` that ran elsewhere.
 4. Optional, for regions and cities: in Cloudflare turn on **Add visitor location headers** (Rules > Managed Transforms); the country needs nothing.
 
-### 000.3 Checks after the upgrade
+### Checks after the upgrade
 
 - `/api/info` and the **About** page show `1.3`; the log has `Upgraded the database to schema 8` (backend) and `Upgraded the AI database to schema 7` (ai-service), each with the copy it wrote.
 - **AI settings** shows one connection with its models, the default model and the same features as before; AI Chat shows the old chats with their messages.
 - Sign in as an administrator: **Users** shows **Last active**; the **Activity** tab of the System log has a `system.migrate` entry.
 - Behind the tunnel, open the sign-in info eye in **Users** and sign in again: the entry shows your public address and, with the location headers, your country; without the tunnel it shows the connecting address.
 
-### 000.4 Rollback to v1.2
+### Rollback to v1.2
 
 - **Main database**: nothing to restore. A v1.2 backend opens the schema-8 file as it is (the new columns have defaults, the new tables are ignored). Restoring `xexam-schema7-<date-time>.db` is optional and loses what was written since.
 - **AI database**: stop the stack, put `xexam-ai-schema6-<date-time>.db` back as the AI database (`/data/xexam-ai.db` in the volume `xexam_ai_data`), change the three images to `:v1.2.1` and start. What was written under v1.3 in the AI database (chats and their branches, connections 2 and up, shared answers) is lost. v1.2 refuses a schema-7 file, so nothing is damaged silently; there is no way down from schema 7, because a branched chat cannot be flattened.
 - v1.3 does not delete the pre-migration copies; remove old ones by hand when you no longer need them.
 
-### 000.5 What has been tested
+### What has been tested
 
 - Backend 548 tests, frontend 784, AI service 1044, all green, including: schema 7 to 8 and 6 to 7 on files with data (the old and the new file have the same tables), a v1.2-style session on a schema-8 file, the sign-in info eye (hidden: nothing new is recorded and saved values are not returned; open: shown, from trusted headers only; the explicit **Clear records** empties users, sessions and the log), the real-address matrix of Nginx, and the keys-never-leave rule over both services.
 - Not covered by the release checks: a real provider, a real Cloudflare tunnel and the location headers; the phone layouts of the new pages were not walked on a real device.
 
-## 00. Upgrading from v1.0 to v1.1
+## v1.0 → v1.1
 
-This section is numbered 00 because it is the newest one. The older sections keep their numbers.
-
-### 00.1 What changes
+### What changes
 
 - **The main database** moves from schema 6 to **schema 7**, once, on the first start of the new backend. It gets four columns: the **time limit** of an exam (`attempts.time_limit`, NULL for untimed exams and practice), how an exam ended (`attempts.ended`: submitted by hand, or by the countdown), and two JSON fields for AI-generated banks (`banks.ai_job`, `banks.ai_meta`). Every record saved before v1.1 stays as it is and is still scored the v1.0 way.
 - **The AI database** moves from schema 4 to **schema 6**, once, on the first start of the new AI service (the schema 5 and schema 6 steps run in one transaction). It gets the bookkeeping of generation and import jobs, the day on which a generation or import was charged to the quota, the per-user **feature permissions** (`users.features_off`, all six features allowed by default), and the new limits: **generation calls per job (15)**, **import calls per job (25)**, the **import size (20 MB)** and the **import question limit (50)**. Your AI chats, memories, keys, settings and usage rows stay.
@@ -480,34 +489,32 @@ This section is numbered 00 because it is the newest one. The older sections kee
 - **Banks**: the bank management page has checkboxes, a toolbar for **Delete selected** and **AI generate**, and a separate **AI import** card. Nothing in your existing banks changes. AI-generated banks are shared like any new bank (`AI_BANKS_AUTO_SHARE`, default on).
 - **Growth**: an AI-generated bank of 20 questions takes about 90 KB, and so does its copy in the bank download of everyone who can see it. At 5 generations a day that is about 170 MB a year; at 20 users with 3 generations a day it is about 2 GB a year. v1.1 does not cap the number of kept AI banks.
 
-### 00.2 Upgrade
+### Upgrade
 
 1. **Back up both data volumes** (stop first, as in the upgrade section of [README](../../README.md#upgrading)). The backend and the AI service each write their own copy before they change their database, but a copy of both volumes is the simplest way back.
 2. **Pull the three images and start** (do not use `down -v`): `docker compose pull`, then `docker compose up -d`. The compose file, the volumes and `.env` stay as they are.
 3. **Read the logs**: `docker compose logs backend` should say that it wrote `backups/xexam-schema6-<YYYYMMDD-HHMMSS>.db` and upgraded the database to schema 7; `docker compose logs ai-service` should say that it wrote `backups/xexam-ai-schema4-<YYYYMMDD-HHMMSS>.db` and upgraded the AI database to schema 6. Keep free space of about the size of both databases before you upgrade.
 
-### 00.3 Checks after the upgrade
+### Checks after the upgrade
 
 - `http://localhost:8765/api/info` shows `"version": "1.1"`.
 - `docker compose ps` lists three healthy containers.
 - Open **AI settings** (administrators): the tabs are **AI+ function**, **AI+ users**, **AI usage**, **AI banks** (new) and **AI safety**; the generation and import call limits read 15 and 25.
 - Open **Bank management** and an exam: a timed exam can be started from Home, and a practice still works without a limit.
 
-### 00.4 Rollback to v1.0
+### Rollback to v1.0
 
 Both databases have to go back, because v1.0 refuses schema 7 and schema 6. Stop the containers, restore the copy `backups/xexam-schema6-<date-time>.db` as the main database and `backups/xexam-ai-schema4-<date-time>.db` as the AI database (the AI volume also keeps the key file `secret.key`, which does not change), and start the v1.0 images. Everything written after the upgrade is lost with the copies: new exams, AI-generated and imported banks, AI jobs and their usage rows.
 
-### 00.5 What has been tested
+### What has been tested
 
 The upgrade paths of v1.1 are tested with made-up rows in `backend/tests/v11_time_limit.rs` (the main database from schema 6) and `ai-service/tests/v11_store.rs` (the AI database from schema 4): one backup copy is written first, the old records stay as they were, and the new columns and indexes exist.
 
 ---
 
-## 0. Upgrading from v0.9.1 to v1.0
+## v0.9.1 → v1.0
 
-This section is numbered 0 because it is the newest one. The older sections keep their numbers (0b for v0.9, 1 to 12 as before).
-
-### 0.1 What changes
+### What changes
 
 - **The AI database** moves from schema 3 to **schema 4**, once, on the first start of the new AI service. It gets three columns for the per-user request limits (**5 per minute, 20 per hour, 100 per day**) and one for the **answer length** (**1000 characters**). Your AI chats, memories, keys, settings and usage rows stay.
 - **Memory length**: a **Characters per memory** limit still at the old default of 300 becomes 200 during that upgrade. Any other value you chose stays. If you want 300 back, set it again in AI settings › AI safety.
@@ -517,34 +524,32 @@ This section is numbered 0 because it is the newest one. The older sections keep
 - **The main database does not change** (it stays at schema 6). Study records, banks and users are untouched.
 - **Appearance and behaviour**: the phone layout, the AI+ panel that replaces the AI windows of a practice and its results, the separate **Check answer** and **Next** buttons, the centred footer line and the four tabs of AI settings. Nothing needs to be set up for them.
 
-### 0.2 Upgrade
+### Upgrade
 
 1. **Back up both data volumes** (stop first, as in the upgrade section of [README](../../README.md#upgrading)). The AI service writes its own copy before it changes its database, but a copy of both volumes is still the simplest way back.
 2. **Pull the three images and start** (do not use `down -v`): `docker compose pull`, then `docker compose up -d`. The compose file, the volumes and `.env` stay as they are.
 3. **Read the AI service's log**: `docker compose logs ai-service` should say that it wrote the copy `backups/xexam-ai-schema3-<YYYYMMDD-HHMMSS>.db` in the AI volume and upgraded the AI database to schema 4. The backup is about as large as the AI database; keep that much free space before the upgrade.
 
-### 0.3 Checks after the upgrade
+### Checks after the upgrade
 
 - `http://localhost:8765/api/info` shows the running version (`"version": "1.0"` in the release).
 - `docker compose ps` lists three healthy containers.
 - Open **AI settings** (administrators): the page has the four tabs **AI+ function**, **AI+ users**, **AI usage** and **AI safety**; under **AI safety** the request limits read 5, 20 and 100, and the answer length reads 1000.
 - Decide the limits for your users: the defaults are a cost and abuse protection, not a usage quota. Check that the time zone of the AI service (`TZ`) gives the day reset you want.
 
-### 0.4 Rollback to v0.9.1
+### Rollback to v0.9.1
 
 The main database needs no restore (v0.9.1 opens its schema-6 database as it is). The AI database does: v0.9.1 refuses schema 4. To go back, stop the containers, restore the AI volume's copy `backups/xexam-ai-schema3-<date-time>.db` as the AI database, and start the v0.9.1 images. Everything in AI that was written after the upgrade is lost with it: chats, memories, saved answers, usage rows and changes to AI settings and limits. The study records of the same time stay.
 
-### 0.5 What has been tested
+### What has been tested
 
 Tests that pin this upgrade: the AI service upgrades schema 1, 2 and 3 to 4 with the same `sqlite_master` on every path, writes one backup copy first, keeps made-up rows and the old limit values, and sets a memory limit at the old default of 300 to 200 once. Tests are listed in the changelog entry of v1.0 (`docs/en/changelog.md`).
 
 ---
 
-## 0b. Upgrading from v0.8 to v0.9
+## v0.8 → v0.9
 
-This section is numbered 0b so that the numbers of sections 1 to 12, which other documents link to, stay as they are.
-
-### 0b.1 What changes
+### What changes
 
 v0.9 adds the AI help for studying (AI hint and AI analysis in practice, AI analysis on result pages, AI summary of a record; section 5.1, 6.1 and 7.1 of [usage.md](usage.md)). It needs **no new `docker-compose.yml`**: the same three images with the new tag, the same volumes and networks, no new setting.
 
@@ -563,7 +568,7 @@ Two databases migrate, each by its own service, each on its first start and each
 What to know about these copies:
 
 - **Free disk space**: each copy is a full copy of its database (SQLite `VACUUM INTO`), so each service needs about as much free space in its volume as its database takes now. A full disk stops that service's start with the database unchanged.
-- **They are never deleted automatically**, and they hold everything that existed when they were written, including chats and study records that you or an administrator delete later. Delete old copies yourself (`docker run --rm -v xexam_data:/data alpine rm /data/backups/<name>`) when you no longer need them, and keep them as private as the databases ([database.md](database.md)).
+- **They are not deleted automatically** (since v3.5 with one exception: the repeated copy of an upgrade that failed again), and they hold everything that existed when they were written, including chats and study records that you or an administrator delete later. Delete old copies yourself (`docker run --rm -v xexam_data:/data alpine rm /data/backups/<name>`) when you no longer need them, and keep them as private as the databases ([database.md](database.md)).
 - A database that has been migrated opens again without a new copy and without writing anything.
 
 What else you will notice:
@@ -573,7 +578,7 @@ What else you will notice:
 - AI usage statistics get a **By feature** table (AI Chat, AI hint, AI analysis, AI summary).
 - **The chat limits count the new chats**: every practice, exam and summarised record is a chat, and a request is two messages, so a very long practice uses up the default 400 messages per chat after about 200 requests (usage.md, section 17).
 
-### 0b.2 Upgrade
+### Upgrade
 
 ```bash
 # 1. Back up both volumes (stop first; the backup files hold your whole databases, do not commit them)
@@ -593,7 +598,7 @@ docker compose logs ai-service
 
 Your `docker-compose.yml` and `.env` stay as they are. **Source build**: `git pull && docker compose -f docker/docker-compose.build.yml up -d --build` from the repository root. To stay on v0.8 on purpose, keep the `:v0.8` tag on all three images.
 
-### 0b.3 Checks after the upgrade
+### Checks after the upgrade
 
 - [ ] `docker compose ps` lists `xexam-frontend`, `xexam-backend` and `ai-service`, all `healthy`.
 - [ ] `version` in `/api/info` is `0.9`.
@@ -603,7 +608,7 @@ Your `docker-compose.yml` and `.env` stay as they are. **Source build**: `git pu
 - [ ] To try the new features, sign in with an account that has the **AI+ feature**, start a practice and press **AI hint** (usage.md, section 5.1).
 - [ ] A second restart of the containers writes no new copy and no upgrade line.
 
-### 0b.4 Rollback to v0.8
+### Rollback to v0.8
 
 The two databases roll back differently.
 
@@ -633,7 +638,7 @@ If you would rather go without AI for a while, skip steps 2 and 3: the main app 
 
 To upgrade again later, put the v0.9 images back. A main database that is still at schema 6 is not migrated again and gets no new copy; an AI database that you restored to schema 2 is migrated again, after a new copy.
 
-### 0b.5 What has been tested
+### What has been tested
 
 With synthetic data only (`backend/tests/v09_ai_study.rs`, `db_golden.rs`, `ai-service/tests/` and `tests/integration/`):
 
@@ -905,7 +910,7 @@ The log names the copy (`…/backups/xexam-schema2-….db`), says `Created the d
 
 ### 3.4 Rollback to v0.5
 
-As in section 2.6, with the copy `xexam-schema2-….db` and the images `docker.io/yuminspace/xexam-backend:v0.5.1` and `docker.io/yuminspace/xexam-frontend:v0.5.1` (v0.5 itself is only on the private mirror `ghcr.io/yumin-space/`). Everything done since the upgrade is lost, the accounts included.
+As in section 2.6, with the copy `xexam-schema2-….db` and the images `docker.io/yuminspace/xexam-backend:v0.5.1` and `docker.io/yuminspace/xexam-frontend:v0.5.1` (v0.5 itself is only on the public mirror `ghcr.io/yumin-space/`). Everything done since the upgrade is lost, the accounts included.
 
 Do not run v0.5 on the migrated database: it knows no accounts, so its records would belong to nobody (the new version gives them to the first administrator at its next start), and every person would share one notebook again.
 
@@ -979,7 +984,7 @@ docker run --rm -v xexam_data:/data alpine ls -l /data /data/backups
 # 3. Put the copy back as xexam.db (use the file name from step 2; leftover -wal / -shm files are removed first)
 docker run --rm -v xexam_data:/data alpine sh -c 'rm -f /data/xexam.db-wal /data/xexam.db-shm && cp /data/backups/xexam-schema1-20261110-140501.db /data/xexam.db'
 
-# 4. v0.4 is only on the private GHCR mirror (Docker Hub starts with v0.5.1): run docker login ghcr.io, then set the two images in docker-compose.yml to
+# 4. v0.4 is only on the public GHCR mirror (Docker Hub starts with v0.5.1; no login needed): set the two images in docker-compose.yml to
 #      image: ghcr.io/yumin-space/xexam-backend:v0.4
 #      image: ghcr.io/yumin-space/xexam-frontend:v0.4
 docker compose up -d

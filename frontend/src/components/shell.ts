@@ -202,7 +202,7 @@ function showBar(): void {
 }
 
 /** A tap that closed the menu must not also press the control under it: eat the click that follows (for about 400 ms) */
-function swallowNextClick(): void {
+export function swallowNextClick(): void {
   const eat = (ev: Event): void => {
     ev.stopPropagation();
     ev.preventDefault();

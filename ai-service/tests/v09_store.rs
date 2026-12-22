@@ -1586,31 +1586,38 @@ fn the_retention_sweep_works_in_batches_and_keeps_running_chats() {
     assert_eq!(titles, ["o2"]);
 }
 
-#[test]
-fn a_burst_sweep_lets_other_writers_in_between_batches() {
-    use std::collections::BTreeSet;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::Duration;
-    use xexam_ai_service::retention::{sweep_batches, SWEEP_PAUSE};
-    let dir = tempfile::tempdir().expect("dir");
-    let store = open(dir.path());
+/// A store with `n` chats old enough for the sweep.
+fn old_chats(dir: &Path, n: i64) -> Store {
+    let store = open(dir);
     store
         .write(|tx| {
             data::ensure_user(tx, &who(1), NOW)?;
-            for i in 0..250 {
+            for i in 0..n {
                 data::create_chat(tx, 1, "old", 1000 + i)?;
             }
             Ok::<(), rusqlite::Error>(())
         })
         .expect("seed");
-    let done = AtomicBool::new(false);
-    let (deleted, seen) = std::thread::scope(|sc| {
-        // The other writer looks at how many old chats are left inside each of its own write transactions. A count that
-        // is neither 250 nor 0 can only be seen when it got the lock between two batches, so the check is about the
-        // order of the writes, not about how long anything took.
-        let other = sc.spawn(|| {
-            let mut seen = BTreeSet::new();
-            while !done.load(Ordering::SeqCst) {
+    store
+}
+
+#[test]
+fn a_burst_sweep_lets_other_writers_in_between_batches() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    use xexam_ai_service::retention::sweep_batches_with;
+    let dir = tempfile::tempdir().expect("dir");
+    let store = old_chats(dir.path(), 250);
+    // Another thread writes when the sweep reaches the gap between two batches, and the sweep goes on after that write:
+    // the order is fixed, no scheduler and no clock is involved. A sweep that held the store in the gap would block the
+    // write and end the wait below.
+    let (ask, asked) = mpsc::channel::<()>();
+    let (tell, told) = mpsc::channel::<i64>();
+    let mut seen = Vec::new();
+    let deleted = std::thread::scope(|sc| {
+        let store = &store;
+        sc.spawn(move || {
+            while asked.recv().is_ok() {
                 let left: i64 = store
                     .write(|tx| {
                         tx.query_row("SELECT COUNT(*) FROM chats WHERE title = 'old'", [], |r| {
@@ -1618,23 +1625,37 @@ fn a_burst_sweep_lets_other_writers_in_between_batches() {
                         })
                     })
                     .expect("other write");
-                seen.insert(left);
-                std::thread::yield_now();
+                if tell.send(left).is_err() {
+                    return;
+                }
             }
-            seen
         });
-        // the production pause is what lets the writer in; pin that it is not cut to nothing
-        assert!(SWEEP_PAUSE >= Duration::from_millis(10));
-        let n = sweep_batches(&store, NOW - 100, &[], SWEEP_PAUSE);
-        done.store(true, Ordering::SeqCst);
-        (n, other.join().expect("join"))
+        let n = sweep_batches_with(store, NOW - 100, &[], || {
+            ask.send(()).expect("the writer runs");
+            seen.push(
+                told.recv_timeout(Duration::from_secs(60))
+                    .expect("the store is free between two batches"),
+            );
+        });
+        drop(ask);
+        n
     });
     assert_eq!(deleted, 250);
-    // 13 batches (12 full ones of 20 and a rest). A sweep that held the lock throughout would leave only 250 and 0 to be
-    // seen; two mid-sweep states prove the writer got in between batches (the exact number depends on the scheduler).
-    let mid = seen.iter().filter(|n| **n > 0 && **n < 250).count();
-    assert!(
-        mid >= 2,
-        "the other writer saw only {mid} mid-sweep states: {seen:?}"
-    );
+    // 12 full batches of 20, a gap after each, then the rest of 10
+    let want: Vec<i64> = (1..=12).map(|k| 250 - 20 * k).collect();
+    assert_eq!(seen, want);
+}
+
+#[test]
+fn the_production_sweep_pauses_after_a_full_batch() {
+    use std::time::{Duration, Instant};
+    use xexam_ai_service::retention::{sweep_batches, SWEEP_PAUSE};
+    // the store mutex is not fair: the pause is what lets a waiting writer in
+    assert!(SWEEP_PAUSE >= Duration::from_millis(10));
+    let dir = tempfile::tempdir().expect("dir");
+    let store = old_chats(dir.path(), 25);
+    let pause = Duration::from_millis(150);
+    let at = Instant::now();
+    assert_eq!(sweep_batches(&store, NOW - 100, &[], pause), 25);
+    assert!(at.elapsed() >= pause);
 }

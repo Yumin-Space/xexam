@@ -8,8 +8,8 @@ use std::path::Path;
 use xexam_backend::auth::Role;
 use xexam_backend::database::schema;
 use xexam_backend::database::store::{
-    wrong_top_sql, BANK_OF_SQL, RECORD_WRONG_SQL, STUDIED_ADMIN_SQL, STUDIED_USER_SQL,
-    VISIBLE_IDS_SQL,
+    BANK_OF_SQL, RECORD_WRONG_SQL, STUDIED_ADMIN_SQL, STUDIED_USER_SQL, VISIBLE_IDS_SQL,
+    WRONG_TOP_SQL,
 };
 use xexam_backend::database::{NewSession, PasswordChange, Store, UserChange, UserUpdate};
 use xexam_backend::models::{Attempt, AttemptKind, AttemptResult, BankAccess, Viewer};
@@ -122,12 +122,14 @@ fn covering_index_serves_the_question_lookups() {
         ("studied user", STUDIED_USER_SQL.to_string()),
         ("studied admin", STUDIED_ADMIN_SQL.to_string()),
         ("record wrong items", RECORD_WRONG_SQL.to_string()),
-        ("wrong top", wrong_top_sql(true)),
-        ("wrong top scoped", wrong_top_sql(false)),
+        ("wrong top", WRONG_TOP_SQL.to_string()),
     ] {
         let p = plan(&c, &sql);
         assert!(p.contains(covering), "{name}: {p}");
     }
+    // The boards are built in one pass: the viewer's rows by the primary key, no sort and no temporary table
+    let p = plan(&c, WRONG_TOP_SQL);
+    assert!(p.contains("(user_id=?)") && !p.contains("TEMP"), "{p}");
 }
 
 #[test]

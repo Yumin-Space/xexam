@@ -296,10 +296,9 @@ export interface BanksResponse {
   categories: BankCategory[];
 }
 
-/** Response of POST /api/banks/delete */
+/** Response of POST /api/banks/delete and /api/banks/sheets/delete with `slim: true` (v3.5; without it `bank` comes too) */
 export interface BankDeleted {
   banks: BankSummary[];
-  bank: Bank;
   progress: Progress;
 }
 
@@ -621,7 +620,11 @@ export interface UserUpdate {
   username?: string;
   role?: Role;
   disabled?: boolean;
+  /** The whole list; never together with `addBanks` / `removeBanks` */
   banks?: BankAccess;
+  /** v3.5: only the difference, applied to the list as it is when saved (a bank granted meanwhile stays) */
+  addBanks?: number[];
+  removeBanks?: number[];
   newBanks?: boolean;
   canManageBanks?: boolean;
   /** v1.6: the "download banks" permission */

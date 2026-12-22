@@ -77,7 +77,7 @@ pub use ai_gen::{
     GenSourceReq, GenStratum, Tri, AI_BANKS_AUTO_SHARE, AI_SHEET,
 };
 pub use banks::{scoped_id, STUDIED_ADMIN_SQL, STUDIED_USER_SQL};
-pub use dashboard::wrong_top_sql;
+pub use dashboard::WRONG_TOP_SQL;
 // v3.1: the store halves of bank categories, devices and web push (functions are `pub(super)` or methods of `Store`)
 #[allow(unused_imports)]
 pub use categories::*;
@@ -275,6 +275,53 @@ fn question_object(r: &StoredQuestion) -> Result<Map<String, Value>, DbError> {
     q.insert("row".to_string(), Value::from(r.row_no));
     q.insert("bank".to_string(), Value::from(r.bank_id));
     Ok(q)
+}
+
+/// Whether `text` (a stored question text with the four appended keys) is ONE JSON object in which `id`, `sheet`, `row` and
+/// `bank` appear once. A stored text that already holds one of them must go through [`question_object`], which replaces it.
+fn plain_question(text: &[u8]) -> bool {
+    struct Keys;
+    impl<'de> serde::de::Visitor<'de> for Keys {
+        type Value = bool;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an object")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut m: A) -> Result<bool, A::Error> {
+            let mut appended = 0;
+            while let Some(key) = m.next_key::<std::borrow::Cow<'de, str>>()? {
+                m.next_value::<serde::de::IgnoredAny>()?;
+                if matches!(key.as_ref(), "id" | "sheet" | "row" | "bank") {
+                    appended += 1;
+                }
+            }
+            Ok(appended == 4)
+        }
+    }
+    let mut de = serde_json::Deserializer::from_slice(text);
+    serde::Deserializer::deserialize_map(&mut de, Keys).unwrap_or(false) && de.end().is_ok()
+}
+
+/// `sheets` of `/api/bank`: the groups of [`sheet_groups`], a name that several banks use counted together at its first place.
+fn sheets_json(groups: Vec<(String, i64, i64)>) -> Value {
+    let mut order: Vec<(String, i64, i64)> = Vec::new();
+    let mut pos: HashMap<String, usize> = HashMap::new();
+    for (sheet, usable, inactive) in groups {
+        match pos.get(&sheet).copied().and_then(|i| order.get_mut(i)) {
+            Some(entry) => {
+                entry.1 += usable;
+                entry.2 += inactive;
+            }
+            None => {
+                pos.insert(sheet.clone(), order.len());
+                order.push((sheet, usable, inactive));
+            }
+        }
+    }
+    order
+        .iter()
+        .filter(|(_, usable, inactive)| *usable != 0 || *inactive != 0)
+        .map(|(name, usable, inactive)| json!({"name": name, "usable": usable, "inactive": inactive, "total": usable, "skipped": []}))
+        .collect()
 }
 
 fn parse_data(data: &str) -> Result<Map<String, Value>, DbError> {
@@ -954,7 +1001,7 @@ impl Store {
                     load_questions(
                         &g,
                         &format!(
-                            "SELECT {QUESTION_COLUMNS} FROM questions WHERE active=1 ORDER BY seq"
+                            "SELECT {QUESTION_COLUMNS} FROM questions WHERE active=1 ORDER BY bank_id, seq"
                         ),
                         [],
                     )?,
@@ -982,38 +1029,94 @@ impl Store {
             };
             (rows, groups, last_import(&g, scope)?)
         };
-        // Stable: with a single bank this is exactly the old `ORDER BY seq` order (ties included)
+        // The queries order by bank already (`idx_questions_bank`); stable, so this only guards the order
         rows.sort_by_key(|r| r.bank_id);
-        let mut order: Vec<(String, i64, i64)> = Vec::new();
-        let mut pos: HashMap<String, usize> = HashMap::new();
-        for (sheet, usable, inactive) in groups {
-            match pos.get(&sheet).copied().and_then(|i| order.get_mut(i)) {
-                Some(entry) => {
-                    entry.1 += usable;
-                    entry.2 += inactive;
-                }
-                None => {
-                    pos.insert(sheet.clone(), order.len());
-                    order.push((sheet, usable, inactive));
-                }
-            }
-        }
         let mut questions = Vec::with_capacity(rows.len());
         for r in &rows {
             questions.push(Value::Object(question_object(r)?));
         }
-        let sheets: Vec<Value> = order
-            .iter()
-            .filter(|(_, usable, inactive)| *usable != 0 || *inactive != 0)
-            .map(|(name, usable, inactive)| json!({"name": name, "usable": usable, "inactive": inactive, "total": usable, "skipped": []}))
-            .collect();
         Ok(json!({
             "file": last.as_ref().map(|l| l.filename.as_str()).unwrap_or(""),
             "mtime": last.as_ref().map(|l| l.at.as_str()).unwrap_or(""),
             "error": "",
             "questions": questions,
-            "sheets": sheets,
+            "sheets": sheets_json(groups),
         }))
+    }
+
+    /// The body of `GET /api/bank`: byte for byte the JSON text of [`Store::bank_as`], but the stored question texts are
+    /// copied instead of parsed and written again (v3.5: a large library cost many times its size in memory). A row that
+    /// cannot be copied as it is (see [`plain_question`]) sends the whole answer through [`Store::bank_as`].
+    pub fn bank_json_as(&self, scope: &BankScope) -> Result<Vec<u8>, DbError> {
+        if let Some(body) = self.bank_json_copied(scope)? {
+            return Ok(body);
+        }
+        Ok(pyjson::to_string(&self.bank_as(scope)?)?.into_bytes())
+    }
+
+    /// `None`: a stored text cannot be copied.
+    fn bank_json_copied(&self, scope: &BankScope) -> Result<Option<Vec<u8>>, DbError> {
+        let mut out: Vec<u8> = Vec::new();
+        // Where each question is in `out`; checked after the lock is released
+        let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
+        let groups = {
+            let g = self.lock();
+            let last = last_import(&g, scope)?;
+            let (file, at) = last.map_or_else(Default::default, |l| (l.filename, l.at));
+            let head = json!({ "file": file, "mtime": at, "error": "" });
+            out.extend_from_slice(pyjson::to_string(&head)?.as_bytes());
+            out.pop(); // the closing brace
+            out.extend_from_slice(b", \"questions\": [");
+            let ids = match scope {
+                BankScope::All => None,
+                BankScope::Only(ids) => {
+                    Some(serde_json::to_string(&ids.iter().collect::<Vec<_>>())?)
+                }
+            };
+            let only = "bank_id IN (SELECT value FROM json_each(?1))";
+            let (and, filter) = match ids {
+                None => (String::new(), String::new()),
+                Some(_) => (format!(" AND {only}"), format!("WHERE {only}")),
+            };
+            let mut st = g.prepare(&format!(
+                "SELECT {QUESTION_COLUMNS} FROM questions WHERE active=1{and} ORDER BY bank_id, seq"
+            ))?;
+            let mut rows = st.query(rusqlite::params_from_iter(ids.iter()))?;
+            while let Some(r) = rows.next()? {
+                if !spans.is_empty() {
+                    out.extend_from_slice(b", ");
+                }
+                let from = out.len();
+                let data = r.get_ref(3)?.as_str().map_err(rusqlite::Error::from)?;
+                let Some(fields) = data.strip_suffix('}').filter(|d| d.starts_with('{')) else {
+                    return Ok(None);
+                };
+                out.extend_from_slice(fields.as_bytes());
+                if fields.len() > 1 {
+                    out.extend_from_slice(b", ");
+                }
+                let tail = json!({
+                    "id": r.get::<_, String>(0)?,
+                    "sheet": r.get::<_, String>(1)?,
+                    "row": r.get::<_, i64>(2)?,
+                    "bank": r.get::<_, Option<i64>>(5)?,
+                });
+                // Without its opening brace: the fields go on
+                out.extend(pyjson::to_string(&tail)?.bytes().skip(1));
+                spans.push(from..out.len());
+            }
+            sheet_groups(&g, &filter, rusqlite::params_from_iter(ids.iter()))?
+        };
+        if !spans
+            .into_iter()
+            .all(|s| out.get(s).is_some_and(plain_question))
+        {
+            return Ok(None);
+        }
+        out.extend_from_slice(b"], \"sheets\": ");
+        out.extend_from_slice(pyjson::to_string(&sheets_json(groups))?.as_bytes());
+        out.push(b'}');
+        Ok(Some(out))
     }
 
     /// Preview against the legacy bank (uploads without `X-Bank-Target`): read-only, does not write to the database.

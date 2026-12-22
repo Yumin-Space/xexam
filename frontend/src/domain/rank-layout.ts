@@ -105,11 +105,14 @@ export function attachedTo(r: Rect, i: number, dots: readonly { x: number; y: nu
   return dots.every((q, j) => j === i || Math.hypot(cx - q.x, cy - q.y) >= own + NEAR_MARGIN);
 }
 
+/** The trailing mark in brackets of a name or a rank number (the viewer's "(You)"), with the space before it; '' without one */
+const markOf = (text: string): string => /\s*[（(][^（()）]{1,8}[)）]$/.exec(text)?.[0] ?? '';
+
 /** Cuts a name so it fits `room` px at `px` (an ellipsis marks the cut). A trailing mark in brackets (the viewer's "(You)") is
  * never cut: the cut happens before it. The full name is in the detail line. */
 export function fitName(text: string, px: number, room: number): string {
   if (labelWidth(text, px) <= room) return text;
-  const mark = /\s*[（(][^（()）]{1,8}[)）]$/.exec(text)?.[0] ?? '';
+  const mark = markOf(text);
   const chars = [...text.slice(0, text.length - mark.length)];
   while (chars.length > 1 && labelWidth(chars.join('') + '…' + mark, px) > room) chars.pop();
   return chars.join('') + '…' + mark;
@@ -294,6 +297,10 @@ export function rankLayout(input: readonly RankLayoutInput[], w: number, h: numb
 
   // Names are cut early so a block fits right next to its dot (the full name is in the detail on a tap)
   const fullRoom = Math.max(84, Math.min(150, (w - 40) * 0.42));
+  // A name cut down to (almost) nothing ("1…", "1  L…") says less than the rank number: such blocks are dropped
+  const cutAway = (c: LabelCand): boolean => /^\S+(\s+\S?)?…/.test(c.text);
+  // The tightest boards: the viewer's number stands without its mark (the mark is in the detail line)
+  let plainTags = false;
   // Candidates for one point in one form: blocks on a grid around the dot; clean ones only (on the board, off every dot and
   // off the line), scored by the distance from their dot (words nearer to another dot read as that dot's words); near
   // duplicates are dropped so a search sees real alternatives. `attached` (crowded boards): the words stand straight above or
@@ -303,7 +310,9 @@ export function rankLayout(input: readonly RankLayoutInput[], w: number, h: numb
     const p = pts[i]!;
     const it = items[i]!;
     const px = form === 'rank' ? 14 : i === 0 ? 16 : 14;
-    const text = form === 'rank' ? it.tag : fitName(it.name, px, room / 1.05);
+    // The viewer's name gets some room for its mark on top (a long mark would otherwise eat the name)
+    const text = form === 'rank' ? (plainTags ? it.tag.slice(0, it.tag.length - markOf(it.tag).length) : it.tag)
+      : fitName(it.name, px, room / 1.05 + 0.6 * labelWidth(markOf(it.name), px));
     const bh = form === 'full' ? BLOCK_H : form === 'name' ? NAME_H : TAG_H;
     const lw = Math.ceil(Math.max(labelWidth(text, px) * 1.05, form === 'full' ? labelWidth(it.sub, 12) : 0));
     const grid = form === 'rank' ? 2 : 4;
@@ -367,19 +376,20 @@ export function rankLayout(input: readonly RankLayoutInput[], w: number, h: numb
       const words = [fullRoom, fullRoom * 0.7].flatMap((room, k) =>
         [...candidates(i, 'full', room, keepN, 40), ...candidates(i, 'name', room, keepN, 40)]
           .map((c) => ({ ...c, score: c.score + k * 40 })));
-      // A name cut down to (almost) nothing says less than the rank number: such blocks are dropped
-      const named = words.filter((c) => !/^\S+\s+\S?…/.test(c.text));
+      const named = words.filter((c) => !cutAway(c));
       const tags = candidates(i, 'rank', 0, keepN, 24).map((c) => ({ ...c, score: c.score + (i === 0 ? 900 : 400) }));
       return [...named, ...tags].sort((a, b) => a.score - b.score);
     }), 300000);
   }
   if (!chosen && n > 0) {
     // Crowded: first the rank number at every dot, then names where they fit cleanly (place 1, the viewer, then by rank);
-    // a point that gets its name line drops its number (the name line starts with it)
+    // a point that gets its name line drops its number (the name line starts with it). When the viewer's marked number finds
+    // no free place either, the search runs again with the plain number
     let tagCands: LabelCand[][] = [];
     let tags: LabelCand[] | null = null;
-    for (const g of [LABEL_GAP, TAG_GAP_MIN]) {
+    for (const [g, plain] of [[LABEL_GAP, false], [TAG_GAP_MIN, false], [LABEL_GAP, true], [TAG_GAP_MIN, true]] as const) {
       tagGap = g;
+      plainTags = plain;
       tagCands = pts.map((_, i) => candidates(i, 'rank', 0, 12, 24, true));
       tags = search(tagCands, 150000);
       if (!tags) {
@@ -416,7 +426,7 @@ export function rankLayout(input: readonly RankLayoutInput[], w: number, h: numb
     for (const i of prio) {
       // Close to its own dot only (reach 30) and never nearer to another dot: words further away would not read as this dot's
       const options = [...candidates(i, 'full', room, 80, 30, true, false), ...candidates(i, 'name', room, 80, 30, true, false)]
-        .filter((c) => c.score < 100 || (c.form === 'name' && c.score < 260))
+        .filter((c) => !cutAway(c) && (c.score < 100 || (c.form === 'name' && c.score < 260)))
         .sort((a, b) => a.score - b.score);
       for (const c of options) {
         const moves = fit(i, c);

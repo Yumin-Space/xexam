@@ -108,7 +108,8 @@
 //! opens a v13 file unchanged.
 //!
 //! Any surprise rolls the whole transaction back: the file is unchanged, the backup stays, `meta.schema` is unchanged and the
-//! next start tries again (with a new backup). A v1.9 binary opens a v11 file as it is (it treats a newer schema as
+//! next start tries again (with a new backup; when that start fails too, its copy is removed again, so a restart loop keeps
+//! one copy per schema: [`drop_repeated_copy`]). A v1.9 binary opens a v11 file as it is (it treats a newer schema as
 //! current), but it re-creates an empty `stats` on every open; the every-open checks drop it again.
 use super::super::pyjson;
 use super::super::schema::{
@@ -150,7 +151,8 @@ pub(super) fn upgrade(
     clock: &dyn Clock,
 ) -> Result<Upgrade, DbError> {
     let mut out = Upgrade::default();
-    let from = match get_meta(conn, "schema")?.as_deref() {
+    let stamped = get_meta(conn, "schema")?;
+    let from = match stamped.as_deref() {
         None | Some("1") => 1,
         Some("2") => 2,
         Some("3") => 3,
@@ -176,7 +178,7 @@ pub(super) fn upgrade(
         }
         let now = clock.now();
         // Foreign keys are switched off OUTSIDE the transaction (the pragma is a no-op inside one) and always back on after it
-        let (created, report) = with_foreign_keys_off(conn, |conn| {
+        let done = with_foreign_keys_off(conn, |conn| {
             run_tx(conn, |c| {
                 if from < 2 {
                     migrate_v2(c, &now)?;
@@ -216,7 +218,16 @@ pub(super) fn upgrade(
                 }
                 Ok((created, report))
             })
-        })?;
+        });
+        let (created, report) = match done {
+            Ok(v) => v,
+            Err(e) => {
+                if let Some(copy) = &out.backup {
+                    drop_repeated_copy(conn, copy, from, stamped.as_deref());
+                }
+                return Err(e);
+            }
+        };
         out.created_admin = created;
         out.report = report;
         out.converted_prerelease = pre;
@@ -297,8 +308,59 @@ fn write_backup(conn: &Connection, db_path: &Path, schema: u32) -> Result<PathBu
         .to_str()
         .ok_or_else(|| DbError::Backup("the backup path is not valid UTF-8".to_string()))?;
     conn.execute("VACUUM INTO ?1", params![target])
-        .map_err(|e| DbError::Backup(format!("VACUUM INTO {}: {e}", path.display())))?;
+        .map_err(|e| {
+            // SQLite leaves the unfinished file behind. The name was free, so the file is the one just started
+            let _ = std::fs::remove_file(&path);
+            DbError::Backup(format!("VACUUM INTO {}: {e}", path.display()))
+        })?;
     Ok(path)
+}
+
+/// After a failed upgrade: deletes `copy`, the backup this open wrote, when an earlier start already left a complete one of
+/// the same schema. A container that restarts after every failure would fill the disk with equal copies otherwise. The
+/// first copy always stays, and so does this one unless the database still has the schema it had (`stamped`): an error
+/// after the commit must not take the only copy of the old state. Any doubt keeps the file.
+fn drop_repeated_copy(conn: &Connection, copy: &Path, schema: u32, stamped: Option<&str>) {
+    let rolled_back =
+        conn.is_autocommit() && get_meta(conn, "schema").is_ok_and(|now| now.as_deref() == stamped);
+    if !rolled_back {
+        return;
+    }
+    let prefix = format!("xexam-schema{schema}-");
+    let earlier = copy
+        .parent()
+        .and_then(|dir| std::fs::read_dir(dir).ok())
+        .is_some_and(|files| {
+            files.filter_map(Result::ok).any(|f| {
+                f.file_name()
+                    .to_str()
+                    .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".db"))
+                    && Some(f.file_name().as_os_str()) != copy.file_name()
+                    && is_complete_copy(&f.path())
+            })
+        });
+    if earlier {
+        let _ = std::fs::remove_file(copy);
+    }
+}
+
+/// Whether the file is a whole SQLite database: as long as its header says (an interrupted copy is not).
+fn is_complete_copy(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 32];
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    if f.read_exact(&mut head).is_err() || !head.starts_with(b"SQLite format 3\0") {
+        return false;
+    }
+    // Page size: 2 bytes at 16 (1 = 65,536); number of pages: 4 bytes at 28
+    let size = match u16::from_be_bytes([head[16], head[17]]) {
+        1 => 65_536,
+        n => u64::from(n),
+    };
+    let pages = u64::from(u32::from_be_bytes([head[28], head[29], head[30], head[31]]));
+    pages > 0 && f.metadata().is_ok_and(|m| m.len() == size * pages)
 }
 
 /// `xexam-schema<schema>-<stamp>.db` (the schema the database had before the migration), or `…-2.db`, `…-3.db`, … when that
@@ -1236,6 +1298,38 @@ fn post_checks(c: &Connection, report: &mut MigrationReport) -> Result<(), DbErr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The clean-up after a failed upgrade: never without an earlier complete copy, never once the schema has moved on (an
+    /// error after the commit), and only the file of this start.
+    #[test]
+    fn a_repeated_copy_is_dropped_only_after_a_rollback() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = Connection::open(dir.path().join("live.db")).expect("open");
+        conn.execute_batch(
+            "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT); INSERT INTO meta VALUES('schema', '10');",
+        )
+        .expect("meta");
+        let copy = |stamp: &str| {
+            let p = free_backup_path_for(dir.path(), 10, stamp);
+            conn.execute("VACUUM INTO ?1", params![p.to_str()])
+                .expect("copy");
+            p
+        };
+        let first = copy("20260102-030405");
+        drop_repeated_copy(&conn, &first, 10, Some("10"));
+        assert!(first.exists(), "the first copy stays");
+        let second = copy("20260102-030406");
+        // the schema is not the one the copy was made from: the upgrade was committed
+        drop_repeated_copy(&conn, &second, 10, Some("9"));
+        assert!(second.exists());
+        // still inside a transaction
+        conn.execute_batch("BEGIN").expect("begin");
+        drop_repeated_copy(&conn, &second, 10, Some("10"));
+        conn.execute_batch("ROLLBACK").expect("rollback");
+        assert!(second.exists());
+        drop_repeated_copy(&conn, &second, 10, Some("10"));
+        assert!(first.exists() && !second.exists());
+    }
 
     #[test]
     fn backup_names_never_collide() {

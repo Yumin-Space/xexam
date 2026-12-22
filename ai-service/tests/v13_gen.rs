@@ -6,6 +6,7 @@ mod common;
 use common::genkit::*;
 use common::*;
 use serde_json::{json, Value};
+use std::sync::atomic::Ordering::SeqCst;
 use std::time::Duration;
 
 struct E {
@@ -15,7 +16,6 @@ struct E {
 }
 
 async fn env_with(sheets: usize, per_sheet: usize) -> E {
-    use std::sync::atomic::Ordering::SeqCst;
     let t = start().await;
     let admin = t.user("root", true, true);
     t.configure_openai(&admin, "demo-chat-small").await;
@@ -494,6 +494,7 @@ async fn the_questions_are_listed_while_the_job_runs_and_removed_when_it_ends() 
     let e = env().await;
     // the create call keeps failing: the job stays in its saving phase for a while with every question written
     e.t.backend.st().gen.create_down = true;
+    e.t.app.0.knobs.save_wait_ms.store(50, SeqCst);
     let (s, v) = start_job(&e, BANK()).await;
     assert_eq!(s, 202, "{v}");
     let id = v["job"]["id"].as_i64().expect("id");
@@ -550,7 +551,8 @@ async fn the_questions_are_listed_while_the_job_runs_and_removed_when_it_ends() 
     );
     // the rows are written in the same transaction as their call row: one row per accepted question
     assert_eq!(q1::<i64>(&e.t, "SELECT COUNT(*) FROM gen_items"), 20);
-    // the job fails at the save (about ten seconds), and the rows go with it
+    // the job fails at the save once its time is up, and the rows go with it
+    e.t.app.0.knobs.save_secs.store(0, SeqCst);
     let end = wait_state(&e, id, &["failed", "done"]).await;
     assert_eq!(end["error"], "ai.gen.save", "{end}");
     for _ in 0..100 {

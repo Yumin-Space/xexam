@@ -174,6 +174,12 @@ pub struct Knobs {
     pub kill_secs: std::sync::atomic::AtomicU64,
     /// Percent of the binding backoff after provider errors (100 = 15 s x errors in a row, at most 60 s)
     pub backoff_scale: std::sync::atomic::AtomicU64,
+    /// How long a finished job keeps trying to save its bank while the backend does not answer (120)
+    pub save_secs: std::sync::atomic::AtomicU64,
+    /// Milliseconds before the second try of a save or of a restart lookup (5000); doubled per try, 30 s at most
+    pub save_wait_ms: std::sync::atomic::AtomicU64,
+    /// How long after a start the backend is asked for the banks of the jobs that were saving (600)
+    pub settle_secs: std::sync::atomic::AtomicU64,
     /// Milliseconds between two tries for a spare model-call place (2000)
     pub place_poll_ms: std::sync::atomic::AtomicU64,
     /// Test hook: the model context (tokens) the whole-file import fits its prefix into; 0 = the model listing's figure,
@@ -205,6 +211,9 @@ impl Default for Knobs {
             writing_secs: AtomicU64::new(1800),
             kill_secs: AtomicU64::new(crate::extract::child::EXTRACT_KILL_SECS),
             backoff_scale: AtomicU64::new(100),
+            save_secs: AtomicU64::new(120),
+            save_wait_ms: AtomicU64::new(5000),
+            settle_secs: AtomicU64::new(600),
             place_poll_ms: AtomicU64::new(2000),
             import_context_tokens: AtomicU64::new(0),
             pace_scale: AtomicU64::new(100),

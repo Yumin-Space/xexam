@@ -45,7 +45,8 @@ pub const RECONFIRM_SECS: i64 = 86_400;
 pub const OUTBOX_KEEP_SECS: i64 = 7 * 86_400;
 /// Rows handled per statement of the housekeeping (the lock is released between batches).
 pub const HOUSEKEEPING_BATCH: i64 = 500;
-/// Gives up after this many tries (a `retry` result at the fifth try fails the row).
+/// Gives up after this many tries (a `retry` result at the fifth try fails the row, and so does a fifth lease that ran out
+/// without a result).
 pub const MAX_TRIES: i64 = 5;
 /// Longest name inside a notification (characters).
 pub const NAME_MAX_CHARS: usize = 60;
@@ -1344,6 +1345,8 @@ struct Candidate {
     payload: String,
     urgency: String,
     expires_at: i64,
+    leased: bool,
+    tries: i64,
 }
 
 struct SubContext {
@@ -1386,7 +1389,7 @@ fn lease_in(
     subject: &str,
 ) -> Result<Vec<PushJob>, DbError> {
     let mut st = c.prepare(
-        "SELECT id, subscription_id, kind, topic, payload, urgency, expires_at FROM push_outbox \
+        "SELECT id, subscription_id, kind, topic, payload, urgency, expires_at, state='leased', tries FROM push_outbox \
          WHERE state IN ('queued', 'leased') AND next_at <= ?1 AND expires_at > ?1 ORDER BY next_at, id LIMIT ?2",
     )?;
     let cands: Vec<Candidate> = st
@@ -1399,6 +1402,8 @@ fn lease_in(
                 payload: r.get(4)?,
                 urgency: r.get(5)?,
                 expires_at: r.get(6)?,
+                leased: r.get(7)?,
+                tries: r.get(8)?,
             })
         })?
         .collect::<Result<_, _>>()?;
@@ -1410,6 +1415,12 @@ fn lease_in(
     for cand in cands {
         if jobs.len() >= max {
             break;
+        }
+        // The last try ran out without any result: give up, like after the last failed one. The push service refused
+        // nothing, so the subscription's failure count stays.
+        if cand.leased && cand.tries >= MAX_TRIES {
+            finish_row(c, cand.id, "failed", now)?;
+            continue;
         }
         let ctx: Option<SubContext> = c
             .query_row(

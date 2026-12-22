@@ -186,6 +186,17 @@ pub async fn cancelled(rx: &mut watch::Receiver<Option<StopWhy>>) {
     let _ = rx.wait_for(|v| v.is_some()).await;
 }
 
+/// Resolves on a cancel or a purge, not on "keep what is finished" (never, once the sender is gone).
+async fn really_stopped(rx: &mut watch::Receiver<Option<StopWhy>>) {
+    if rx
+        .wait_for(|v| matches!(v, Some(StopWhy::Cancel | StopWhy::Purged)))
+        .await
+        .is_err()
+    {
+        std::future::pending::<()>().await;
+    }
+}
+
 /// Resolves when the process starts shutting down.
 pub async fn shut(rx: &mut watch::Receiver<bool>) {
     let _ = rx.wait_for(|v| *v).await;
@@ -937,25 +948,47 @@ pub async fn wait_for_place(
     }
 }
 
-/// The create call with 3 tries 5 s apart (GJ-3): `Ok(reply)`, or the failure code.
+/// The longest wait between two tries of a save or a restart lookup.
+const SAVE_WAIT_MAX: Duration = Duration::from_secs(30);
+
+/// The wait after the `tries`-th failed try (1 = the first): `save_wait_ms`, doubled each time, 30 s at most.
+fn save_wait(app: &AppState, tries: u32) -> Duration {
+    Duration::from_millis(Knobs::get(&app.0.knobs.save_wait_ms))
+        .saturating_mul(1 << tries.saturating_sub(1).min(16))
+        .min(SAVE_WAIT_MAX)
+}
+
+/// Why a bank was not created.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CreateStop {
+    /// The process is shutting down and the bank may exist already: the row stays in `saving`, the next start looks it up
+    Shutdown,
+    /// The job fails with this code
+    Fail(&'static str),
+}
+
+/// The create call (GJ-3), repeated for `save_secs` while the backend does not give a usable answer (the route is
+/// idempotent per job key); a refusal ends it at once. The user cannot cancel in this phase, so the time is short.
 pub async fn create_bank(
     app: &AppState,
     cancel: &watch::Receiver<Option<StopWhy>>,
     payload: &Value,
-) -> Result<crate::gen::wire::CreateReply, &'static str> {
+) -> Result<crate::gen::wire::CreateReply, CreateStop> {
     use crate::gen::wire::{parse_create, Reason, WireError};
-    let mut last = "ai.gen.save";
+    const SAVE: CreateStop = CreateStop::Fail("ai.gen.save");
+    let started = Instant::now();
+    let mut shutdown = app.0.shutdown.clone();
+    let mut cancel = cancel.clone();
     // v3.4: a body with `categoryId` is sent softly; an older backend refuses the unknown key with a 400, then the key is
     // dropped and the call is repeated at once (it costs no try and no wait)
     let mut body = payload.clone();
-    for attempt in 0..3 {
-        if attempt > 0 {
-            tokio::time::sleep(Duration::from_secs(5)).await;
+    let mut tries = 0u32;
+    loop {
+        if *shutdown.borrow() {
+            return Err(CreateStop::Shutdown);
         }
-        if *app.0.shutdown.borrow()
-            || matches!(*cancel.borrow(), Some(StopWhy::Cancel | StopWhy::Purged))
-        {
-            return Err("ai.gen.save");
+        if matches!(*cancel.borrow(), Some(StopWhy::Cancel | StopWhy::Purged)) {
+            return Err(SAVE);
         }
         let path = "/internal/ai/gen/create";
         let mut sent = if body.get("categoryId").is_some() {
@@ -974,18 +1007,32 @@ pub async fn create_bank(
             );
             sent = app.0.link.data_call(path, body.clone()).await;
         }
-        match sent {
-            Ok(bytes) => match parse_create(&bytes) {
-                Ok(r) => return Ok(r),
-                Err(WireError::Refused(Reason::NotAllowed | Reason::User)) => {
-                    return Err("ai.gen.forbidden")
-                }
-                Err(_) => last = "ai.gen.save",
-            },
-            Err(_) => last = "ai.gen.save",
+        match sent.map(|bytes| parse_create(&bytes)) {
+            Ok(Ok(r)) => return Ok(r),
+            Ok(Err(WireError::Refused(Reason::NotAllowed | Reason::User))) => {
+                return Err(CreateStop::Fail("ai.gen.forbidden"))
+            }
+            Ok(Err(WireError::Refused(_))) => return Err(SAVE),
+            // unreadable, unreachable, restarting: asked again below
+            Ok(Err(WireError::Unreadable)) | Err(_) => {}
+        }
+        tries += 1;
+        let left = Duration::from_secs(Knobs::get(&app.0.knobs.save_secs))
+            .saturating_sub(started.elapsed());
+        // a shutdown during the last try: the bank may exist, so the row is not failed either
+        if left.is_zero() && !*shutdown.borrow() {
+            return Err(SAVE);
+        }
+        if tries == 1 {
+            tracing::warn!("the backend did not save an AI bank; trying again for a while");
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(save_wait(app, tries).min(left)) => {}
+            _ = shut(&mut shutdown) => {}
+            // `Keep` is what brought an import here, so only a real stop ends the wait (the check above answers it)
+            _ = really_stopped(&mut cancel) => {}
         }
     }
-    Err(last)
 }
 
 // —— the generation runner ———————————————————————————————————————————————————————————————————————————————————————————
@@ -1291,7 +1338,10 @@ async fn run_generation(app: AppState, job: GenJob, mut cancel: watch::Receiver<
                             );
                         }
                     }
-                    Err(code) => gen_failed(&app, &job, code, calls, &run_detail(&run)),
+                    Err(CreateStop::Shutdown) => {}
+                    Err(CreateStop::Fail(code)) => {
+                        gen_failed(&app, &job, code, calls, &run_detail(&run))
+                    }
                 }
             }
         },
@@ -1533,76 +1583,94 @@ pub fn repair_at_start(app: &AppState) -> usize {
 }
 
 /// The jobs that were saving when the service stopped: the backend is asked for a bank of the job key (API-I4); one
-/// found → done, otherwise (or the backend unreachable after three tries) interrupted. Jobs of this process are left
-/// alone.
+/// found → done, none → interrupted. While the backend does not answer the rows stay in `saving` and are asked for
+/// again, all of them in each pass, for `settle_secs` at most (a saving job blocks its user's next one); then they are
+/// interrupted too. Jobs of this process are left alone; a shutdown leaves the rows for the next start.
 pub async fn settle_saving(app: &AppState) {
-    use crate::gen::wire::parse_lookup;
-    let rows = app.0.store.read(jobs::saving_jobs).unwrap_or_default();
-    for row in rows {
-        if app.0.jobs.is_registered(row.id) {
-            continue;
+    let started = Instant::now();
+    let mut shutdown = app.0.shutdown.clone();
+    let mut passes = 0u32;
+    loop {
+        let last = started.elapsed() >= Duration::from_secs(Knobs::get(&app.0.knobs.settle_secs));
+        let rows = app.0.store.read(jobs::saving_jobs).unwrap_or_default();
+        let mut waiting = 0usize;
+        for row in rows {
+            if *shutdown.borrow() {
+                return;
+            }
+            if app.0.jobs.is_registered(row.id) {
+                continue;
+            }
+            let Some(key) = row.job_key.clone() else {
+                continue;
+            };
+            match lookup_bank(app, &key).await {
+                Some(found) => settle_one(app, &row, found.as_ref()),
+                None if last => settle_one(app, &row, None),
+                None => waiting += 1,
+            }
         }
-        let Some(key) = row.job_key.clone() else {
-            continue;
+        if waiting == 0 || last {
+            return;
+        }
+        passes += 1;
+        if passes == 1 {
+            tracing::warn!(
+                "the backend did not answer for {waiting} AI bank jobs that were saving; asking again"
+            );
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(save_wait(app, passes)) => {}
+            _ = shut(&mut shutdown) => return,
+        }
+    }
+}
+
+/// One lookup of a job key: `None` when the backend gave no usable answer.
+async fn lookup_bank(app: &AppState, key: &str) -> Option<Option<crate::gen::wire::FoundBank>> {
+    let bytes = app
+        .0
+        .link
+        .data_call("/internal/ai/gen/lookup", json!({"job": key}))
+        .await
+        .ok()?;
+    crate::gen::wire::parse_lookup(&bytes).ok()
+}
+
+/// Ends a job that was saving: done with the bank found, interrupted (not charged) without one.
+fn settle_one(app: &AppState, row: &jobs::JobRow, found: Option<&crate::gen::wire::FoundBank>) {
+    let now = unix_now();
+    let saved = app.0.store.write(|tx| -> rusqlite::Result<()> {
+        // the real count: a partial bank or an import with skipped questions has fewer than the goal
+        let made = found.and_then(|b| b.made).unwrap_or(row.made);
+        let result = found.map(|b| json!({"bankId": b.bank_id, "name": b.name, "made": made}));
+        let end = match &result {
+            Some(r) => {
+                tx.execute(
+                    "UPDATE tasks SET made = ?2 WHERE id = ?1",
+                    rusqlite::params![row.id, made],
+                )?;
+                End {
+                    state: "done",
+                    error: None,
+                    charged: true,
+                    result: Some(r),
+                    seen: false,
+                }
+            }
+            None => End {
+                state: "failed",
+                error: Some("ai.gen.interrupted"),
+                charged: false,
+                result: None,
+                seen: false,
+            },
         };
-        let mut found = None;
-        let mut reached = false;
-        for attempt in 0..3 {
-            if attempt > 0 {
-                tokio::time::sleep(Duration::from_secs(5)).await;
-            }
-            if let Ok(bytes) = app
-                .0
-                .link
-                .data_call("/internal/ai/gen/lookup", json!({"job": key}))
-                .await
-            {
-                if let Ok(b) = parse_lookup(&bytes) {
-                    found = b;
-                    reached = true;
-                    break;
-                }
-            }
-        }
-        let now = unix_now();
-        let _ = app.0.store.write(|tx| -> rusqlite::Result<()> {
-            match (&found, reached) {
-                (Some(b), _) => {
-                    let result = json!({"bankId": b.bank_id, "name": b.name, "made": row.goal});
-                    tx.execute(
-                        "UPDATE tasks SET made = goal WHERE id = ?1",
-                        rusqlite::params![row.id],
-                    )?;
-                    jobs::finish(
-                        tx,
-                        row.id,
-                        &End {
-                            state: "done",
-                            error: None,
-                            charged: true,
-                            result: Some(&result),
-                            seen: false,
-                        },
-                        now,
-                    )?;
-                }
-                _ => {
-                    jobs::finish(
-                        tx,
-                        row.id,
-                        &End {
-                            state: "failed",
-                            error: Some("ai.gen.interrupted"),
-                            charged: false,
-                            result: None,
-                            seen: false,
-                        },
-                        now,
-                    )?;
-                }
-            }
-            Ok(())
-        });
+        jobs::finish(tx, row.id, &end, now)?;
+        Ok(())
+    });
+    if let Err(e) = saved {
+        tracing::warn!("could not settle an AI bank job after a restart: {e}");
     }
 }
 

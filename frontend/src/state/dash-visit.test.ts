@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { loadVisit } from './dash-visit.ts';
+import { loadVisit, noteRecordsRead, takeRecordsRead } from './dash-visit.ts';
 
 const src = (rel: string): string => readFileSync(new URL(rel, import.meta.url), 'utf8');
 
@@ -24,8 +24,20 @@ test('loadVisit: a failed records request does not fail the dashboard, and the o
 
 test('the dashboard visit refreshes S.records through loadVisit', () => {
   const s = src('./dashboard.ts');
-  assert.match(s, /loadVisit\(\{\s*dashboard:\s*fetchDashboard,\s*records:\s*fetchRecords\s*\}\)/);
+  assert.match(s, /const records = takeRecordsRead\(\) \? async \(\) => null : fetchRecords;/);
+  assert.match(s, /loadVisit\(\{\s*dashboard:\s*fetchDashboard,\s*records\s*\}\)/);
   assert.match(s, /S\.records = records\.records;/);
+});
+
+test('v3.5: the records the start has just read count once and only for a few seconds', () => {
+  assert.equal(takeRecordsRead(1000), false);
+  noteRecordsRead(1000);
+  assert.equal(takeRecordsRead(4000), true);
+  assert.equal(takeRecordsRead(4001), false, 'only one visit');
+  noteRecordsRead(1000);
+  assert.equal(takeRecordsRead(6001), false, 'too old');
+  noteRecordsRead(1000);
+  assert.equal(takeRecordsRead(500), false, 'the clock went back');
 });
 
 test('the greeting takes the newest time from newestRecordAt, not records[0]', () => {

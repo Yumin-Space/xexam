@@ -5,7 +5,7 @@ import { barColor } from '../domain/theme-color.ts';
 import { localeTag, setUiLang } from '../i18n/index.ts';
 import type { Settings } from '../types/api.ts';
 import { cacheSettings, DEFAULT_SETTINGS, normalizeSettings } from './settings-cache.ts';
-import { paths } from './storage-keys.ts';
+import { paths, storageOwner } from './storage-keys.ts';
 import { S } from './store.ts';
 
 function systemDark(): boolean {
@@ -55,32 +55,78 @@ export function showCachedSettings(s: Settings): void {
   applySettings(S.settings);
 }
 
+// v3.5: changes made quickly one after another. Each is shown at once; the requests go out one at a time, in order, and the page
+// always shows the last settings the server confirmed plus the changes still waiting, so neither a failure nor an older
+// answer takes another change back.
+
+/** A change that is shown but not confirmed yet, and the user it belongs to */
+interface WaitingChange {
+  patch: Partial<Settings>;
+  owner: number | null;
+}
+
+let waiting: WaitingChange[] = [];
+/** The last settings the server confirmed (only read while changes are waiting; without any, S.settings is that) */
+let confirmed: Settings = S.settings;
+/** The end of the queue; it never rejects */
+let queue: Promise<unknown> = Promise.resolve();
+
+function enqueue(run: () => Promise<void>): Promise<void> {
+  const p = queue.then(run);
+  queue = p.catch(() => {});
+  return p;
+}
+
+/** Shows `confirmed` with the signed-in user's waiting changes on top */
+function showConfirmed(s: Settings): void {
+  confirmed = s;
+  const owner = storageOwner();
+  adopt(waiting.reduce<Settings>((a, w) => (w.owner === owner ? { ...a, ...w.patch } : a), s));
+}
+
 export async function loadSettings(): Promise<void> {
-  adopt(await fetchSettings());
+  showConfirmed(await fetchSettings());
 }
 
 /**
- * Saves part of the settings. Applied immediately (optimistic); on failure the previous settings come back and the error is thrown.
- * `rerender` is called after the optimistic change and again after the server answered.
+ * Saves part of the settings. Applied immediately (optimistic); on failure only this change goes back (unless a later one set
+ * the same setting again) and the error is thrown. `rerender` is called after the optimistic change and again after the server
+ * answered. A change still waiting when somebody else signs in is dropped, never sent for them.
  */
 export async function updateSettings(patch: Partial<Settings>, rerender: () => void): Promise<void> {
-  const before = S.settings;
-  adopt({ ...before, ...patch });
+  if (!waiting.length) confirmed = S.settings;
+  const change: WaitingChange = { patch, owner: storageOwner() };
+  const mine = (): boolean => storageOwner() === change.owner;
+  waiting.push(change);
+  adopt({ ...S.settings, ...patch });
   rerender();
-  try {
-    adopt(await saveSettings(patch));
-  } catch (e) {
-    adopt(before);
-    rerender();
-    throw e;
-  }
-  rerender();
+  await enqueue(async () => {
+    let answer: Settings | null = null;
+    try {
+      if (mine()) answer = await saveSettings(patch);
+    } finally {
+      waiting = waiting.filter((w) => w !== change);
+      if (mine()) {
+        showConfirmed(answer ?? confirmed);
+        rerender();
+      }
+    }
+  });
 }
 
-/** Restores theme, UI language, auto-advance and answer effects to their defaults (the question language is kept). */
+/**
+ * Restores theme, UI language, auto-advance and answer effects to their defaults (the question language is kept). It waits for
+ * the changes made before it.
+ */
 export async function resetSettings(rerender: () => void): Promise<void> {
-  adopt(await apiResetSettings());
-  rerender();
+  const owner = storageOwner();
+  await enqueue(async () => {
+    if (storageOwner() !== owner) return;
+    const answer = await apiResetSettings();
+    if (storageOwner() !== owner) return;
+    showConfirmed(answer);
+    rerender();
+  });
 }
 
 /**
@@ -96,7 +142,7 @@ export async function migrateBrowserQuestionLang(): Promise<void> {
   }
   if (local !== 'zh' && local !== 'en' && local !== 'ja') return;
   try {
-    if (local !== S.settings.questionLang && S.settings.questionLang === DEFAULT_SETTINGS.questionLang) adopt(await saveSettings({ questionLang: local }));
+    if (local !== S.settings.questionLang && S.settings.questionLang === DEFAULT_SETTINGS.questionLang) await updateSettings({ questionLang: local }, () => {});
     localStorage.removeItem(paths.lang);
   } catch {
     /* try again next time */

@@ -8,6 +8,7 @@
 //! sheet name that had to be changed for Excel (its questions then get new ids on a re-import).
 use super::{xml_text, ExportBank, ExportError, Langs};
 use crate::models::{Answer, Kind, Question, Zh};
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io::{Cursor, Write};
 use zip::write::SimpleFileOptions;
@@ -283,7 +284,33 @@ fn col_letter(i: usize) -> char {
     char::from(b'A' + u8::try_from(i.min(25)).unwrap_or(25))
 }
 
-/// One cell, cut to Excel's limit (`cut` is set when a cell had to be shortened). Empty cells are left out.
+/// `text` with the `_` of every literal `_xHHHH_` (four hex digits) written as `_x005F_`: Excel and the importer would
+/// decode it otherwise. Every `_` is looked at on its own, because one can end a pattern and start the next.
+fn escape_literal(text: &str) -> Cow<'_, str> {
+    let is_pattern = |s: &str| {
+        let b = s.as_bytes();
+        b.len() >= 7
+            && b.starts_with(b"_x")
+            && b.get(2..6)
+                .is_some_and(|d| d.iter().all(u8::is_ascii_hexdigit))
+            && b.get(6) == Some(&b'_')
+    };
+    if !text.contains("_x") {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len() + 16);
+    for (i, c) in text.char_indices() {
+        if c == '_' && text.get(i..).is_some_and(is_pattern) {
+            out.push_str("_x005F_");
+        } else {
+            out.push(c);
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// One cell, cut to Excel's limit (`cut` is set when a cell had to be shortened; the limit counts the text before it is
+/// escaped). Empty cells are left out.
 fn cell_xml(col: usize, row: usize, text: &str, cut: &mut bool) -> String {
     if text.is_empty() {
         return String::new();
@@ -297,7 +324,7 @@ fn cell_xml(col: usize, row: usize, text: &str, cut: &mut bool) -> String {
     format!(
         r#"<c r="{}{row}" t="inlineStr" s="1"><is><t xml:space="preserve">{}</t></is></c>"#,
         col_letter(col),
-        xml_text(text)
+        xml_text(&escape_literal(text))
     )
 }
 

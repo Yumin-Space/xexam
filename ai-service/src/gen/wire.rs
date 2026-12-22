@@ -408,8 +408,17 @@ pub fn parse_create(bytes: &[u8]) -> Result<CreateReply, WireError> {
     }
 }
 
+/// The bank `/internal/ai/gen/lookup` found for a job key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundBank {
+    pub bank_id: i64,
+    pub name: String,
+    /// The number of questions really saved; `None` when the backend does not know it (it then answers 0)
+    pub made: Option<i64>,
+}
+
 /// A good `/internal/ai/gen/lookup` answer (API-I4): the bank of a job key, if any.
-pub fn parse_lookup(bytes: &[u8]) -> Result<Option<CreateReply>, WireError> {
+pub fn parse_lookup(bytes: &[u8]) -> Result<Option<FoundBank>, WireError> {
     let m = ok_object(bytes)?;
     match m.get("bank") {
         Some(Value::Null) => Ok(None),
@@ -417,10 +426,10 @@ pub fn parse_lookup(bytes: &[u8]) -> Result<Option<CreateReply>, WireError> {
             b.get("id").and_then(Value::as_i64),
             b.get("name").and_then(Value::as_str),
         ) {
-            (Some(bank_id), Some(name)) => Ok(Some(CreateReply {
+            (Some(bank_id), Some(name)) => Ok(Some(FoundBank {
                 bank_id,
                 name: name.to_string(),
-                created: false,
+                made: b.get("made").and_then(Value::as_i64).filter(|n| *n > 0),
             })),
             _ => Err(WireError::Unreadable),
         },
@@ -612,7 +621,16 @@ mod tests {
         ))
         .expect("ok")
         .expect("bank");
-        assert_eq!(l.bank_id, 4);
+        assert_eq!((l.bank_id, l.made), (4, Some(20)));
+        for bank in [
+            json!({"id": 4, "name": "x"}),
+            json!({"id": 4, "name": "x", "made": 0, "goal": 0}),
+        ] {
+            let l = parse_lookup(&b(json!({"ok": true, "bank": bank})))
+                .expect("ok")
+                .expect("bank");
+            assert_eq!(l.made, None);
+        }
         assert_eq!(
             parse_lookup(&b(json!({"ok": true}))),
             Err(WireError::Unreadable)

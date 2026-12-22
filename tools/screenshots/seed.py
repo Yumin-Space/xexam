@@ -19,6 +19,7 @@ categorize(admin)      (v3.1) creates the two made-up bank categories `Science` 
                        (holding Kitchen basics) and moves the two demo banks into them; idempotent. prepare() calls it right after
                        the two imports, so alex (granted General knowledge only) sees only `Science`; any other bank stays
                        uncategorised (the walk's 51-question bank).
+open_board(base, cookie)  (v3.5) before each Home image: five open questions, so the most-missed board has its five places.
 seed_exams(base, cookie)  three earlier exams of the administrator, so the records pages look used.
 
 ai_chat(base, cookie, text, lang)  one AI chat through the API, answered in `lang` (en, zh or ja: the Settings language
@@ -226,7 +227,6 @@ def prepare(base, banks, stub_base, board=False):
 
     # Two practice records of the administrator (the exams come from seed_exams and from the exam scene itself)
     bank = admin.call('/api/bank')['questions'][:6]
-    # v2.6: five different questions are wrong at least once, so the most-missed board of the Home shows all five places
     for wrong, seconds in (({0, 1, 2, 3, 4}, 240), ({0, 1, 2}, 205)):
         admin.call('/api/attempt', {'results': _results(bank, wrong), 'sheets': sorted({q['sheet'] for q in bank}),
                                     'mode': 'all', 'seconds': seconds, 'kind': 'practice'})
@@ -382,6 +382,20 @@ def seed_exams(base, cookie):
     for wrong, seconds in (({1, 5, 8}, 512), ({1, 8}, 455), ({8}, 401)):
         admin.call('/api/attempt', {'results': _results(bank, wrong), 'sheets': sorted({q['sheet'] for q in bank}),
                                     'mode': 'all', 'seconds': seconds, 'kind': 'exam'})
+
+
+def open_board(base, cookie):
+    """(v3.5) Five open questions in the first bank, so Home's most-missed board (questions not answered right twice in a row
+    since, the bank practised last) shows all five places whatever the scenes answered before; the record is deleted again."""
+    s = Session(base)
+    s.cookie[COOKIE] = cookie
+    qs = s.call('/api/bank')['questions']
+    first = min(q['bank'] for q in qs)
+    qs = [q for q in qs if q['bank'] == first][:6]
+    before = record_ids(base, cookie)
+    s.call('/api/attempt', {'results': _results(qs, {0, 1, 2, 3, 4}), 'sheets': sorted({q['sheet'] for q in qs}),
+                            'mode': 'all', 'seconds': 120, 'kind': 'practice'})
+    delete_records(base, cookie, record_ids(base, cookie) - before)
 
 
 def record_ids(base, cookie):

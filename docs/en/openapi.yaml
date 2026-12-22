@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Xexam API
-  version: "3.4"
+  version: "3.5"
   description: |
     The REST API of Xexam. The endpoints that existed in the legacy Python implementation behave as it did, and the Rust
     backend stays consistent with it (172 golden responses compared item by item, see tests/baseline/). The intentional
@@ -131,7 +131,7 @@ paths:
       security: []
       description: |
         Sets two cookies: `xexam_session=<token>; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000` (30 days, sliding; a new
-        random token on every sign-in; at most 20 sessions per user) and the known-browser cookie
+        random token on every sign-in; at most 20 sessions per user: a sign-in beyond that ends the other sessions that would expire first, the new one always stays (v3.5)) and the known-browser cookie
         `xexam_device=<tag>; HttpOnly; SameSite=Strict; Path=/api/auth; Max-Age=34560000` (400 days). Both get `Secure` only when
         the request's `Origin` is `https://…` or `XEXAM_COOKIE_SECURE=1`. The username is trimmed and compared ignoring case.
 
@@ -426,6 +426,12 @@ paths:
         stops an answer being written for the user within about 2 s; their AI data is kept). `banks` replaces the chosen
         banks; `"banks": "all"` (every bank that exists now) also sets `newBanks: true` unless `newBanks` is given. `banks`,
         `newBanks` and `canManageBanks` are kept across role changes (they matter only for plain users). Every check runs in the same transaction as the write.
+        (v3.5) `addBanks` and `removeBanks` change single banks instead of the whole list: the result is the banks the user has
+        at the moment of the save, plus `addBanks`, minus `removeBanks`, so a bank granted meanwhile stays; `newBanks` is not
+        changed by them. A `removeBanks` id that is gone or not assigned is ignored. 400 `请求的格式不对。` together with
+        `banks` (even an empty list), for the same id in both lists, or for anything but a list of integers; 400
+        `选择的题库中有不存在的（可能已被删除），请刷新页面后再试。` for an unknown bank in `addBanks` or an id below 1 in either list.
+        Nothing is written then, the other fields included. POST /api/users/create does not have them.
         400 as for create (`disabled` not a boolean, `id` missing or not an integer → `请求的格式不对。`).
         409: `不能对自己的账户做这个操作。` (disabling yourself or changing your own role), `至少要保留一个启用的管理员。` (no
         enabled administrator would remain), `这个用户名已经有人用了。`.
@@ -576,13 +582,16 @@ paths:
       description: |
         Read only; nothing is written. `ranking` is all-time and comes from the per-question statistics: enabled users with at least
         one answer, administrators included, every bank, ordered by correct answers descending, then answers ascending, then user id.
-        `top` holds at most 3 entries and `me` (always present) the caller's own position. A user's `name` is decided on the server
+        `top` holds at most 5 entries (v3.2; 3 before) and `me` (always present) the caller's own position. A user's `name` is decided on the server
         for every viewer: (v2.6) a user's display name when set, as it is; otherwise the caller's own row has the full login
         (`self: true`) and another user's login is shown in full unless it is an e-mail address, and then only a masked local part
         is sent. The domain, the user id and an e-mail address are never sent. (v2.6) `wrongTop` replaces `popular`: the caller's
-        own questions with at least one wrong answer (all time, the caller's own statistics only), active questions in the banks the
-        caller may see, at most 5, ordered by wrong answers descending, then correct ascending, then attempts descending, then bank
-        and position. Only question ids and counts leave; the page reads the stems from /api/bank.
+        own most missed questions, from the caller's own statistics only, active questions in the banks the caller may see. (v3.5)
+        `banks` has one list for every bank in which the caller has answered an active question, the bank answered last first. A
+        question is on its bank's list while it has at least one wrong answer and fewer than two correct answers in a row since
+        (`masterStreak`); at most 5 per bank, ordered by wrong answers descending, then correct ascending, then attempts
+        descending, then position. `items` repeats the first bank's list (up to v3.4: one list over all banks, of every question
+        with a wrong answer). Only question ids and counts leave; the page reads the stems from /api/bank.
       responses:
         "200":
           description: OK
@@ -930,6 +939,9 @@ paths:
         An administrator deletes any bank, and `withRecords` removes the study data of every user. (v0.7) A bank manager deletes
         only the banks they own (403 `这个题库不是你上传的，只能更新或删除你自己上传的题库。` otherwise, nothing written), and
         `withRecords` removes only their own study data.
+
+        (v3.5) `slim: true` leaves `bank`, the whole question library, out of the answer; a caller that deletes several banks
+        reads GET /api/bank once at the end.
       requestBody:
         required: true
         content:
@@ -940,6 +952,7 @@ paths:
               properties:
                 id: { type: integer, description: "Must be an integer (a boolean is not)" }
                 withRecords: { type: boolean, default: false }
+                slim: { type: boolean, default: false, description: "(v3.5) true = no `bank` in the answer" }
       responses:
         "200":
           description: The banks, the questions and the study records after the deletion, as the caller sees them
@@ -947,13 +960,13 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [banks, bank, progress]
+                required: [banks, progress]
                 properties:
                   banks: { type: array, items: { $ref: "#/components/schemas/BankSummary" } }
-                  bank: { $ref: "#/components/schemas/Bank" }
+                  bank: { allOf: [{ $ref: "#/components/schemas/Bank" }], description: "Always there unless `slim` is true (v3.5)" }
                   progress: { $ref: "#/components/schemas/Progress" }
         "400":
-          description: "`id` missing / not an integer, or `withRecords` not a boolean: `请求的格式不对。`"
+          description: "`id` missing / not an integer, or `withRecords` or `slim` not a boolean (nothing is deleted): `请求的格式不对。`"
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -2060,6 +2073,9 @@ paths:
         (v1.9) Every job object (this route, `/api/ai/admin/gen` and the import answers) has `"waiting": bool`: true only while the
         job is queued or running AND waiting for the provider's quota (pacing or a 429 delay). A provider's daily quota stops the
         job with the job error `ai.gen.providerDaily` (not charged).
+        (v3.5) In the phase `saving` an unanswered save is tried again for up to 2 minutes before the job fails with
+        `ai.gen.save`. A job that was saving when ai-service stopped is looked up at the next start for up to 10 minutes: it
+        ends as done, with the real number of questions in `made`, or as `ai.gen.interrupted` (not charged).
       responses:
         "200": { description: OK }
         "401": { $ref: "#/components/responses/AiSignIn" }
@@ -2230,9 +2246,10 @@ paths:
       tags: [banks]
       summary: "(v1.1) Delete some sheets of a manageable bank (not AI banks, not all sheets)"
       description: |
-        Body `{"id": <bank id>, "sheets": ["…"], "withRecords": true or false}`. 404 `MSG_BANK_NOT_FOUND` for a missing,
+        Body `{"id": <bank id>, "sheets": ["…"], "withRecords": true or false, "slim": true or false}` (the two flags may be
+        left out = false). 404 `MSG_BANK_NOT_FOUND` for a missing,
         not manageable or unknown sheet; 400 `MSG_SHEETS_ALL` when every sheet is named; 400 `MSG_AI_BANK_SHEETS` for an
-        AI bank. Answers like /api/banks/delete.
+        AI bank. Answers like /api/banks/delete; (v3.5) `slim: true` leaves `bank` out here too.
       x-access: BankManager
       responses:
         "200": { description: OK }
@@ -2803,7 +2820,8 @@ paths:
       x-access: Admin
       description: |
         Entries newest first, keyset paging: `next` is passed as `before`, `newest` as `after`. `ip` and `location` are null while the
-        sign-in info eye is closed (hidden, not deleted). Not logged and does not keep a session alive. `page.view` rows only with `group=visit` or
+        sign-in info eye is closed (hidden, not deleted). `location.country` is a two-letter code, or the country name (up to 64
+        characters) when the location lookup gives no code. Not logged and does not keep a session alive. `page.view` rows only with `group=visit` or
         `action=page.view`.
       parameters:
         - { name: before, in: query, schema: { type: integer } }
@@ -4595,6 +4613,8 @@ components:
         role: { type: string, enum: [admin, user] }
         disabled: { type: boolean }
         banks: { $ref: "#/components/schemas/BankAccess" }
+        addBanks: { type: array, items: { type: integer, minimum: 1 }, description: "(v3.5) Banks to add to the list the user has at the moment of the save; not together with `banks`" }
+        removeBanks: { type: array, items: { type: integer, minimum: 1 }, description: "(v3.5) Banks to take from that list; not together with `banks`, no id that is also in `addBanks`" }
         newBanks: { type: boolean, description: "(v0.7) Include banks imported later" }
         canManageBanks: { type: boolean, description: "(v0.7)" }
         canDownloadBanks: { type: boolean, description: "(v1.6)" }
@@ -4776,13 +4796,22 @@ components:
           required: [users, top, me]
           properties:
             users: { type: integer, minimum: 0, description: "The number of ranked users (enabled, at least one answer)" }
-            top: { type: array, maxItems: 3, items: { $ref: "#/components/schemas/RankEntry" } }
+            top: { type: array, maxItems: 5, items: { $ref: "#/components/schemas/RankEntry" }, description: "(v3.2) At most 5; 3 before" }
             me: { $ref: "#/components/schemas/RankMe" }
         wrongTop:
           type: object
-          required: [items]
+          required: [items, banks]
           properties:
-            items: { type: array, maxItems: 5, items: { $ref: "#/components/schemas/WrongItem" } }
+            items: { type: array, maxItems: 5, items: { $ref: "#/components/schemas/WrongItem" }, description: "The list of the first bank of `banks`; empty without one. (Up to v3.4: one list over all banks)" }
+            banks:
+              type: array
+              description: "(v3.5) One entry per bank in which the caller has answered an active question, the bank answered last first"
+              items:
+                type: object
+                required: [bankId, items]
+                properties:
+                  bankId: { type: integer }
+                  items: { type: array, maxItems: 5, items: { $ref: "#/components/schemas/WrongItem" }, description: "The most missed questions of this bank that are still in the wrong-answer notebook; empty when none is" }
     Progress:
       type: object
       required: [version, questions, history, masterStreak]
@@ -5180,7 +5209,8 @@ components:
             ai.notRetryable, ai.hintLeak (stream only), ai.noWrong, ai.noUsable, ai.noDetail, ai.badRequest, ai.memoryLimit, ai.memoryTooLong, ai.notVerified, ai.keyProblem, ai.badUrl, ai.badKey,
             ai.headerClash, ai.keyMissing, ai.keyReenter, ai.modelMissing, ai.badRetention, ai.limitRange, ai.limitOrder, ai.connectionOff (409, v1.9), ai.gen.providerDaily (a job error, v1.9), ai.callLimit (429, v1.0), ai.interrupted (stored
             only), ai.up.auth, ai.up.quota, ai.up.notFound, ai.up.rateLimit, ai.up.overloaded, ai.up.server, ai.up.badRequest,
-            ai.up.timeout, ai.up.connect, ai.up.protocol, ai.up.refused, ai.up.tooLong (stream only)
+            ai.up.timeout, ai.up.connect, ai.up.protocol, ai.up.refused, ai.up.tooLong (stream only). (v3.5) A hint, analysis
+            or summary that ends without any text is ai.up.protocol, or ai.up.tooLong when the length limit was used up first.
         field: { type: string, description: "apiKey or gatewayKey; for ai.limitRange and ai.limitOrder the limit's key" }
         limit: { type: integer, description: "The limit in effect (ai.tooLong 16000, ai.messageLimit, ai.chatLimit, ai.memoryLimit, ai.memoryTooLong; ai.callLimit: the value of the cap)" }
         cap: { type: string, enum: [minute, hour, day], description: "(v1.0) ai.callLimit only: the cap that frees last" }
@@ -5478,9 +5508,9 @@ components:
         chats: { type: integer }
         messages: { type: integer }
         memories: { type: integer }
-        lastUsedAt: { type: integer, nullable: true }
-        tokensIn: { type: integer, description: All time }
-        tokensOut: { type: integer, description: All time }
+        lastUsedAt: { type: integer, nullable: true, description: "The last AI call of the user; since v3.5 bank generation and file import included" }
+        tokensIn: { type: integer, description: "All time, every AI call of the user; since v3.5 bank generation and file import included" }
+        tokensOut: { type: integer, description: "All time, like tokensIn" }
         calls:
           type: object
           description: "(v1.0) The counted calls now (section 5.6); the same shape as in AiStatus, without caps"

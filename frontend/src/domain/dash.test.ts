@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Question } from '../types/api.ts';
 import {
-  BOARD_H_PHONE, BOARD_H_WIDE, boardLayout, detailId, greetName, labelWidth, LABEL_SIZES, NUM1_PX, NUM_PX, PODIUM_ORDER, podiumOrder,
-  rankNote, togglePin, wrongRows, type Box2,
+  BOARD_H_PHONE, BOARD_H_WIDE, boardBank, boardLayout, detailId, greetName, labelWidth, LABEL_SIZES, NUM1_PX, NUM_PX, PODIUM_ORDER, podiumOrder,
+  rankNote, togglePin, wrongBanks, wrongRows, type Box2,
 } from './dash.ts';
 
 test('greetName: the display name when set, else the local part of the login', () => {
@@ -55,6 +55,29 @@ test('wrongRows keeps at most five places and is empty without a loaded bank', (
   const many = Array.from({ length: 8 }, () => ({ questionId: 'q3', bankId: 2, wrong: 1, attempts: 1 }));
   assert.equal(wrongRows(many, bank, 'en').length, 5);
   assert.deepEqual(wrongRows([{ questionId: 'q1', bankId: 1, wrong: 1, attempts: 1 }], null, 'en'), []);
+});
+
+const item = (questionId: string, bankId: number) => ({ questionId, bankId, wrong: 1, attempts: 1 });
+
+test('wrongBanks: the server\'s boards as sent; the one mixed list of an older server is split by bank', () => {
+  const banks = [{ bankId: 2, items: [item('q2', 2)] }, { bankId: 1, items: [] }];
+  assert.equal(wrongBanks({ items: banks[0]!.items, banks }), banks);
+  assert.deepEqual(wrongBanks({ items: [item('q2', 2), item('q1', 1), item('q3', 2)] }), [
+    { bankId: 2, items: [item('q2', 2), item('q3', 2)] }, { bankId: 1, items: [item('q1', 1)] },
+  ]);
+  assert.deepEqual(wrongBanks({ items: [] }), []);
+});
+
+test('boardBank: the latest practised bank unless another is chosen; the choice ends when the latest or the chosen bank changes', () => {
+  const list = (...ids: number[]) => ids.map((bankId) => ({ bankId, items: [] }));
+  assert.equal(boardBank([], null), null);
+  assert.equal(boardBank([], { bankId: 1, latest: 1 }), null);
+  assert.equal(boardBank(list(3, 1, 2), null)?.bankId, 3);
+  assert.equal(boardBank(list(3, 1, 2), { bankId: 2, latest: 3 })?.bankId, 2);
+  // practised another bank since
+  assert.equal(boardBank(list(1, 3, 2), { bankId: 2, latest: 3 })?.bankId, 1);
+  // the chosen bank is gone
+  assert.equal(boardBank(list(3, 1), { bankId: 2, latest: 3 })?.bankId, 3);
 });
 
 test('podiumOrder stands the places 4, 2, 1, 3, 5 and leaves no gap for missing ones', () => {

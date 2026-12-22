@@ -23,6 +23,8 @@ export const paths = {
 
 /** The unfinished exam of one user */
 export const sessionKey = (userId: number): string => `xexam.u${userId}.session.v1`;
+/** v3.5: finished exams / practices of one user that still have to be sent (unsent-results.ts) */
+export const unsentKey = (userId: number): string => `xexam.u${userId}.unsent.v1`;
 /** Whether the answer sheet of the practice / exam page is expanded on phones (QZ-5): per user and browser */
 export const sheetOpenKey = (userId: number): string => `xexam.u${userId}.sheetOpen.v1`;
 /** v3.1: the setup guide's test notification of one user on this browser: '1' = sent, '2' = confirmed as arrived */

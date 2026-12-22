@@ -14,7 +14,7 @@ use crate::gen::prompt::Prompt;
 use crate::gen::run::{FailCode, JobLimits, Outcome, Run};
 use crate::gen::runner::{
     create_bank, drive, fail_job, log_failed, random_bytes, run_detail, static_up_code,
-    wait_for_place, CallOpts, CallResult, Ctx, Stop, StopWhy,
+    wait_for_place, CallOpts, CallResult, CreateStop, Ctx, Stop, StopWhy,
 };
 use crate::gen::Composition;
 use crate::identity::Identity;
@@ -107,6 +107,44 @@ fn static_code(code: &str) -> &'static str {
         }
     }
     "ai.import.corrupt"
+}
+
+/// What the end of the confirm wait found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaitOver {
+    /// No confirm in time: the job is cancelled now
+    Expired,
+    /// The confirm was written just before the time ran out: the job goes on
+    Confirmed,
+    /// Cancelled or removed meanwhile
+    Gone,
+}
+
+/// The confirm wait is over: a job still in `confirm` ends as cancelled, not charged, with one unseen card
+/// (compare-and-set on the phase).
+fn wait_over(tx: &rusqlite::Transaction, task: i64, now: i64) -> rusqlite::Result<WaitOver> {
+    let Some(row) = jobs::get(tx, task)?.filter(|r| r.active()) else {
+        return Ok(WaitOver::Gone);
+    };
+    match row.phase.as_deref() {
+        Some("confirm") => {
+            jobs::finish(
+                tx,
+                task,
+                &End {
+                    state: "cancelled",
+                    error: Some("ai.import.expired"),
+                    charged: false,
+                    result: None,
+                    seen: false,
+                },
+                now,
+            )?;
+            Ok(WaitOver::Expired)
+        }
+        Some("writing") => Ok(WaitOver::Confirmed),
+        _ => Ok(WaitOver::Gone),
+    }
 }
 
 async fn run_import(
@@ -258,37 +296,29 @@ async fn run_import(
         return;
     };
     let mut shutdown = app.0.shutdown.clone();
+    // in this order: a confirm that is ready together with the timer wins
     let confirmed_at = tokio::select! {
-        _ = confirm.notified() => Instant::now(),
+        biased;
         _ = crate::gen::runner::cancelled(&mut cancel) => return,
         _ = crate::gen::runner::shut(&mut shutdown) => return,
-        _ = tokio::time::sleep(Duration::from_secs(confirm_secs)) => {
-            // no confirm in time: cancelled, not charged, one unseen card (compare-and-set on the phase)
-            let now = unix_now();
-            let n = app
-                .0
-                .store
-                .write(|tx| -> rusqlite::Result<usize> {
-                    let phase: Option<String> = tx
-                        .query_row("SELECT phase FROM tasks WHERE id = ?1", [job.task], |r| r.get(0))
-                        .ok()
-                        .flatten();
-                    if phase.as_deref() != Some("confirm") {
-                        return Ok(0);
-                    }
-                    jobs::finish(
-                        tx,
-                        job.task,
-                        &End { state: "cancelled", error: Some("ai.import.expired"), charged: false, result: None, seen: false },
-                        now,
-                    )
-                })
-                .unwrap_or(0);
-            if n > 0 {
-                tracing::info!("user {:?} AI file import expired without a confirm", job.who.username);
+        _ = confirm.notified() => Instant::now(),
+        _ = tokio::time::sleep(Duration::from_secs(confirm_secs)) => loop {
+            match app.0.store.write(|tx| wait_over(tx, job.task, unix_now())) {
+                Ok(WaitOver::Expired) => {
+                    tracing::info!("user {:?} AI file import expired without a confirm", job.who.username);
+                    return;
+                }
+                Ok(WaitOver::Confirmed) => break Instant::now(),
+                Ok(WaitOver::Gone) => return,
+                Err(e) => tracing::warn!("could not end the wait of an AI file import, trying again: {e}"),
             }
-            return;
-        }
+            // a row left in `confirm` without a runner would block its user
+            tokio::select! {
+                _ = crate::gen::runner::cancelled(&mut cancel) => return,
+                _ = crate::gen::runner::shut(&mut shutdown) => return,
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+            }
+        },
     };
     // The name typed at the confirm step (A-OWNER-57) is in the payload by now
     if let Ok(Some(row)) = app.0.store.read(|c| jobs::get(c, job.task)) {
@@ -579,7 +609,8 @@ async fn run_import(
                 );
             }
         }
-        Err(code) => finish_failed(&app, &job, code, None, calls as i64),
+        Err(CreateStop::Shutdown) => {}
+        Err(CreateStop::Fail(code)) => finish_failed(&app, &job, code, None, calls as i64),
     }
 }
 

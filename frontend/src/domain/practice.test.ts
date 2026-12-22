@@ -1,10 +1,12 @@
 // Practice mode (v0.6.5): checking single / multiple-choice / hotspot questions, locking, the answer-sheet marks and the
 // results saved when a practice (or an exam) is finished. Made-up questions only.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { kindOf } from './attempt.ts';
-import { barSlots, canCheck, finalResults, isLocked, listNumbers, openCount, openNumbers, practiceCounts, practiceMark, sheetMatches, type BarInput } from './practice.ts';
+import { barSlots, canCheck, dialogOpenNumbers, finalResults, isLocked, listNumbers, openCount, openNumbers, practiceCounts, practiceMark, sheetFilterOf, sheetMatches, type BarInput } from './practice.ts';
 import type { Answer } from './grading.ts';
+import quizTexts from '../i18n/catalog/quiz.ts';
 import type { Question } from '../types/api.ts';
 
 type Q = Pick<Question, 'id' | 'kind' | 'items' | 'answer'>;
@@ -161,6 +163,31 @@ test('openNumbers lists the 1-based numbers a finish would leave open; listNumbe
   const many = Array.from({ length: 13 }, (_, i) => i + 1);
   assert.deepEqual(listNumbers(many), { shown: many.slice(0, 10), more: 3 });
   assert.deepEqual(listNumbers([4, 9]), { shown: [4, 9], more: 0 });
+});
+
+test('v3.5: the finish dialog lists the empty questions of an exam, so list + rest is the number in its title', () => {
+  const qs = [H1, ...Array.from({ length: 47 }, (_, i) => ({ ...S1, id: `n${i}` }))];
+  const part = { h: [0, null] };
+  const { shown, more } = listNumbers(dialogOpenNumbers('exam', qs, part, new Set()));
+  assert.equal(shown[0], 2, 'the partly answered no. 1 is not listed');
+  assert.equal(shown.length + more, 47);
+  // the number after the list is the rest, not the total (the Chinese text used to say otherwise)
+  assert.equal(quizTexts.zh['quiz.dlg.numsMore'].replace('{n}', String(more)), '第 {list} 题，另有 37 题');
+  // only partly answered ones left: they are named
+  assert.deepEqual(dialogOpenNumbers('exam', [H1, S1], { ...part, [S1.id]: ['A'] }, new Set()), [1]);
+  // a practice counts every unchecked question
+  assert.deepEqual(dialogOpenNumbers('practice', [H1, S1], part, new Set([S1.id])), [1]);
+  assert.deepEqual(dialogOpenNumbers('practice', [H1, S1], part, new Set()), [1, 2]);
+});
+
+test('v3.5: a filter that matches nothing any more falls back to all, before the tiles are filtered', () => {
+  assert.equal(sheetFilterOf('flag', 1), 'flag');
+  assert.equal(sheetFilterOf('flag', 0), 'all');
+  assert.equal(sheetFilterOf('all', 0), 'all');
+  // the refreshers run in the order they are registered: the chips (which reset the filter) come before the tiles
+  const page = readFileSync(new URL('../pages/quiz.ts', import.meta.url), 'utf8');
+  const reset = page.indexOf('filter = sheetFilterOf(filter,');
+  assert.ok(reset > 0 && reset < page.indexOf('tile.hidden = !sheetMatches(filter,'));
 });
 
 test('sheetMatches: each chip keeps only its tiles', () => {

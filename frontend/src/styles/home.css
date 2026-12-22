@@ -17,9 +17,10 @@
 
 /* ---------- Unfinished exam ---------- */
 /* A calm callout: a small icon on the left, title and one line of facts, the two actions on the right (under the text on phones) */
-.resume.home-resume { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 12px 12px 12px 44px; }
-.home-resume .rs-ico { position: absolute; left: 16px; top: 14px; width: 18px; height: 18px; color: var(--print); }
-.home-resume .rs-text { flex: 1 1 18em; min-width: 0; }
+.resume.home-resume { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 12px 12px 12px 44px; }
+/* v3.5: placed from the text block, so it stays on the title line when taller buttons centre the row (left 16 px of the card) */
+.home-resume .rs-ico { position: absolute; left: -28px; top: 2px; width: 18px; height: 18px; color: var(--print); }
+.home-resume .rs-text { position: relative; flex: 1 1 18em; min-width: 0; }
 .home-resume h2 { font-size: 15px; font-weight: 600; margin: 0; }
 .home-resume .rs-meta { margin: 0; font-size: 13.5px; color: var(--ink2); overflow-wrap: anywhere; }
 .home-resume .rs-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; }
@@ -197,7 +198,7 @@
 }
 @media (max-width: 480px) {
   .resume.home-resume { padding: 12px 12px 12px 40px; }
-  .home-resume .rs-ico { left: 14px; }
+  .home-resume .rs-ico { left: -26px; }
   .home-go { margin: 0 -16px -18px; padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); gap: 8px 10px; }
   /* phones: the scope text and the two options share the first row, the two Start buttons the second (equal halves) */
   .home-go-btns { order: 2; width: 100%; }
@@ -334,6 +335,8 @@
   .home-go-btns { gap: 6px; grid-auto-columns: minmax(0, 1fr); }
   .home-go-btns .btn.big { min-width: 0; padding-inline: 10px; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .home-scope { flex: 1 1 0; min-width: 0; font-size: 13px; line-height: 1.3; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  /* v3.5: the text that says why a Start button is grey is never cut: a line of its own above the buttons */
+  .home-scope:is(.home-scope-warn, .home-scope-line) { flex: 1 0 100%; order: -1; white-space: normal; }
   .home-go-opts { flex-wrap: nowrap; gap: 4px 8px; font-size: 13px; }
   .home-count, .home-shuffle, .home-limit { gap: 6px; }
   .home-count input, .home-limit .home-limit-field { width: 52px; padding-inline: 6px; font-size: 14px; }
@@ -343,7 +346,7 @@
 /* v2.6 preview, blackboard mode (html[data-hand], the top-bar "Aa" switch): the Exam & practice page's own texts (titles,
    labels, buttons, the latest-result overview) in the hand-written face and its line icons hand-drawn; the bank list (bank
    and sheet names, question counts, the wrong-answer counts) and the mode counts keep the page font */
-html[data-hand] .page-home { font-family: 'Xexam Hand', var(--en); }
+html[data-hand] .page-home { font-family: 'Xexam Hand Latin', var(--en); }
 html[data-hand]:lang(zh-CN) .page-home { font-family: 'Xexam Hand', var(--zh); }
 html[data-hand]:lang(ja) .page-home { font-family: 'Xexam Hand', var(--jp); }
 html[data-hand] .page-home :is(.home-picklist, .home-sheets, .mseg-n) { font-family: var(--en); }

@@ -209,13 +209,6 @@ export function accessOf(d: AccessDraft, banks: readonly Pick<BankSummary, 'id'>
   return { banks: d.ids.filter((id) => known.has(id)), newBanks: d.later, canManageBanks: d.manage, canDownloadBanks: d.download };
 }
 
-/** Whether two settings are the same: the banks (in any order), "later" and "Manage banks" */
-export function sameAccess(a: AccessChoice, b: AccessChoice): boolean {
-  const x = [...new Set(a.banks)].sort((p, q) => p - q);
-  const y = [...new Set(b.banks)].sort((p, q) => p - q);
-  return a.newBanks === b.newBanks && a.canManageBanks === b.canManageBanks && a.canDownloadBanks === b.canDownloadBanks && x.length === y.length && x.every((v, i) => v === y[i]);
-}
-
 /** What the "Change" dialog sends, and what changed (for the toast) */
 export interface AccessChange {
   /** null: nothing changed */
@@ -229,25 +222,27 @@ export interface AccessChange {
 }
 
 /**
- * The body of POST /api/users/update for the "Change" dialog (v0.8): `{id}`, plus `banks` and `newBanks` when either
- * changed, plus `canManageBanks` and (v1.6) `canDownloadBanks` when they changed; null when nothing did.
+ * The body of POST /api/users/update for the "Change" dialog (v0.8): `{id}` plus only what changed, null when nothing did.
+ * v3.5: the banks go as the difference to `u` (`addBanks` / `removeBanks`), which the server applies to the list as it is at
+ * the save: a bank granted automatically while the dialog was open stays. Only listed `banks` count, so one deleted
+ * meanwhile is in neither list.
  */
 export function accessChange(
   u: Pick<UserRow, 'id' | 'banks' | 'newBanks' | 'canManageBanks' | 'canDownloadBanks'>, d: AccessDraft, banks: readonly Pick<BankSummary, 'id'>[],
 ): AccessChange {
   const next = accessOf(d, banks);
-  const banksChanged = !sameAccess(
-    { ...next, canManageBanks: false, canDownloadBanks: false },
-    { banks: u.banks, newBanks: u.newBanks, canManageBanks: false, canDownloadBanks: false },
-  );
+  const base = accessOf(draftOf(u.banks, u.newBanks), banks);
+  const addBanks = next.banks.filter((id) => !base.banks.includes(id));
+  const removeBanks = base.banks.filter((id) => !next.banks.includes(id));
+  const laterChanged = next.newBanks !== base.newBanks;
+  const banksChanged = addBanks.length > 0 || removeBanks.length > 0 || laterChanged;
   const manageChanged = next.canManageBanks !== u.canManageBanks;
   const downloadChanged = next.canDownloadBanks !== (u.canDownloadBanks === true);
   if (!banksChanged && !manageChanged && !downloadChanged) return { body: null, banks: false, manage: false, download: false };
   const body: UserUpdate = { id: u.id };
-  if (banksChanged) {
-    body.banks = next.banks;
-    body.newBanks = next.newBanks;
-  }
+  if (addBanks.length) body.addBanks = addBanks;
+  if (removeBanks.length) body.removeBanks = removeBanks;
+  if (laterChanged) body.newBanks = next.newBanks;
   if (manageChanged) body.canManageBanks = next.canManageBanks;
   if (downloadChanged) body.canDownloadBanks = next.canDownloadBanks;
   return { body, banks: banksChanged, manage: manageChanged, download: downloadChanged };

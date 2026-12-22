@@ -199,6 +199,11 @@ export function setBankData(bank: Bank, banks: BankSummary[], categories?: BankC
   syncSelection();
 }
 
+/** v3.5: the questions without those of a deleted bank, or of some deleted sheets of it */
+export function withoutDeleted(bank: Bank, id: number, sheets?: readonly string[]): Bank {
+  return { ...bank, questions: bank.questions.filter((q) => q.bank !== id || (sheets != null && !sheets.includes(q.sheet))) };
+}
+
 /** v3.4: takes the fresh bank list a category / import call answers with (the banks page and the category picker share it) */
 export function applyBankList(r: BanksResponse): void {
   if (S.bank) setBankData(S.bank, r.banks, r.categories);

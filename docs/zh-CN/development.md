@@ -10,7 +10,7 @@
 |---|---|---|
 | Rust | 1.99.1（由 `backend/rust-toolchain.toml` 和 `ai-service/rust-toolchain.toml` 固定） | `rustup` 会自动安装。`rusqlite` 的 `bundled` 特性（以及 ai-service 里的 `ring`）需要 C 编译器（Linux：`build-essential`；Windows：MinGW gcc 或 MSVC） |
 | Node | 24 | 前端；单元测试用 Node 自带的测试运行器加 `--experimental-strip-types` |
-| Python | 3.8+ | 只用于 `tests/integration/` 里的集成脚本（带虚构的 AI 服务商 `ai_stub.py`）、`scripts/` 里的两个脚本、`tools/icons/` 里的图标工具（**只用标准库**）和 `tools/screenshots/` 里的截图工具（标准库加 `openpyxl`） |
+| Python | 3.8+ | 只用于 `tests/integration/` 里的集成脚本（带虚构的 AI 服务商 `ai_stub.py`）、`scripts/` 里的两个脚本、`tools/icons/` 里的图标工具（**只用标准库**）、`tools/screenshots/` 里的截图工具（标准库加 `openpyxl`）和 `tools/fonts/` 里的字体工具（`fonttools` 和 `brotli`） |
 | Docker | Compose v2 | 整栈检查、镜像、截图工具 |
 | Chrome 或 Chromium | 较新的任意版本 | 只用于截图工具和图标工具（第 9.1 节和第 9.2 节） |
 
@@ -224,7 +224,7 @@ python tools/phone-walk/walk.py --out <dir> --chrome <path>
 | `<component> · image build (x86\|arm64)` | 三个同名的任务：x86 的 frontend 镜像单独一个（这样 `Nginx · test` 在它就绪后就能开始），x86 的 backend 和 ai-service 镜像一个，arm64 的镜像一个。合起来：三个镜像（frontend、backend、ai-service）各自在两种架构上原生构建（x86 用 `ubuntu-latest`，arm64 用 `ubuntu-24.04-arm`，不模拟；最多 60 分钟），在 `check` 之后立即开始，与测试同时进行。每次构建都把镜像层写进 GitHub Actions 缓存，范围是 `<component>-<arch>`（例如 `backend-x86`）；然后启动镜像并检查：后端在 `/api/info` 里报告正确的架构（`x86_64` 或 `aarch64`）和 `CODE_VERSION`，前端响应 `/healthz` 并提供 `index.html`，单独运行的 ai-service 通过它的健康检查（`xexam-ai-service healthcheck`），并在 `/healthz` 里报告同样的内容 |
 | `Nginx · test (x86)` | 在 frontend 的 x86 镜像构建就绪后立即开始（不等另外两个）：用 `frontend-x86` 的缓存再构建一次 `xexam-frontend` 镜像（不再做 npm 的工作），跑 141 项 Nginx 检查 |
 | `end-to-end · test (x86)` | 在三个 x86 镜像都构建好之后：启动完整的 compose 栈（三个镜像通过合并后的 compose 文件和 `crazy-max/ghaction-github-runtime`，用同样的缓存范围 `backend-x86`、`frontend-x86`、`ai-service-x86` 构建，不再重新编译；虚构的 AI 服务商），跑 314 项端到端检查（最多 45 分钟） |
-| `<component> · image publish (x86\|arm64)` 和 `<component> · image tags` | 只有 `main`，在所有测试、镜像构建、`Nginx · test` 和 `end-to-end · test` 都通过之后：`image publish` 让三个镜像各自在原生 runner 上并行构建（amd64 用 `ubuntu-latest`，arm64 用 `ubuntu-24.04-arm`，复用镜像构建里 `<component>-<arch>` 缓存的镜像层）并按摘要推送；`image tags` 再把两者合成每个镜像一个多架构镜像，以 `latest`、`v<CODE_VERSION>` 和 `sha-<提交>` 标签发布到 Docker Hub（`docker.io/yuminspace/`，公开，`docker/docker-compose.yml` 拉取的就是它）和 ghcr.io（私有镜像副本），并在两边都核对清单和标签。需要仓库机密 `DOCKERHUB_USERNAME` 和 `DOCKERHUB_TOKEN`（变量 `DOCKERHUB_NAMESPACE` 可选）；没有它们时，会在推送任何东西之前停下 |
+| `<component> · image publish (x86\|arm64)` 和 `<component> · image tags` | 只有 `main`，在所有测试、镜像构建、`Nginx · test` 和 `end-to-end · test` 都通过之后：`image publish` 让三个镜像各自在原生 runner 上并行构建（amd64 用 `ubuntu-latest`，arm64 用 `ubuntu-24.04-arm`，复用镜像构建里 `<component>-<arch>` 缓存的镜像层）并按摘要推送；`image tags` 再把两者合成每个镜像一个多架构镜像，以 `latest`、`v<CODE_VERSION>` 和 `sha-<提交>` 标签发布到 Docker Hub（`docker.io/yuminspace/`，公开，`docker/docker-compose.yml` 拉取的就是它）和 ghcr.io（公开的镜像副本），并在两边都核对清单和标签。需要仓库机密 `DOCKERHUB_USERNAME` 和 `DOCKERHUB_TOKEN`（变量 `DOCKERHUB_NAMESPACE` 可选）；没有它们时，会在推送任何东西之前停下 |
 | `release` | 只有 `main`（在 `image tags` 之后）：建立（或更新）GitHub Release `v<CODE_VERSION>`，说明取自 `docs/en/changelog.md`（`scripts/release-notes.py`）。比 `main` 上已经记录的发布更旧的版本的运行，不会把它的 Release 标成最新版。它的最后一步记录这次发布（第 8.1 节） |
 | `phone walk · plan` | 只有 `dev`（以及其他分支上的手动运行），紧接在 `check` 之后：运行 `python3 tools/phone-walk/ci_plan.py`，把检查编号按功能（"AI chat"、"quiz and answer sheet"、"home dashboard"、"users, logs and records"、"banks and AI import"、"common checks · <页面>" 等）分组，再装箱（最长的先放，放到负载最小的 runner，优先同功能的 runner），让所有分片差不多同时结束，并在 8 到 19 之间选出预测总耗时最短的分片数（GitHub 免费套餐同时最多跑 20 个任务）。比目标长的功能组按检查编号拆开，仍然更长的单个检查或页面按主题拆开（`--themes light` / `--themes dark`，两个分片）。输出就是下一个任务的矩阵（`fromJSON`），计划表写进任务摘要，计划本身存为构件 `walkplan`。每个已知的检查编号恰好在一个分片里（计划在被接受前会校验）；耗时未知的编号用默认估计值，包含 "other checks" 的分片是兜底分片（对其他所有分片的编号做 `--skip`），所以不会漏掉任何检查 |
 | `phone walk · <分片名>` | 只有 `dev`（以及在 `main` 以外的分支上手动启动的运行）；`main` 和拉取请求都不运行。只有这次运行的**所有**测试和镜像构建（三个测试任务、两种架构的三个镜像构建、`Nginx · test` 和 `end-to-end · test`）都通过后才开始。计划里每个分片一个任务（每个最多 60 分钟，以功能命名，例如 `phone walk · AI chat · history drawer`），每个任务用自己的 `--only` / `--pages` / `--skip` / `--themes` 运行 `tools/phone-walk/walk.py --full`（第 5.1 节），并且**三个进程同时跑，每种语言一个**（`--langs zh`、`en`、`ja`；各有自己的栈（随机的容器名和空闲端口）、自己的 Vite 构建文件夹和 Chrome 配置目录，错开 10 秒启动；输出行带 `[zh]` / `[en]` / `[ja]` 前缀）；随后 `ci_plan.py --merge` 为这个分片写出一份 `report.json`。每个分片从镜像构建的缓存（范围 `backend-x86` 和 `ai-service-x86`，只读，不再编译）加载 backend 和 ai-service 的 x86 镜像，并通过 `XEXAM_WALK_BACKEND_IMAGE` 和 `XEXAM_WALK_AI_IMAGE` 交给走查；它安装 CJK 和 emoji 字体，使用 runner 自带的 Chrome，并以 `TZ=UTC` 运行。输出文件夹作为构件 `walk-<分片名>`（`report.json` 和截图，保留 7 天；`walkreport-<分片名>--attempt-<n>` 只含 `report.json`；重跑后汇总读取每个分片最新的一次）上传。有走查进程以退出码 1（有 P1 检查失败）结束，或没有留下报告时，这个任务失败 |
@@ -269,6 +269,10 @@ README 和文档里的图片（`docs/<lang>/screenshots`，每种语言 30 张�
 ### 9.2 图标
 
 程序的图标（页头的标志、浏览器标签页、手机主屏幕、README）放在 `frontend/public/`：`icon.svg`、`icon-32.png`、`icon-192.png`、`icon-512.png` 和 `apple-touch-icon.png`（180 × 180，没有透明的圆角，因为 iOS 会自己把它们变圆）。`python3 -I tools/icons/make_icons.py <源.svg>` 从一个源 SVG 写出全部五个文件：它用无头 Chrome（`tools/screenshots/browser.py` 的 DevTools 客户端）画出 PNG，再用纯 Python 重新编码，只保留 IHDR、IDAT 和 IEND 块，所以它们不带元数据，输出只取决于像素。它打印每个文件的 SHA-256，重复运行结果不变。
+
+### 9.3 手写字体
+
+`python3 tools/fonts/subset_hand_font.py`（需要 `pip install fonttools brotli`）把 `tools/fonts/xiaolai-hand.woff2` 拆成 `frontend/src/assets/fonts/` 里的四个 `xiaolai-hand-*.woff2`，并写出 `frontend/src/styles/hand-font.css`；这些文件不要手改。如果 `frontend/src/domain/hand-font.test.ts` 失败并指出某个字，说明界面文字用了还不在界面字体文件里的汉字：重新运行这个脚本，并提交这五个文件。源文件不随程序发布。
 
 ## 10. 版本、更新日志和许可证
 

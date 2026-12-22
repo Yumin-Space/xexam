@@ -122,8 +122,8 @@ export function resumeCard(): HTMLElement | null {
   // TL-6: a timed exam shows the time left instead of the time used; a session whose time ran out can only be submitted
   const timed = practice ? { left: null, timeUp: false } : resumeView(sv.timed, sv.elapsed);
   return h('section', { class: 'resume home-resume', 'aria-labelledby': 'home-resume-h' },
-    icon(ICON_RESUME, 'ico rs-ico'),
     h('div', { class: 'rs-text', title: detail },
+      icon(ICON_RESUME, 'ico rs-ico'),
       h('div', { class: 'rs-head' },
         h('h2', { id: 'home-resume-h' }, t(practice ? 'home.resume.titlePractice' : 'home.resume.title')),
         h('span', { class: 'rs-where num' }, t('home.resume.pos', { i: sv.idx + 1, n: sv.qs.length }))),
@@ -404,6 +404,8 @@ function startPanel(nb: Notebook): HTMLElement {
       : banks > 1 ? t('home.examOneBank', { n: banks })
         : k < n ? t('home.scopePart', { n, count: k }) : tn('home.scope', n);
     scopeText.classList.toggle('home-scope-warn', n > 0 && banks > 1);
+    // v3.5: the reason why nothing can start gets its own line on a phone held sideways (home.css), like the warning above
+    scopeText.classList.toggle('home-scope-line', n === 0);
   };
 
   // Updates everything that depends on the selection in place (no re-render: keeps focus and scroll position)

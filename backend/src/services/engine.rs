@@ -147,6 +147,10 @@ pub trait Engine: Send + Sync + 'static {
             Err(DbError::Unsupported)
         }
     }
+    /// The JSON text of [`Engine::bank_as`], the body of `GET /api/bank`.
+    fn bank_json_as(&self, v: &Viewer) -> Result<Vec<u8>, DbError> {
+        Ok(crate::database::pyjson::to_string(&self.bank_as(v)?)?.into_bytes())
+    }
     /// `GET /api/banks` as `v` sees it (visible banks only, with owners and `manageable`).
     fn banks_as(&self, v: &Viewer) -> Result<Value, DbError> {
         if v.admin {
@@ -397,6 +401,9 @@ impl Engine for RealEngine {
     }
     fn bank_as(&self, v: &Viewer) -> Result<Value, DbError> {
         self.store.bank_as(&v.scope)
+    }
+    fn bank_json_as(&self, v: &Viewer) -> Result<Vec<u8>, DbError> {
+        self.store.bank_json_as(&v.scope)
     }
     fn banks_as(&self, v: &Viewer) -> Result<Value, DbError> {
         self.store.banks_as(v)

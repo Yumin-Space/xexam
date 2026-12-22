@@ -18,7 +18,7 @@
 
 ### 拉取现成的镜像（推荐）
 
-只需要仓库 `docker/` 文件夹里的 [`docker-compose.yml`](../../docker/docker-compose.yml) 这一个文件（下载到单独的文件夹里，例如 `curl -fLO https://raw.githubusercontent.com/Yumin-Space/xexam/main/docker/docker-compose.yml`，然后在那个文件夹里运行命令）。它从 Docker Hub 拉取三个镜像（`docker.io/yuminspace/xexam-backend`、`docker.io/yuminspace/xexam-ai-service` 和 `docker.io/yuminspace/xexam-frontend`），这些镜像是公开的，所以不需要 `docker login`。同样的标签也在 `ghcr.io/yumin-space/` 上，作为私有镜像副本（用它要先 `docker login ghcr.io`，密码填一个有 `read:packages` 权限的经典令牌，即 Tokens (classic)）。
+只需要仓库 `docker/` 文件夹里的 [`docker-compose.yml`](../../docker/docker-compose.yml) 这一个文件（下载到单独的文件夹里，例如 `curl -fLO https://raw.githubusercontent.com/Yumin-Space/xexam/main/docker/docker-compose.yml`，然后在那个文件夹里运行命令）。它从 Docker Hub 拉取三个镜像（`docker.io/yuminspace/xexam-backend`、`docker.io/yuminspace/xexam-ai-service` 和 `docker.io/yuminspace/xexam-frontend`），这些镜像是公开的，所以不需要 `docker login`。同样的标签也在 `ghcr.io/yumin-space/` 上，作为公开的镜像副本（同样不用登录）。
 
 ```bash
 # 不需要 docker login：镜像在 Docker Hub 上是公开的
@@ -88,7 +88,7 @@ docker compose -f docker/docker-compose.build.yml up -d --build
 | `XEXAM_PUSH_SUBJECT` | （未设置：自动推出） | *(v3.1，后端)* 推送服务在签名头里看到的联系方式（VAPID 的 `sub`）：`mailto:…` 或 `https://…`，不含空格的可打印 ASCII，最多 200 字节，例如 `https://xexam.example.com`。未设置时：由已配置的 `https` 主机推出，否则用 `mailto:admin@localhost` 并在启动时给出警告（有些推送服务会拒绝它）。见第 3.6 节 |
 | `XEXAM_PUSH_VAPID_KEY` | （未设置：文件 `push-vapid.key`） | *(v3.1，后端)* 推送服务器的私钥：PKCS#8 密钥的 base64url，一行。未设置时：后端在第一次启动时在数据目录里创建 `push-vapid.key`。想在多台主机上用同一把密钥时设置它。值无效时会给出警告并关闭推送，绝不会退回去用文件。见第 3.6 节 |
 
-v0.9 没有新增任何变量，compose 文件也没有改动。改了 `.env` 之后运行 `docker compose up -d`（它会按需重新创建容器）。compose 文件总是传递 `XEXAM_ALLOWED_HOSTS`、`XEXAM_ALLOWED_ORIGINS`、`XEXAM_ALLOW_ANY_HOST` 和 `XEXAM_PARSE_TIMEOUT_SECS`（`.env` 里没有设置时用上面的默认值）；`TZ`、`XEXAM_SQLITE_JOURNAL`、`XEXAM_COOKIE_SECURE`、`XEXAM_LOG` 和 `XEXAM_INTERNAL_TOKEN` 传给后端，`TZ`、`XEXAM_AI_SECRET_KEY`、`XEXAM_INTERNAL_TOKEN`、`XEXAM_AI_LOG`、`XEXAM_AI_SQLITE_JOURNAL` 和 `XEXAM_AI_USER_AGENT_NAME` 传给 ai-service，都只在 `.env` 里设置了时才传递（像 `XEXAM_LOG=` 这样后面什么都没写的一行，会作为空值传递）。Host / Origin 的设置也适用于 AI 路由：Nginx 转发每个 AI 请求之前，后端都会先检查它。`XEXAM_BIND` 由 Compose 自己用来发布端口。`xexam-backend --help` 和 `xexam-ai-service --help` 分别列出各自读取的所有变量。
+v0.9 没有新增任何变量，compose 文件也没有改动。改了 `.env` 之后运行 `docker compose up -d`（它会按需重新创建容器）。compose 文件总是传递 `XEXAM_ALLOWED_HOSTS`、`XEXAM_ALLOWED_ORIGINS`、`XEXAM_ALLOW_ANY_HOST` 和 `XEXAM_PARSE_TIMEOUT_SECS`（`.env` 里没有设置时用上面的默认值）；`TZ`、`XEXAM_SQLITE_JOURNAL`、`XEXAM_COOKIE_SECURE`、`XEXAM_LOG`、`XEXAM_PUSH_SUBJECT`、`XEXAM_PUSH_VAPID_KEY` 和 `XEXAM_INTERNAL_TOKEN` 传给后端，`TZ`、`XEXAM_AI_SECRET_KEY`、`XEXAM_INTERNAL_TOKEN`、`XEXAM_AI_LOG`、`XEXAM_AI_SQLITE_JOURNAL` 和 `XEXAM_AI_USER_AGENT_NAME` 传给 ai-service，都只在 `.env` 里设置了时才传递（像 `XEXAM_LOG=` 这样后面什么都没写的一行，会作为空值传递）。Host / Origin 的设置也适用于 AI 路由：Nginx 转发每个 AI 请求之前，后端都会先检查它。`XEXAM_BIND` 由 Compose 自己用来发布端口。`xexam-backend --help` 和 `xexam-ai-service --help` 分别列出各自读取的所有变量。
 
 其余的变量由镜像自己设置，compose 文件不改动它们：
 
@@ -304,7 +304,7 @@ Nginx 把浏览器（或隧道）发来的 `Host` **原样**转给后端，并�
 
 - 位置：命名卷 `xexam_backend_data` → 容器里的 `/data/xexam.db`。更新、重建或删除容器都不会丢。数据库里有题库、账户、学习记录和设置。
 - 后端运行时，数据库旁边有 SQLite 的 `xexam.db-wal` 和 `xexam.db-shm`（WAL 模式，从 v0.7 起）。正常停止时，后端把所有内容复制进 `xexam.db`，并清空 `xexam.db-wal`；这两个文件可能空着留在旁边，没有害处。
-- 卷里还可能有一个 `/data/backups/` 文件夹，里面是 schema 迁移前写的副本（第 6 节）。程序永远不会删除这些文件。查看它们：`docker run --rm -v xexam_backend_data:/data alpine ls -l /data /data/backups`。
+- 卷里还可能有一个 `/data/backups/` 文件夹，里面是 schema 迁移前写的副本（第 6 节）。程序只删除没有写完的副本，以及再次失败的升级重复写出的那一份（v3.5）；其他副本一直保留，直到你自己删掉。查看它们：`docker run --rm -v xexam_backend_data:/data alpine ls -l /data /data/backups`。
 - **`push-vapid.key`**（v3.1）放在后端卷里 `xexam.db` 的旁边：推送服务器的私钥（第 3.6 节）。它**不在** `xexam.db` 里，也不在 `backups/` 里；复制整个卷会带上它，所以请像保护数据库一样保护这样的拷贝。
 - **AI 服务的数据**（v0.8）在它自己的命名卷 `xexam_ai_data` 里 → `xexam-ai-service` 容器里的 `/data`：`xexam-ai.db`（AI 设置、加密的服务商密钥、安全上限、对话、记忆、用量统计；WAL 模式，带它的 `-wal` / `-shm` 文件）和密钥文件 `secret.key`（第 3.2 节）；从 v0.9 起，它的对话里还包括 AI+ 学习功能的练习、考试和记录总结对话，其中有题目文字和 AI 的回答，卷里还会有一个文件夹 `/data/backups/`，放着 AI schema 升级前写的副本（第 6 节）。后端从不挂载它，ai-service 也从不挂载 `xexam_backend_data`。
 - **ai_auth 卷** `xexam_ai_auth` → `/link` 里只有 `internal.token`（第 3.3 节）；后端以读写方式挂载它，ai-service 以只读方式挂载。
@@ -315,18 +315,19 @@ Nginx 把浏览器（或隧道）发来的 `Host` **原样**转给后端，并�
 
 每次升级都是 `docker compose pull && docker compose up -d`（注明需要时，先换上新的 `docker-compose.yml`；升级到 v1.4 是例外：卷改名了，要先把旧数据复制过去，见下面第一项）。新的后端第一次启动时，会先往 `/data/backups/` 写一份副本，再把数据库迁移到它的 schema；副本写不出来（磁盘满、没有权限）时，它报错退出，数据库不变。Docker 会不断重启它，每次启动都再试一次；Nginx 不会启动，因为它要等后端健康。`docker compose logs backend` 里写着原因。也请先自己备份一次卷（第 5 节）：卷以外的副本更保险。
 
-ai-service 对自己的数据库也这样做：v0.9 的 ai-service 第一次启动时，会先往**AI 卷里**的 `/data/backups/` 写一份副本（`xexam-ai-schema<N>-<日期时间>.db`），再把 `xexam-ai.db` 升级到 schema 3；副本写不出来时它不启动（Xexam 的其余部分照常工作；`docker compose logs ai-service` 里写着原因）。**请为每个数据库留出大约和它一样大的可用磁盘空间**（副本是一个完整的文件），并且要知道这些副本从不清理，会保留你以后删除的东西（记录、题库、对话）：在这有关系时请自己删掉旧的。
+ai-service 对自己的数据库也这样做：v0.9 的 ai-service 第一次启动时，会先往**AI 卷里**的 `/data/backups/` 写一份副本（`xexam-ai-schema<N>-<日期时间>.db`），再把 `xexam-ai.db` 升级到 schema 3；副本写不出来时它不启动（Xexam 的其余部分照常工作；`docker compose logs ai-service` 里写着原因）。**请为每个数据库留出大约和它一样大的可用磁盘空间**（副本是一个完整的文件），并且要知道这些副本不会随时间清理（只有再次失败的升级重复写出的那一份会被删掉），会保留你以后删除的东西（记录、题库、对话）：在这有关系时请自己删掉旧的。
 
 **从 v0.6 或更早的版本升级，请先准备好六列格式的工作簿。** 从 v0.7 起只能导入六列格式，后端每次启动时都会下架所有从以前版本的三列或四列格式导入的题（题库、学习记录和统计保留）。v0.6 及更早版本的题库全都是这些格式，所以升级之后，要等每个题库都用六列格式的文件更新过，才有题可做（见 [usage.md](usage.md) 第 13.5 节）。
 
 逐步的检查清单、升级后的检查和回退见 [migration.md](migration.md)：
 
-- **从 v1.9 升级到 v2.0**（migration.md 的第 0000000 节）：`docker compose pull && docker compose up -d`，不用改 compose，也没有新变量。这是一次看不出变化的数据库整理：主数据库从 schema 10 升到 11（备份 `xexam_backend_data` 里的 `xexam-schema10-<日期时间>.db`），AI 数据库从 schema 9 升到 10（备份 `xexam_ai_data` 里的 `xexam-ai-schema9-<日期时间>.db`）。请留出约两倍主数据库大小的空闲空间；学习记录很多时第一次启动可能更久。回到 v1.9 需要恢复 AI 的副本，主数据库不用。
-- **从 v1.3（或任何更早的版本）升级到 v1.4**（见 migration.md 的第 0000 节）：**Docker 卷改名了**（`xexam_data` → `xexam_backend_data`，`xexam_link` → `xexam_ai_auth`；挂载路径和变量不变），所以只执行 `docker compose pull && docker compose up -d` 的话，Xexam 会以**空数据库**启动。换上新的 `docker-compose.yml`，然后依次执行：`docker compose pull`、`docker compose down`、`docker run --rm -v xexam_data:/from:ro -v xexam_backend_data:/to alpine sh -c 'find /to -mindepth 1 -delete && cp -a /from/. /to/'`（Portainer 里用同样的方法把 `xexam_data` 的内容复制到 `xexam_backend_data`）、`docker compose up -d`。旧卷原样保留，直到你手动删除；`xexam_link` 用不着（会新建一个令牌）。更早的版本也一样，在它自己那一项的步骤之外再做这一步。
-- **从 v1.2 到 v1.3**（migration.md 的第 000 节）：建议使用新的 `docker-compose.yml`（真实访客地址、可选的 `cloudflared` 服务）。主数据库从 schema 7 升到 8（备份 `xexam-schema7-<日期-时间>.db`），AI 数据库从 schema 6 升到 7（备份 `xexam-ai-schema6-<日期-时间>.db`）。空闲超过 24 小时的管理员需要重新登录。
-- **从 v1.0 升级到 v1.1**（见 migration.md 的第 00 节）：`docker compose pull && docker compose up -d`，compose 文件、卷和变量都不用改。主数据库从 schema 6 升到 7（备份 `xexam-schema6-<日期时间>.db`，在 `xexam_data` 中）；AI 数据库从 schema 4 升到 6（备份 `xexam-ai-schema4-<日期时间>.db`，在 `xexam_ai_data` 中）。新的 Token 长度默认值（回答 3000、记忆 1000、每次调用 20000）和新的调用上限在升级后立即生效。回退：两个数据库都恢复副本，然后运行 v1.0 镜像。
-- **从 v0.9.1 到 v1.0**（见 migration.md 第 0 节）：`docker compose pull && docker compose up -d`，不需要改 compose，也没有新变量。主数据库不变（schema 6）。AI 数据库从 schema 3 升到 4（备份 `xexam-ai-schema3-<日期时间>.db`，在 `xexam_ai_data` 里，写在变更之前；副本要放得下剩余磁盘空间）。新的每用户 AI 请求上限（每分钟 5 次、每小时 20 次、每天 100 次）和回答长度（1000 字符）马上生效，管理员也一样。回退：恢复 AI 副本并运行 v0.9.1 的镜像；主数据库不需要恢复。
-- **从 v0.8**（migration.md 第 0b 节）：`docker compose pull && docker compose up -d`，不需要改 compose，也没有新变量。主数据库从 schema 5 升到 6（备份 `xexam-schema5-<日期时间>.db`，在 `xexam_data` 里），AI 数据库从 schema 2 升到 3（备份 `xexam-ai-schema2-<日期时间>.db`，在 `xexam_ai_data` 里）。别的都保持原样；AI+ 学习功能对有 AI+ 功能的账户马上出现，没有什么要设置的。回退：主数据库不需要恢复，AI 数据库需要（见下）。
+- **从 v3.1（或 v3.1.1 到 v3.4）升级到 v3.5**（migration.md 的“v3.1 → v3.5”一节）：`docker compose pull && docker compose up -d`，schema 没有变化，也没有新变量。如果在 `.env` 里设置了 `XEXAM_PUSH_SUBJECT` 或 `XEXAM_PUSH_VAPID_KEY`（旧的文件不会把它们传给后端），或者使用自带的 `cloudflared`（版本更新了），请同时换上新的 `docker-compose.yml`。
+- **从 v1.9 升级到 v2.0**（migration.md 的“v1.9 → v2.0”一节）：`docker compose pull && docker compose up -d`，不用改 compose，也没有新变量。这是一次看不出变化的数据库整理：主数据库从 schema 10 升到 11（备份 `xexam_backend_data` 里的 `xexam-schema10-<日期时间>.db`），AI 数据库从 schema 9 升到 10（备份 `xexam_ai_data` 里的 `xexam-ai-schema9-<日期时间>.db`）。请留出约两倍主数据库大小的空闲空间；学习记录很多时第一次启动可能更久。回到 v1.9 需要恢复 AI 的副本，主数据库不用。
+- **从 v1.3（或任何更早的版本）升级到 v1.4**（见 migration.md 的“v1.3 → v1.4”一节）：**Docker 卷改名了**（`xexam_data` → `xexam_backend_data`，`xexam_link` → `xexam_ai_auth`；挂载路径和变量不变），所以只执行 `docker compose pull && docker compose up -d` 的话，Xexam 会以**空数据库**启动。换上新的 `docker-compose.yml`，然后依次执行：`docker compose pull`、`docker compose down`、`docker run --rm -v xexam_data:/from:ro -v xexam_backend_data:/to alpine sh -c 'find /to -mindepth 1 -delete && cp -a /from/. /to/'`（Portainer 里用同样的方法把 `xexam_data` 的内容复制到 `xexam_backend_data`）、`docker compose up -d`。旧卷原样保留，直到你手动删除；`xexam_link` 用不着（会新建一个令牌）。更早的版本也一样，在它自己那一项的步骤之外再做这一步。
+- **从 v1.2 到 v1.3**（migration.md 的“v1.2 → v1.3”一节）：建议使用新的 `docker-compose.yml`（真实访客地址、可选的 `cloudflared` 服务）。主数据库从 schema 7 升到 8（备份 `xexam-schema7-<日期-时间>.db`），AI 数据库从 schema 6 升到 7（备份 `xexam-ai-schema6-<日期-时间>.db`）。空闲超过 24 小时的管理员需要重新登录。
+- **从 v1.0 升级到 v1.1**（见 migration.md 的“v1.0 → v1.1”一节）：`docker compose pull && docker compose up -d`，compose 文件、卷和变量都不用改。主数据库从 schema 6 升到 7（备份 `xexam-schema6-<日期时间>.db`，在 `xexam_data` 中）；AI 数据库从 schema 4 升到 6（备份 `xexam-ai-schema4-<日期时间>.db`，在 `xexam_ai_data` 中）。新的 Token 长度默认值（回答 3000、记忆 1000、每次调用 20000）和新的调用上限在升级后立即生效。回退：两个数据库都恢复副本，然后运行 v1.0 镜像。
+- **从 v0.9.1 到 v1.0**（见 migration.md 的“v0.9.1 → v1.0”一节）：`docker compose pull && docker compose up -d`，不需要改 compose，也没有新变量。主数据库不变（schema 6）。AI 数据库从 schema 3 升到 4（备份 `xexam-ai-schema3-<日期时间>.db`，在 `xexam_ai_data` 里，写在变更之前；副本要放得下剩余磁盘空间）。新的每用户 AI 请求上限（每分钟 5 次、每小时 20 次、每天 100 次）和回答长度（1000 字符）马上生效，管理员也一样。回退：恢复 AI 副本并运行 v0.9.1 的镜像；主数据库不需要恢复。
+- **从 v0.8**（migration.md 的“v0.8 → v0.9”一节）：`docker compose pull && docker compose up -d`，不需要改 compose，也没有新变量。主数据库从 schema 5 升到 6（备份 `xexam-schema5-<日期时间>.db`，在 `xexam_data` 里），AI 数据库从 schema 2 升到 3（备份 `xexam-ai-schema2-<日期时间>.db`，在 `xexam_ai_data` 里）。别的都保持原样；AI+ 学习功能对有 AI+ 功能的账户马上出现，没有什么要设置的。回退：主数据库不需要恢复，AI 数据库需要（见下）。
 - **从 v0.7.5 或 v0.7**（migration.md 第 1 节）：**换上新的 `docker-compose.yml`**（服务 `ai-service` 和第三个镜像 `xexam-ai-service`、卷 `xexam_ai_data` 和 `xexam_ai_auth`、网络 `egress`）；schema v4 → v6，备份 `xexam-schema4-<日期时间>.db`；AI 数据库是新建的（schema 3）。管理员设置之前 AI 保持关闭。用旧的 compose 文件，除了 AI 以外一切照常：**AI 设置** 这时仍然能打开，并说明 ai-service 没有运行（提示要换上新的 compose 文件），用户管理里的 AI+ 功能开关则被隐藏。
 - **从 v0.6**（migration.md 第 2 节）：schema v3 → v6，备份 `xexam-schema3-<日期时间>.db`，WAL 模式，然后下架旧格式的题。也请换上新的 `docker-compose.yml`：它加入了 ai-service，不再设置固定的默认时区（而是跟随宿主机，第 3.1 节），限制容器日志的大小（第 8 节），并在 `.env` 里设置了时传递 `XEXAM_SQLITE_JOURNAL`、`XEXAM_COOKIE_SECURE`、`XEXAM_LOG` 和 AI 的变量。如果你以前的时间是用和宿主机不同的时区写入的，请在 `.env` 里把那个时区设成 `TZ`，这样新的记录会接着用它。不需要新增任何变量。
 - **从 v0.5 或 v0.5.1**（migration.md 第 3 节）：schema v2 → v6 一步到位，备份 `xexam-schema2-<日期时间>.db`。登录是新加的：用 `admin` / `admin` 登录，以前的所有数据现在都归它。
@@ -395,7 +396,7 @@ ai-service 的日志行：它的启动（`Xexam AI service 0.9.1 listening on 0.
 
 ## 11. 发布
 
-推送到 `main` 时，[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) 先做版本、更新日志和文档的检查，再跑五组检查（前端、后端、ai-service、Nginx 和整栈、arm64）。全部通过才把 `xexam-frontend`、`xexam-backend` 和 `xexam-ai-service` 三个镜像（amd64 + arm64）发布到 Docker Hub（`docker.io/yuminspace/`，公开），并作为私有镜像副本发布到 `ghcr.io/yumin-space/`，标签都是 `latest`、`v<CODE_VERSION>` 和 `sha-<提交>`，并建立对应的 GitHub Release（说明里最先列出从 Docker Hub 拉取的命令）。最后记录这次发布：`VERSION` 里的 `RELEASE_VERSION` 和 README 的发布徽章，由机器人提交到 `main`（能快进时也提交到 `dev`）。推送到 `dev` 和向 `main` 提的拉取请求跑同样的检查，从不发布。详见 [development.md](development.md) 第 8 节。
+推送到 `main` 时，[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) 先做版本、更新日志和文档的检查，再跑五组检查（前端、后端、ai-service、Nginx 和整栈、arm64）。全部通过才把 `xexam-frontend`、`xexam-backend` 和 `xexam-ai-service` 三个镜像（amd64 + arm64）发布到 Docker Hub（`docker.io/yuminspace/`，公开），并作为公开的镜像副本发布到 `ghcr.io/yumin-space/`，标签都是 `latest`、`v<CODE_VERSION>` 和 `sha-<提交>`，并建立对应的 GitHub Release（说明里最先列出从 Docker Hub 拉取的命令）。最后记录这次发布：`VERSION` 里的 `RELEASE_VERSION` 和 README 的发布徽章，由机器人提交到 `main`（能快进时也提交到 `dev`）。推送到 `dev` 和向 `main` 提的拉取请求跑同样的检查，从不发布。详见 [development.md](development.md) 第 8 节。
 
 Docker Hub 需要两个仓库机密 `DOCKERHUB_USERNAME` 和 `DOCKERHUB_TOKEN`（一个带 **Read & Write** 权限的访问令牌），另外可以设置仓库变量 `DOCKERHUB_NAMESPACE`（可选）；没有这两个机密，或者 `docker/docker-compose.yml` 里写的不是这个命名空间下的 Docker Hub 镜像，发布这一步会在推送任何东西之前停下。在 ghcr.io 上第一次发布一个新镜像名时（例如 v0.8 的 `xexam-ai-service`），要在 GitHub 的包设置里把本仓库加进 **Manage Actions access**，角色选 **Admin**，否则推送会被拒绝（`permission_denied: write_package`）。Docker Hub 的令牌必须能写入这三个仓库中的每一个。
 

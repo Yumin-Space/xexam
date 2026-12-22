@@ -71,8 +71,8 @@ AI 機能はすべて任意で、管理者がプロバイダーを接続し、AI
 
 | | |
 |---|---|
-| 現在のバージョン | **v3.4**（[更新履歴](../docs/ja/changelog.md)、またはリポジトリの [Releases](../../../releases) ページを参照。アプリでは：メニュー → **Xexam v3.4**） |
-| イメージ | 3 つ。Docker Hub（公開、ログイン不要）：`docker.io/yuminspace/xexam-frontend`、`docker.io/yuminspace/xexam-backend`、`docker.io/yuminspace/xexam-ai-service`。タグは `latest` / `v3.4` / `sha-<コミット>`（`sha-` のタグは問題の調査用）。ミラー：`ghcr.io/yumin-space/xexam-frontend`、`ghcr.io/yumin-space/xexam-backend`、`ghcr.io/yumin-space/xexam-ai-service`（非公開、タグは同じ） |
+| 現在のバージョン | **v3.5**（[更新履歴](../docs/ja/changelog.md)、またはリポジトリの [Releases](../../../releases) ページを参照。アプリでは：メニュー → **Xexam v3.5**） |
+| イメージ | 3 つ。Docker Hub（公開、ログイン不要）：`docker.io/yuminspace/xexam-frontend`、`docker.io/yuminspace/xexam-backend`、`docker.io/yuminspace/xexam-ai-service`。タグは `latest` / `v3.5` / `sha-<コミット>`（`sha-` のタグは問題の調査用）。ミラー：`ghcr.io/yumin-space/xexam-frontend`、`ghcr.io/yumin-space/xexam-backend`、`ghcr.io/yumin-space/xexam-ai-service`（公開、タグは同じ） |
 | CPU アーキテクチャ | `linux/amd64`、`linux/arm64`（同じタグの中から自動的に適切なものが選ばれます） |
 | ポート | `8765`（既定ではローカルマシンのみにバインド） |
 | ライセンス | [MIT](../LICENSE) |
@@ -124,7 +124,7 @@ AI 機能はすべて任意で、管理者がプロバイダーを接続し、AI
 curl -fLO https://raw.githubusercontent.com/Yumin-Space/xexam/main/docker/docker-compose.yml
 ```
 
-リポジトリは非公開です。`curl` でファイルをダウンロードする（または `git clone` する）には、オーナーに頼んで、あなたの GitHub アカウントをコラボレーターに追加してもらい、スコープ `repo` を付けた classic の個人用アクセストークンを作成し（GitHub → **Settings** → **Developer settings** → **Personal access tokens** → **Tokens (classic)**）、`-fLO` の後に `-H "Authorization: token YOUR_TOKEN"` を加えてください。オーナーにファイルを送ってもらうだけでも構いません。Windows PowerShell では、`curl` の代わりに `curl.exe` と入力します。イメージそのものは Docker Hub で公開されているので、pull するのにアカウントも `docker login` も必要ありません。
+Windows PowerShell では、`curl` の代わりに `curl.exe` と入力します。イメージは公開されているので、pull するのにアカウントも `docker login` も必要ありません。
 
 **2. 起動します。** `docker-compose.yml` があるフォルダで、次を実行します。
 
@@ -136,14 +136,14 @@ docker compose up -d
 
 **3. ログインします。** 同じマシンのブラウザで <http://localhost:8765> を開き、ユーザー名 `admin`、パスワード `admin` でログインします。すると、自分のパスワードを設定するよう求められます。すぐに設定してください。それまでは、このページを開ける人なら誰でも既定のパスワードを使えてしまいます。
 
-**4. 問題集をインポートして、試験を受けます。** メニュー（右上の三本線のボタン）を開いて **Question banks** を選び、Excel ブックをインポートしてから、**Home** で試験を始めます：[最初の試験](../docs/ja/usage.md#1-最初の試験) を参照してください。画面は最初は英語で表示されます。**Settings** → **Language** で中国語や日本語に切り替えられます（日本語では、これらは **問題集の管理**、**ホーム**、**設定** → **言語** と表示されます）。
+**4. 問題集をインポートして、試験を受けます。** メニュー（右上の三本線のボタン）を開いて **Question banks** を選び、Excel ブックをインポートしてから、インポートの完了メッセージにある **Start an exam** を押します（またはメニューで **Exam & practice** を選びます）：[最初の試験](../docs/ja/usage.md#1-最初の試験) を参照してください。画面は最初は英語で表示されます。**Settings** → **Language** で中国語や日本語に切り替えられます（日本語では、これらは **問題集の管理**、**試験を始める**、**試験・練習**、**設定** → **言語** と表示されます）。
 
 **5. AI チャット（任意）。** AI は設定するまでオフです：メニュー → **AI 設定**（ai-service が接続されているかが表示されます）でプロバイダーを選び、そのアドレスとキーを入力し、一覧からモデルを選んで **テスト** し、**AI+ 機能** をオンにします。管理者はすぐに AI チャットを使えます。ほかのユーザーは、**ユーザー管理** でそのユーザーの **AI+ 機能** をオンにすると使えます（そのスイッチは、ai-service が接続されていて AI+ 機能がオンの間だけ表示されます）。手順は [docs/ja/usage.md の第 17 節](../docs/ja/usage.md#17-ai-設定) にあります。
 
 | 操作 | コマンド |
 |---|---|
 | 最新バージョンに更新 | `docker compose pull` の後に `docker compose up -d`（先に [アップグレード](#アップグレード) を読んでください） |
-| 特定のバージョンに固定 | `docker-compose.yml` 内の 3 つのイメージの `:latest` をすべて `:v3.4` に変更してから、`docker compose up -d` を実行 |
+| 特定のバージョンに固定 | `docker-compose.yml` 内の 3 つのイメージの `:latest` をすべて `:v3.5` に変更してから、`docker compose up -d` を実行 |
 | 状態を確認 | `docker compose ps`（3 つのコンテナがすべて `healthy` になっていれば正常） |
 | 停止 / 再起動 | `docker compose stop` / `docker compose start` |
 | ログを見る | `docker compose logs -f backend` と `docker compose logs -f ai-service`（管理者はメニューの **システムログ** でも見られます。AI サービスの行も表示されます） |

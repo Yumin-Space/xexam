@@ -15,7 +15,7 @@ nothing covers a control) and the checks of what the screen must show:
   W-V13-US   Users: the sign-in info eye (closed and open), its clear button and the last-active line of every row
   W-V13-LG   Logs: the Activity tab (rows, settings popover) and the Service tab
   W-V13-SI   Sign-in page: the "keep me signed in" checkbox and its hint
-  W-V13-RS   Result page: the retry-save banner when the attempt could not be saved, its retry button
+  W-V13-RS   Result page: the retry-save banner when the attempt could not be saved, its retry button, >= 8 px above the score
 
 Made-up data only (the stub provider, demo model names, example.com hosts). Registered in checks.py (GROUPS_V13).
 """
@@ -499,7 +499,8 @@ def rs_case(rc, lang, theme, size):
         d.cdp.call('Page.removeScriptToEvaluateOnNewDocument', identifier=(script or {}).get('identifier'))
     p = []
     r = d.js("""(() => { const b = document.querySelector('.res-unsaved'); if (!b) return null; const btn = b.querySelector('button'); const br = b.getBoundingClientRect();
-      return {inside: br.left >= 0 && br.right <= innerWidth + 0.5, btn: !!btn, h: btn ? btn.getBoundingClientRect().height : 0} })()""")
+      const next = b.nextElementSibling;
+      return {gap: next ? Math.round(next.getBoundingClientRect().top - br.bottom) : 0, inside: br.left >= 0 && br.right <= innerWidth + 0.5, btn: !!btn, h: btn ? btn.getBoundingClientRect().height : 0} })()""")
     if not r:
         rc.rec('W-V13-RS', 'result', 'unsaved', 'sam', size, lang, theme, None, 'no result page / banner (%s)' % got, d)
         return
@@ -507,6 +508,8 @@ def rs_case(rc, lang, theme, size):
         p.append('no retry button')
     if not r['inside']:
         p.append('the banner sticks out of the screen')
+    if r['gap'] < 8:
+        p.append('only %d px between the banner and the score' % r['gap'])
     if phone(size) and r['btn'] and r['h'] < 44:
         p.append('the retry button is %d px high' % r['h'])
     p += common(d, size)

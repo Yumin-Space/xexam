@@ -2,27 +2,29 @@
 
 # 迁移与回滚
 
-> 本文覆盖每一条升级路径，最新的在前：
+> 本文覆盖每一条升级路径，最新的在前。从 v0.8 → v0.9 起，每一节的名字就是下面这一条的名字（例如 **v3.0 → v3.1**）；更早的各节用编号：
 >
-> - **v3.0 → v3.1**（000000000000000000 节）：只需要 `docker compose pull` 和 `docker compose up -d`，不必做别的。主库在启动时先写备份 `backups/xexam-schema12-<日期-时间>.db`，然后升到 schema 13（5 张新表、3 个新列：题库分类、登录设备、通知、未完成练习的标记）；AI 库仍是 schema 11。有两个可选的新变量（`XEXAM_PUSH_SUBJECT`、`XEXAM_PUSH_VAPID_KEY`），标准安装不必改 `docker-compose.yml` 或 Nginx。回退到 v3.0 不需要恢复数据；回退之后如果要删除用户，需要 000000000000000000.4 节里的那段 SQL。
-> - **v2.9 → v3.0**（00000000000000000 节）：除了 `docker compose pull` 和 `docker compose up -d` 不用做别的。数据库没有变化（主库 schema 12，AI 库 schema 11），没有新变量，也不用改 `docker-compose.yml` 或 Nginx。回退到 v2.9 不需要恢复数据。
-> - **v2.8 → v2.9**（0000000000000000 节）：除了 `docker compose pull` 和 `docker compose up -d` 不用做别的。数据库没有变化（主库 schema 12，AI 库 schema 11），没有新变量，也不用改 `docker-compose.yml` 或 Nginx。回退到 v2.8 不需要恢复数据。
-> - **v2.7 → v2.8**（000000000000000 节）：除了 `docker compose pull` 和 `docker compose up -d` 不用做别的。数据库没有变化（主库 schema 12，AI 库 schema 11），没有新变量，也不用改 `docker-compose.yml` 或 Nginx。回退到 v2.7 不需要恢复数据。
-> - **v2.6 → v2.7**（00000000000000 节）：除了 `docker compose pull` 和 `docker compose up -d` 不用做别的。数据库没有变化（主库 schema 12，AI 库 schema 11），没有新变量，也不用改 `docker-compose.yml` 或 Nginx。回退到 v2.6 不需要恢复数据。
-> - **v2.5 → v2.6**（0000000000000 节）：除了 `docker compose pull` 和 `docker compose up -d` 不用做别的。启动时主库先写副本 `backups/xexam-schema11-<日期时间>.db`，再升到 schema 12（一个新列 `users.display_name`）；AI 库仍是 schema 11，只增加一张表、几列和一个模型槽位。每个已有用户在下次登录时设置用户名，从没选过题目语言的用户现在从英语开始。没有新变量，也不用改 `docker-compose.yml`。回退到 v2.5 不需要恢复数据。
-> - **v2.4 → v2.5**（000000000000 节）：除了 `docker compose pull` 和 `docker compose up -d` 不用做别的。数据库没有变化（主库 schema 11，AI 库 schema 11），没有新变量，也不用改 `docker-compose.yml`；主页变成仪表盘，原来的主页是「考试&练习」页面。回退到 v2.4 不需要恢复数据。
-> - **v2.3 → v2.3.1**（00000000000 节）：除了 `docker compose pull` 和 `docker compose up -d`，什么都不用做。AI 服务的容器从 `ai-service` 改名为 `xexam-ai-service`（Compose 服务名不变）；没有新变量，不用改 `docker-compose.yml`，数据库也没有变化。回退到 v2.3 不需要还原。
-> - **v2.2 → v2.3**（0000000000 节）：什么都不用做。只改了界面（AI 对话的布局和顶栏）：不改 `docker-compose.yml`，没有新变量，两个数据库都不变。回退到 v2.2 不需要还原。
-> - **v2.1 → v2.2**（000000000 节）：不要求改 `docker-compose.yml`，也没有新变量（compose 文件只是写明内部端口）。AI 数据库仍是 schema 11；先做备份副本 `backups/xexam-ai-schema11-<日期时间>.db`，再一次性把匀速发送的默认值改成 13 / 230 000。回退到 v2.1 不需要还原。
-> - **v2.0 → v2.1**（00000000 节）：不用改 `docker-compose.yml`，没有新变量。启动时 AI 数据库先写备份副本 `backups/xexam-ai-schema10-<日期时间>.db`，再升到 schema 11；主数据库不变。回滚到 v2.0 需要恢复该副本（00000000.4 节）。
-> - **v1.9 → v2.0**（0000000 节）：不用改 `docker-compose.yml`，没有新变量；这是一次数据库整理，程序里看不出变化。启动时主数据库升到 schema 11、AI 数据库升到 schema 10，各自先写自己的备份副本（`backups/xexam-schema10-<日期时间>.db`、`backups/xexam-ai-schema9-<日期时间>.db`）；请留出约两倍主数据库大小的空闲空间。回滚到 v1.9 需要恢复 AI 的副本，主数据库不用（0000000.4 节）。
-> - **v1.8 → v1.9**（000000 节；从 v1.6 或 v1.7 升级也一样，它们的 AI schema 都是 8）：单机的 `docker-compose.yml` 不需要任何必须的改动；AI 数据库在启动时先做副本 `backups/xexam-ai-schema8-<日期时间>.db`，再升级到 schema 9；主数据库不变。新增可选变量和三个按机器拆分的 compose 文件（见 [deployment.md](deployment.md) 第 12 节）。回滚需要恢复这个副本（000000.4 节）。
-> - **v1.5 → v1.6**（00000 节）：主数据库升到 schema 10（只增不改：`users.can_download_banks`，默认关），在写好备份副本后自动完成；AI 数据库仍是 schema 8，自动加上列 `model_slots.effort`。不需要新的 `docker-compose.yml`，卷不变。
-> - **v1.3 → v1.4**（0000 节）：主数据库升到 schema 9，AI 数据库升到 schema 8，各自在写好备份副本后自动完成（只增不改：最后活动的几列，以及外部所在地查询的表）。**Docker 卷改名了**（`xexam_data` → `xexam_backend_data`，`xexam_link` → `xexam_ai_auth`）：第一次启动 v1.4 之前，先把 `xexam_data` 复制到 `xexam_backend_data`，否则 Xexam 会以空数据库启动。回退到 v1.3 时重新使用 `xexam_data`；AI 数据库需要把它的备份副本放回去（0000.4 节）。
-> - **v1.2 → v1.3**（第 000 节）：建议使用新的 `docker-compose.yml`（为真实访客地址增加 `tunnel` 网络和可选的 `cloudflared` 服务）；主数据库升到 schema 8，AI 数据库升到 schema 7，各自在写好自己的备份副本之后自动进行。主数据库回退不需要恢复；AI 数据库需要把它的副本放回去（第 000.4 节）。
-> - **v0.9.1 → v1.0**（第 0 节）：不需要新的 `docker-compose.yml`；AI 数据库在写好备份副本 `backups/xexam-ai-schema3-<date-time>.db` 之后升级到 schema 4；主数据库不变。回退到 v0.9.1 需要恢复那份副本（第 0.4 节）。
+> - **v3.1 → v3.5**（从 v3.1.1、v3.2、v3.3、v3.4 升级也一样）：只需要 `docker compose pull` 和 `docker compose up -d`，不必做别的。schema 没有变化（主库 schema 13，AI 库 schema 11），没有新变量。只有在 `.env` 里设置了 `XEXAM_PUSH_SUBJECT` 或 `XEXAM_PUSH_VAPID_KEY`，或者使用自带的 `cloudflared` 时，才需要新的 `docker-compose.yml`。回退不需要恢复数据。
+> - **v3.0 → v3.1**：只需要 `docker compose pull` 和 `docker compose up -d`，不必做别的。主库在启动时先写备份 `backups/xexam-schema12-<日期-时间>.db`，然后升到 schema 13（5 张新表、3 个新列：题库分类、登录设备、通知、未完成练习的标记）；AI 库仍是 schema 11。有两个可选的新变量（`XEXAM_PUSH_SUBJECT`、`XEXAM_PUSH_VAPID_KEY`），标准安装不必改 `docker-compose.yml` 或 Nginx。回退到 v3.0 不需要恢复数据；回退之后如果要删除用户，需要 “回退到 v3.0”里的那段 SQL。
+> - **v2.9 → v3.0**：除了 `docker compose pull` 和 `docker compose up -d` 不用做别的。数据库没有变化（主库 schema 12，AI 库 schema 11），没有新变量，也不用改 `docker-compose.yml` 或 Nginx。回退到 v2.9 不需要恢复数据。
+> - **v2.8 → v2.9**：除了 `docker compose pull` 和 `docker compose up -d` 不用做别的。数据库没有变化（主库 schema 12，AI 库 schema 11），没有新变量，也不用改 `docker-compose.yml` 或 Nginx。回退到 v2.8 不需要恢复数据。
+> - **v2.7 → v2.8**：除了 `docker compose pull` 和 `docker compose up -d` 不用做别的。数据库没有变化（主库 schema 12，AI 库 schema 11），没有新变量，也不用改 `docker-compose.yml` 或 Nginx。回退到 v2.7 不需要恢复数据。
+> - **v2.6 → v2.7**：除了 `docker compose pull` 和 `docker compose up -d` 不用做别的。数据库没有变化（主库 schema 12，AI 库 schema 11），没有新变量，也不用改 `docker-compose.yml` 或 Nginx。回退到 v2.6 不需要恢复数据。
+> - **v2.5 → v2.6**：除了 `docker compose pull` 和 `docker compose up -d` 不用做别的。启动时主库先写副本 `backups/xexam-schema11-<日期时间>.db`，再升到 schema 12（一个新列 `users.display_name`）；AI 库仍是 schema 11，只增加一张表、几列和一个模型槽位。每个已有用户在下次登录时设置用户名，从没选过题目语言的用户现在从英语开始。没有新变量，也不用改 `docker-compose.yml`。回退到 v2.5 不需要恢复数据。
+> - **v2.4 → v2.5**：除了 `docker compose pull` 和 `docker compose up -d` 不用做别的。数据库没有变化（主库 schema 11，AI 库 schema 11），没有新变量，也不用改 `docker-compose.yml`；主页变成仪表盘，原来的主页是「考试&练习」页面。回退到 v2.4 不需要恢复数据。
+> - **v2.3 → v2.3.1**：除了 `docker compose pull` 和 `docker compose up -d`，什么都不用做。AI 服务的容器从 `ai-service` 改名为 `xexam-ai-service`（Compose 服务名不变）；没有新变量，不用改 `docker-compose.yml`，数据库也没有变化。回退到 v2.3 不需要还原。
+> - **v2.2 → v2.3**：什么都不用做。只改了界面（AI 对话的布局和顶栏）：不改 `docker-compose.yml`，没有新变量，两个数据库都不变。回退到 v2.2 不需要还原。
+> - **v2.1 → v2.2**：不要求改 `docker-compose.yml`，也没有新变量（compose 文件只是写明内部端口）。AI 数据库仍是 schema 11；先做备份副本 `backups/xexam-ai-schema11-<日期时间>.db`，再一次性把匀速发送的默认值改成 13 / 230 000。回退到 v2.1 不需要还原。
+> - **v2.0 → v2.1**：不用改 `docker-compose.yml`，没有新变量。启动时 AI 数据库先写备份副本 `backups/xexam-ai-schema10-<日期时间>.db`，再升到 schema 11；主数据库不变。回滚到 v2.0 需要恢复该副本（见“回退到 v2.0”）。
+> - **v1.9 → v2.0**：不用改 `docker-compose.yml`，没有新变量；这是一次数据库整理，程序里看不出变化。启动时主数据库升到 schema 11、AI 数据库升到 schema 10，各自先写自己的备份副本（`backups/xexam-schema10-<日期时间>.db`、`backups/xexam-ai-schema9-<日期时间>.db`）；请留出约两倍主数据库大小的空闲空间。回滚到 v1.9 需要恢复 AI 的副本，主数据库不用（见“回滚到 v1.9”）。
+> - **v1.8 → v1.9**（从 v1.6 或 v1.7 升级也一样，它们的 AI schema 都是 8）：单机的 `docker-compose.yml` 不需要任何必须的改动；AI 数据库在启动时先做副本 `backups/xexam-ai-schema8-<日期时间>.db`，再升级到 schema 9；主数据库不变。新增可选变量和三个按机器拆分的 compose 文件（见 [deployment.md](deployment.md) 第 12 节）。回滚需要恢复这个副本（见“回滚到 v1.8”）。
+> - **v1.5 → v1.6**：主数据库升到 schema 10（只增不改：`users.can_download_banks`，默认关），在写好备份副本后自动完成；AI 数据库仍是 schema 8，自动加上列 `model_slots.effort`。不需要新的 `docker-compose.yml`，卷不变。
+> - **v1.3 → v1.4**：主数据库升到 schema 9，AI 数据库升到 schema 8，各自在写好备份副本后自动完成（只增不改：最后活动的几列，以及外部所在地查询的表）。**Docker 卷改名了**（`xexam_data` → `xexam_backend_data`，`xexam_link` → `xexam_ai_auth`）：第一次启动 v1.4 之前，先把 `xexam_data` 复制到 `xexam_backend_data`，否则 Xexam 会以空数据库启动。回退到 v1.3 时重新使用 `xexam_data`；AI 数据库需要把它的备份副本放回去（见“回退到 v1.3”）。
+> - **v1.2 → v1.3**：建议使用新的 `docker-compose.yml`（为真实访客地址增加 `tunnel` 网络和可选的 `cloudflared` 服务）；主数据库升到 schema 8，AI 数据库升到 schema 7，各自在写好自己的备份副本之后自动进行。主数据库回退不需要恢复；AI 数据库需要把它的副本放回去（见“回退到 v1.2”）。
+> - **v1.0 → v1.1**：不用改 `docker-compose.yml`，没有新变量；主数据库升到 schema 7，AI 数据库升到 schema 6，各自在写好备份副本后自动完成。回退到 v1.0 需要恢复这两份副本（见“回退到 v1.0”）。
+> - **v0.9.1 → v1.0**：不需要新的 `docker-compose.yml`；AI 数据库在写好备份副本 `backups/xexam-ai-schema3-<date-time>.db` 之后升级到 schema 4；主数据库不变。回退到 v0.9.1 需要恢复那份副本（见“回退到 v0.9.1”）。
 > - **v0.9 → v0.9.1**（没有单独的一节）：除了 `docker compose pull` 和 `docker compose up -d` 之外不用做什么；数据库没有变化，没有新设置，也不需要新的 `docker-compose.yml`。回退到 v0.9 只要把三个镜像的 `:latest` 改成 `:v0.9`，再 `docker compose up -d`；数据库保持原样。
-> - **v0.8 → v0.9**（第 0b 节）：不需要新的 `docker-compose.yml`；主数据库升级到 schema v6，AI 数据库升级到 schema 3，各自都在自己的备份副本写好之后自动进行。主数据库回退不需要恢复；AI 数据库需要把它的副本放回去。（这一节编号为 0b，这样其他各节的编号，也就是别的文档链接到的那些，保持不变。）
+> - **v0.8 → v0.9**：不需要新的 `docker-compose.yml`；主数据库升级到 schema v6，AI 数据库升级到 schema 3，各自都在自己的备份副本写好之后自动进行。主数据库回退不需要恢复；AI 数据库需要把它的副本放回去。
 > - **v0.7.5 或 v0.7 → v0.8**（第 1 节）：带 AI 服务 `ai-service` 的新 `docker-compose.yml`（第三个镜像 `xexam-ai-service` 和两个卷）；先写一份备份副本，然后数据库自动升级到 schema v5；管理员设置之前 AI 保持关闭。
 > - **v0.6 → v0.8**（第 2 节）：先写一份备份副本，然后数据库自动升级到 schema v5，并改用 WAL 模式；然后旧的三列和四列 Excel 格式的题被下架，你再用六列格式的工作簿更新题库。
 > - **v0.5 或 v0.5.1 → v0.8**（第 3 节）：登录和之后的各个 schema 一步到位。
@@ -30,17 +32,50 @@
 > - **Python v0.2.x → Rust + TypeScript + Nginx（v0.3）**（第 5–11 节）：当时数据库文件和 schema 都没变；那次切换是「换程序」，不是「搬数据」。决定的依据：[migration-plan.md](history/migration-plan.md)。风险：[risk-assessment.md](history/risk-assessment.md)。
 > - **v0.1 → 以后的版本**（第 12 节）：数据库的文件名。
 >
-> 每次改变 schema 的升级都会先写**一份**数据库副本，以它原来的 schema 命名：`xexam.db` 旁边的 `backups/xexam-schema<N>-<YYYYmmdd-HHMMSS>.db`（Docker 里：卷 `xexam_backend_data` 里的 `/data/backups/`；v1.4 之前是 `xexam_data`）。回退就是**恢复那份副本**，然后运行较早的镜像，只有一个例外：v0.8 能原样打开 v0.9 的 schema 6 主数据库（第 0b.4 节）。AI 数据库有它自己的副本，在卷 `xexam_ai_data` 的 `/data/backups/` 里，名字是 `xexam-ai-schema<N>-<YYYYMMDD-HHMMSS>.db`；v0.8 的 AI 服务打不开 v0.9 的 schema 3 数据库，所以回退到 v0.8 就要在那里恢复 schema 2 的副本。背景见 [database.md](database.md) 第 6 节。回退主数据库从不会碰到 AI 数据库，反过来也一样。
+> 每次改变 schema 的升级都会先写**一份**数据库副本，以它原来的 schema 命名：`xexam.db` 旁边的 `backups/xexam-schema<N>-<YYYYmmdd-HHMMSS>.db`（Docker 里：卷 `xexam_backend_data` 里的 `/data/backups/`；v1.4 之前是 `xexam_data`）。回退就是**恢复那份副本**，然后运行较早的镜像，只有一个例外：v0.8 能原样打开 v0.9 的 schema 6 主数据库（见“回退到 v0.8”）。AI 数据库有它自己的副本，在卷 `xexam_ai_data` 的 `/data/backups/` 里，名字是 `xexam-ai-schema<N>-<YYYYMMDD-HHMMSS>.db`；v0.8 的 AI 服务打不开 v0.9 的 schema 3 数据库，所以回退到 v0.8 就要在那里恢复 schema 2 的副本。背景见 [database.md](database.md) 第 6 节。回退主数据库从不会碰到 AI 数据库，反过来也一样。
 >
 > **从更早的版本直接升级到 v1.0**，用当前的镜像会一次做完下面各节的每一步：写一份以数据库原来的 schema 命名的备份，然后迁移到当前的 schema（主数据库是 6，AI 数据库是 4）。下面各节是为它们升级到的那个版本写的，所以某一节写 schema 5 的地方，v1.0 最后停在 schema 6，日志里会写 `Upgraded the database to schema 6`，`/api/info` 显示 `1.0`，ai-service 创建的数据库是 schema 4。
 >
 > **从 v0.6 或更早的版本升级，都会下架你所有的题。** 从 v0.7 起只能导入六列 Excel 格式，每次启动都会下架从以前版本的三列和四列格式导入的题；v0.6 及更早版本的每道题都是这两种格式之一。题库、学习记录和统计保留。升级之前请为每份工作簿准备好六列格式的版本（见 [usage.md](usage.md) 第 12 节），升级之后用它更新每个题库（第 2.4 节）。
 
-## 000000000000000000. 从 v3.0 升级到 v3.1
+## v3.1 → v3.5
 
-这一节编号 000000000000000000，因为它是最新的。旧各节的编号不变。
+从 v3.1.1、v3.2、v3.3 和 v3.4 升级的步骤相同（它们都没有改 schema，所以没有单独的一节）。
 
-### 000000000000000000.1 有什么变化
+### 有什么变化
+
+- **数据库**保持 schema 13（主库）和 schema 11（AI 库）。没有迁移，所以不写备份副本。缺少 v3.1 之后新增索引的数据库，会在第一次启动时补上（schema 不变）。
+- **`docker-compose.yml`**：v3.4 及以前的 compose 文件没有把 `XEXAM_PUSH_SUBJECT` 和 `XEXAM_PUSH_VAPID_KEY` 传给后端，所以写在 `.env` 里的值不起作用。新的文件会传。如果这两个变量你都没用，旧文件照样能用，什么都不变。
+- 前端镜像里的 **Nginx** 现在是 1.30（以前是 1.27）。配置不变；只有把镜像里的 Nginx 配置换成了自己的，才需要用 `nginx -t` 检查一下。
+- **`cloudflared`**（只有用 `tunnel` 这个 profile 时）：新的 compose 文件写的是 2026.12.2 版。它只用 TLS 1.3 连接 Cloudflare，所以会检查或限制 TLS 的防火墙必须放行。
+- **带 Windows 换行的 Excel 文件**：有些程序保存的文件，在 v3.4 及以前会让题目里出现 `_x000D_` 这样的文字。现在导入时会把它读成换行。已经在数据库里的题目保持原样；想清理，就用 **更新已有题库** 重新导入那份工作簿。英文题目（A 列）里带有它的题，旧的会下架，干净的作为新题加入，所以它们的统计会重新开始；其他的题会直接改正。
+- **调用 API 的脚本**照常工作；`POST /api/users/update`、`POST /api/banks/delete` 和 `POST /api/banks/sheets/delete` 多了可选的新字段（[api.md](api.md)）。有一个返回值的含义变了：`GET /api/dashboard` 的 `wrongTop.items` 现在只有最近练习的那个题库里还在错题本中的题；练习过的所有题库的列表在新的 `wrongTop.banks` 里。
+
+### 升级
+
+先 `docker compose pull`，再 `docker compose up -d`；三个镜像要一起升级。数据卷原样不动。
+
+只有设置了这两个推送变量之一时：先下载新的 [`docker-compose.yml`](../../docker/docker-compose.yml)（自己改过的地方要重新改上），或者在你的文件里加上这两行，不写值：
+
+```yaml
+      # backend → environment:
+      XEXAM_PUSH_SUBJECT:
+      XEXAM_PUSH_VAPID_KEY:
+```
+
+改了 `XEXAM_PUSH_VAPID_KEY` 就是换了密钥：每台设备会在下一次打开应用时重新订阅。使用 `cloudflared` 时，请换上新的文件（或者改它的 `image:` 那一行），并在两条命令里都加上 `--profile tunnel`。
+
+### 检查
+
+应用菜单里显示 **Xexam v3.5**。如果设置了 `XEXAM_PUSH_VAPID_KEY`，`docker compose logs backend` 里会有 `push: VAPID key … (from the environment)`；用 `docker compose exec backend printenv XEXAM_PUSH_SUBJECT` 可以查看联系地址（密钥本身是机密，不要显示在屏幕上）。开启通知后，在 **设置** → **通知** 里点 **发送测试**，一分钟内会收到通知。
+
+### 回退到 v3.4 或更早
+
+把三个镜像的 `:latest` 改成升级前的版本（例如 `:v3.4`），再 `docker compose up -d`。**不需要恢复数据**：从 v3.1 起的每个版本都能打开同样的文件。新的 `docker-compose.yml` 可以留着，那些版本也会读取这两个变量。想回退得更早，请接着看下面的“回退到 v3.0”。
+
+## v3.0 → v3.1
+
+### 有什么变化
 
 - **主数据库**在 v3.1 后端第一次启动时，一次性地从 schema 12 升到 **schema 13**，先写备份 `backups/xexam-schema12-<日期-时间>.db`（只有文件里有数据时才写；从更旧的 schema 升级会直接升到 13，只留那个更旧 schema 的一份备份）。这一步只做添加：表 `bank_categories`、`devices`、`push_subscriptions`、`saved_sessions`、`push_outbox`，列 `banks.category_id`、`banks.sort`、`sessions.device_id`，五个索引；并删除一个没有人用的索引（`idx_questions_sheet`）。不改动任何一行。请留出和数据库差不多大的磁盘空间给备份。详情见 [database.md](database.md) 第 6.21 节。
 - **AI 数据库**保持 **schema 11**，什么都不变。两个服务之间的心跳没有变，所以 v3.0 的后端配 v3.1 的 ai-service，或者反过来，都还能工作（只是没有通知；见 [architecture.md](architecture.md) 第 5 节）。
@@ -50,15 +85,15 @@
 - **Nginx**：前端镜像会为 `/sw.js` 和 `/manifest.webmanifest` 单独设置响应头。如果你把镜像里的 Nginx 配置换成了自己的，请加上这两个 `location` 块（见 [deployment.md](deployment.md) 第 4 节）。在 Cloudflare Access 后面，请测试安装图标；如果没有出现，给静态路径加一个 Access 绕过规则（绝不要对 `/api/` 加）。
 - **调用 API 的脚本**：`GET /api/banks` 多了 `categories`，每个题库多了 `categoryId` 和 `sort`；`GET /api/auth/state` 多了 `categories`；`GET /api/users` 的每一行多了 `devices`；`GET` / `POST /api/settings` 多了键 `push` 和 `tz`；新增 13 条路由。见 [api.md](api.md) 第 7 节的“v3.1 的变化”。
 
-### 000000000000000000.2 升级
+### 升级
 
 `docker compose pull`，再 `docker compose up -d`。数据卷保持不变。后端日志会写 `Upgraded the database to schema 13. A copy of the previous version was saved first: /data/backups/xexam-schema12-….db …`，同一次启动里还有关于密钥的 `push: …` 几行。
 
-### 000000000000000000.3 检查
+### 检查
 
 应用菜单显示 **Xexam v3.1**。**设置** 里有 **通知**、**安装为应用**（只在手机和平板上）和 **登录设备**（本设备排第一）；**个人资料** 里有 **时区**；管理员的 **题库** 页有 **分类管理**；**用户管理** 的每一行都有设备图标。在手机上，主页会出现一次设置引导。开启通知后点 **发送测试**，一分钟内会收到一条通知（如果没有收到，说明 xexam-ai-service 容器没有运行，或者连不上推送服务：请看 `docker compose logs ai-service`）。
 
-### 000000000000000000.4 回退到 v3.0
+### 回退到 v3.0
 
 把三个镜像的 `:latest` 改成 `:v3.0`，再 `docker compose up -d`。**不需要恢复数据**：v3.0 的后端可以原样打开 schema 13 的文件（它把更新的 schema 当作当前版本，忽略新表和新列，它创建的会话没有设备）。它新建的题库是未分类的；设置键 `push` 和 `tz` 会被忽略。之后唯一会失败的是**删除在 `devices`、`push_subscriptions` 或 `saved_sessions` 里有行的用户**（FOREIGN KEY constraint failed；事务会回滚，什么都不会丢）。先执行一次下面这段，再删除一次（停掉后端，或者在后端运行时用 `sqlite3` 执行）：
 
@@ -69,54 +104,48 @@ UPDATE sessions SET device_id = NULL; DELETE FROM devices;
 
 如果想回到升级之前的确切状态，停掉后端并恢复 `backups/xexam-schema12-<日期-时间>.db`（之后写入的一切都会丢失）。再次升到 v3.1 只是一次普通的打开：文件已经是 schema 13，设备在下一次请求时重新登记，手机在下一次打开应用时重新订阅。`push-vapid.key` 留在数据卷里，v3.0 会忽略它。
 
-## 00000000000000000. 从 v2.9 升级到 v3.0
+## v2.9 → v3.0
 
-这一节编号 00000000000000000，因为它是最新的。旧各节的编号不变。
-
-### 00000000000000000.1 有什么变化
+### 有什么变化
 
 - **数据和服务器都没有变化。** 两个数据库都不变（主库仍是 schema 12，AI 库仍是 schema 11），没有新变量，`docker-compose.yml` 和 Nginx 配置也不用改。
 - **练习对错特效**：答对撒彩纸，答错划两道爪痕；设置里多了一个每个用户各自的开关 **对错特效**（默认开启），存在原有的设置表里。
 
-### 00000000000000000.2 升级
+### 升级
 
 `docker compose pull`，再 `docker compose up -d`。数据卷保持不变。
 
-### 00000000000000000.3 检查
+### 检查
 
 应用菜单显示 **Xexam v3.0**。设置里在自动跳题开关旁边有 **对错特效**；练习里答对后点 **核对答案** 会撒出彩纸。
 
-### 00000000000000000.4 回退到 v2.9
+### 回退到 v2.9
 
 把三个镜像的 `:latest` 改成 `:v2.9`，再 `docker compose up -d`。不需要恢复数据：多出来的那一行设置留在表里，不会被使用。
 
-## 0000000000000000. 从 v2.8 升级到 v2.9
+## v2.8 → v2.9
 
-这一节编号 0000000000000000，因为它是最新的。旧各节的编号不变。
-
-### 0000000000000000.1 有什么变化
+### 有什么变化
 
 - **数据和服务器都不变。** 两个数据库都没有变化（主库仍是 schema 12，AI 库仍是 schema 11），没有新变量，`docker-compose.yml` 和 Nginx 配置都不用改。
 - **深色主题**：批改后的选项改用主题本身的绿色和橙色（和 AI 设置里的状态图标一样），不再是 v2.8 的橄榄色和红褐色；浅色主题不变。
 - **自己构建 Xexam 的人**：每次推送到 `dev` 时，GitHub Actions 会跑全量手机走查；推送或手动运行 `main` 时，只有同一个提交在 `dev` 上的运行已经通过才会发布（见开发指南的 CI 一节）。只拉取镜像的服务器不受影响。
 
-### 0000000000000000.2 升级
+### 升级
 
 `docker compose pull`，然后 `docker compose up -d`。数据卷保持不变。
 
-### 0000000000000000.3 检查
+### 检查
 
 程序菜单显示 **Xexam v2.9**。深色主题里，正确答案是带绿色线条的绿色卡片，和 AI 设置里的状态图标一样。
 
-### 0000000000000000.4 回退到 v2.8
+### 回退到 v2.8
 
 把三个镜像的 `:latest` 改成 `:v2.8`，再运行 `docker compose up -d`。不需要恢复数据：数据没有任何变化。
 
-## 000000000000000. 从 v2.7 升级到 v2.8
+## v2.7 → v2.8
 
-这一节编号 000000000000000，因为它是最新的。旧各节的编号不变。
-
-### 000000000000000.1 变了什么
+### 变了什么
 
 - **数据和服务器都没有变化。** 两个数据库都不变（主库仍是 schema 12，AI 库仍是 schema 11），没有新变量，`docker-compose.yml` 和 Nginx 配置也都不用改。
 - **深色主题**：批改后的选项是带色调的卡片（正确：橄榄色配绿线；错误：红褐色配橙红线），不再是实心色块；浅色主题不变。
@@ -125,23 +154,21 @@ UPDATE sessions SET device_id = NULL; DELETE FROM devices;
 - **登录锁定**：已复查，行为没有变化。
 - **测试和文档**：两个时而失败的测试现在是确定的，API 参考、数据库图和架构页面已更新。
 
-### 000000000000000.2 升级
+### 升级
 
 `docker compose pull`，然后 `docker compose up -d`。数据卷保持原样。
 
-### 000000000000000.3 检查
+### 检查
 
 应用菜单显示 **Xexam v2.8**。用户管理里每一行在学习记录书本图标的右边有一个数据库图标（管理员的是灰色）。
 
-### 000000000000000.4 回退到 v2.7
+### 回退到 v2.7
 
 把三个镜像的 `:latest` 改成 `:v2.7`，然后运行 `docker compose up -d`。不需要恢复数据：数据没有任何变化。
 
-## 00000000000000. 从 v2.6 升级到 v2.7
+## v2.6 → v2.7
 
-这一节编号 00000000000000，因为它是最新的。旧各节的编号不变。
-
-### 00000000000000.1 变了什么
+### 变了什么
 
 - **数据和服务器都没有变化。** 两个数据库都不变（主库仍是 schema 12，AI 库仍是 schema 11），没有新变量，`docker-compose.yml` 和 Nginx 配置也都不用改。
 - **管理员多了两个只读路由**：`GET /api/users/records?user=` 和 `GET /api/users/record?user=&id=`（在用户管理里查看任何用户的学习记录）。每次查看都会记入活动记录，名称是 `users.viewRecords`。调用 API 的脚本不受影响。
@@ -150,23 +177,21 @@ UPDATE sessions SET device_id = NULL; DELETE FROM devices;
 - **思考空间**：带思考强度的调用，向服务商要的是 **每条回答最多 Token 数** 加上思考的空间（最多 32 768）；不用设置什么。
 - **界面**：手机上的答题卡是左边的抽屉，学习记录和用户管理有了带页码的分页，深色主题变成全黑。
 
-### 00000000000000.2 升级
+### 升级
 
 `docker compose pull`，然后 `docker compose up -d`。数据卷保持原样。
 
-### 00000000000000.3 检查
+### 检查
 
 应用菜单显示 **Xexam v2.7**。用户管理里每一行在铅笔左边有一个书本图标；在手机上，考试或练习页面的左上角有答题卡按钮。
 
-### 00000000000000.4 回退到 v2.6
+### 回退到 v2.6
 
 把三个镜像的 `:latest` 改成 `:v2.6`，然后运行 `docker compose up -d`。不需要恢复数据：数据没有任何变化。
 
-## 0000000000000. 从 v2.5 升级到 v2.6
+## v2.5 → v2.6
 
-这一节编号 0000000000000，因为它是最新的。旧各节的编号不变。
-
-### 0000000000000.1 变了什么
+### 变了什么
 
 - **主数据库** 在 v2.6 后端第一次启动时，先写副本 `backups/xexam-schema11-<日期时间>.db`，再从 schema 11 升到 **schema 12**，只做一次。这一步增加一个可为空的列 `users.display_name`（别人看到的用户名）和唯一索引 `idx_users_display_name`；不改任何一行，也不改任何登录名。请留出大约和数据库一样大的磁盘空间给副本。详见 [database.md](database.md) 第 6.19 节。
 - **AI 数据库** 仍是 **schema 11**。每次启动时，ai-service 不写副本，直接加上表 `assess_latest`（每个用户最新的学习评估）、列 `usage.assess`、限额 `assess_per_day`（3）和 `assess_admins_exempt`（开），以及模型槽位 `assess`，它一开始沿用总结槽位的模型和思考强度（[database.md](database.md) 第 8.2k 节）。AI 学习评估现在是独立的功能，升级后对所有人都是开的；每个用户每天最多 3 次成功的评估，管理员不受限制。
@@ -177,215 +202,201 @@ UPDATE sessions SET device_id = NULL; DELETE FROM devices;
 - **Nginx**：前端镜像的配置在 `map $ai_deny $ai_forbidden_body` 里多了一个响应体（`name`、`请先设置用户名。`、代码 `auth.name`）。如果你用自己的配置替换了镜像里的 Nginx 配置，请加上这一行；否则没有用户名的用户在 AI 路由上会得到通用的响应体。路由 `GET /api/ai/assess/saved` 没有了（由 `GET /api/ai/assess/latest` 取代）；这一点不需要改 Nginx。
 - **调用 API 的脚本**：`GET /api/dashboard` 返回 `wrongTop`，不再返回 `popular`；登录的错误提示改成了 邮箱（`邮箱或密码不对。`、`这个邮箱已经有人用了。`）；没有用户名的会话在调用 `POST /api/auth/name` 之前都得到 403 `请先设置用户名。`。见 [api.md](api.md) 第 7 节的「v2.6 的变化」。
 
-### 0000000000000.2 升级
+### 升级
 
 先 `docker compose pull`，再 `docker compose up -d`。数据卷保持不变。后端日志里写着 `Upgraded the database to schema 12. A copy of the previous version was saved first: /data/backups/xexam-schema11-….db …`。
 
-### 0000000000000.3 检查
+### 检查
 
 程序菜单显示 **Xexam v2.6**。登录：会请你设置用户名，然后主页显示学习排行和 **最常错的题**，菜单底部的用户那一行打开 **个人资料**。
 
-### 0000000000000.4 回退到 v2.5
+### 回退到 v2.5
 
 把三个镜像的 `:latest` 改成 `:v2.5`，再运行 `docker compose up -d`。**不需要恢复数据**：v2.5 能直接打开 schema 12 的主库（它把更新的 schema 当作当前版本，从不读 `users.display_name`），AI 库仍是 schema 11（v2.5 忽略新的表、列和槽位）。用户名会保存着，留给以后的 v2.6；这期间在 v2.5 下新建的账户到时候会被要求设置。回退之前，如果你在 AI 设置里关掉了 **AI 学习评估** 功能，请先把它重新打开（[database.md](database.md) 第 8.2k 节）。想回到升级前的确切状态，请停掉后端，按 [database.md](database.md) 第 5 节恢复 `backups/xexam-schema11-<日期时间>.db`；之后写入的所有内容都会丢失。
 
-## 000000000000. 从 v2.4 升级到 v2.5
+## v2.4 → v2.5
 
-这一节编号 000000000000，因为它是最新的。旧各节的编号不变。
-
-### 000000000000.1 变了什么
+### 变了什么
 
 - **数据和服务器都没有变化。** 两个数据库都不变（主库仍是 schema 11，AI 库仍是 schema 11），没有新变量，`docker-compose.yml` 也不用改。新增的路由要么只读，要么沿用现有的 AI 表：`GET /api/dashboard`、`POST /internal/ai/assess`、`POST /api/ai/assess/ask` 和 `GET /api/ai/assess/saved`。AI 学习评估保存为引用 `assess@<日期>` 的 `summary` 对话，v2.4 会把它当成普通的总结对话显示。
 - **你会注意到的变化**（[usage.md](usage.md) 的 2.1 节和第 3 节）：主页变成仪表盘，有问候、页面入口、学习排行、最常练的题，以及给 AI+ 用户的 AI 学习状态评估；原来的主页（题库、工作表、**开始考试**、**开始练习**）是 **考试&练习** 页面，在菜单里排第二，地址 `#/study`。`#/` 的书签现在打开仪表盘。
 - **Nginx**：前端镜像里的配置也会不缓冲地转发 `/api/ai/assess/ask`。如果你用自己的 Nginx 配置替换了镜像里的那份，请把 `assess/ask` 加进流式转发的 AI 路由（那条列出 `send`、`retry`、`regenerate`、`edit`、`study/ask` 和 `summary/ask` 的正则）。
 
-### 000000000000.2 升级
+### 升级
 
 `docker compose pull`，然后 `docker compose up -d`。数据卷保持原样。
 
-### 000000000000.3 检查
+### 检查
 
 应用菜单显示 **Xexam v2.5**，前两项是 **主页** 和 **考试&练习**，主页上有学习排行。
 
-### 000000000000.4 回退到 v2.4
+### 回退到 v2.4
 
 把三个镜像的 `:latest` 改成 `:v2.4`，然后运行 `docker compose up -d`。不需要恢复数据：数据没有任何变化，保存下来的评估对话会显示成普通的总结对话。
 
-## 00000000000. 从 v2.3 升级到 v2.3.1
+## v2.3 → v2.3.1
 
-这一节编号 00000000000，因为它是最新的。旧各节的编号不变。
-
-### 00000000000.1 有什么变化
+### 有什么变化
 
 - **只是名字。** AI 服务的容器现在叫 `xexam-ai-service`（原来是 `ai-service`），与 `xexam-backend`、`xexam-frontend` 一致。Compose 服务名仍是 `ai-service`，所以 `docker compose logs ai-service`、`docker compose exec ai-service …`、`http://ai-service:8766` 和 `XEXAM_AI_UPSTREAM` 都不变。两个数据库都不变，没有新变量，除了新文件里的 `container_name`，`docker-compose.yml` 也不用改。
 - **脚本**：凡是按容器名调用 `docker logs ai-service`、`docker restart ai-service` 或 `docker exec ai-service …` 的，现在都要改成 `xexam-ai-service`。
 
-### 00000000000.2 升级
+### 升级
 
 `docker compose pull`，然后 `docker compose up -d`。Compose 会把旧的 `ai-service` 容器换成新名字的容器；数据卷保持不变。
 
-### 00000000000.3 检查
+### 检查
 
 应用菜单显示 **Xexam v2.3.1**，`docker compose ps` 列出 `xexam-frontend`、`xexam-backend` 和 `xexam-ai-service`，都是 `healthy`。
 
-### 00000000000.4 回退到 v2.3
+### 回退到 v2.3
 
 把三个镜像的 `:latest` 改成 `:v2.3`（如果改过 compose 文件里的容器名，也改回 `ai-service`），再 `docker compose up -d`。不需要还原：数据没有任何变化。
 
-## 0000000000. 从 v2.2 升级到 v2.3
+## v2.2 → v2.3
 
-这一节编号 0000000000，因为它是最新的。旧各节的编号不变。
-
-### 0000000000.1 有什么变化
+### 有什么变化
 
 - **数据和服务器都没有变化。** 两个数据库都不变（主数据库仍是 schema 11，AI 数据库也仍是 schema 11），没有新变量，`docker-compose.yml` 也不变。
 - **你会注意到的行为**（[usage.md](usage.md) 第 16 节）：AI 对话每次进入都是新对话，用侧边栏（手机上是抽屉）代替了对话和记忆两个标签页；平板和电脑的顶栏又显示标志图标。
 
-### 0000000000.2 升级
+### 升级
 
 `docker compose pull`，然后 `docker compose up -d`。不需要做别的事。
 
-### 0000000000.3 检查
+### 检查
 
 应用菜单显示 **Xexam v2.3**。打开 AI 对话：它从一个空的新对话开始。
 
-### 0000000000.4 回退到 v2.2
+### 回退到 v2.2
 
 把三个镜像的 `:latest` 改成 `:v2.2`，再 `docker compose up -d`。不需要还原：数据没有任何变化。
 
-## 000000000. 从 v2.1 升级到 v2.2
+## v2.1 → v2.2
 
-这一节编号 000000000，因为它是最新的。旧各节的编号不变。
-
-### 000000000.1 有什么变化
+### 有什么变化
 
 - **AI 数据库**仍是 schema 11。新 ai-service 第一次启动时，仍是 v2.1 默认值（每分钟 13 次请求 / 240 000 tokens）的匀速发送设置，会先做备份副本 `backups/xexam-ai-schema11-<日期时间>.db`，再一次性改成 13 / 230 000；`meta` 标记 `pace_default_230k` 记录这一步。你自己填的数值保留。详见 [database.md](database.md) 的 8.2i 节。
 - **主数据库**不变。
 - **你会注意到的行为**（[usage.md](usage.md) 第 17.9 节）：每个思考强度下拉框的第一项是 **默认**（不发送强度参数），从没动过的行也是默认，所以不再发送模型的默认强度；AI 对话有单独的强度按钮；手机顶栏用人形图标和提示代替账户名；答题页有主题按钮。
 
-### 000000000.2 升级
+### 升级
 
 `docker compose pull`，然后 `docker compose up -d`。如果你以前复制过 compose 文件，新文件里会在 `.env` 写明 `XEXAM_BACKEND_PORT` 和 `XEXAM_AI_PORT`；保持默认就什么都不用改。
 
-### 000000000.3 检查
+### 检查
 
 ai-service 的日志会说明它改了匀速发送的默认值（只在数值仍是旧默认值时）。**AI 安全 → 服务器** 显示每分钟 13 次请求和 230 000 tokens，除非你设置了自己的数值。
 
-### 000000000.4 回退到 v2.1
+### 回退到 v2.1
 
 把三个镜像的 `:latest` 改成 `:v2.1`，再 `docker compose up -d`。不需要还原：schema 相同，匀速发送的数值保持不变。
 
-## 00000000. 从 v2.0 升级到 v2.1
+## v2.0 → v2.1
 
-这一节编号 00000000，因为它是最新的。更早的各节保持原来的编号。
-
-### 00000000.1 有什么变化
+### 有什么变化
 
 - **AI 数据库**在新 ai-service 第一次启动时，先写备份副本 `backups/xexam-ai-schema10-<日期时间>.db`，再从 schema 10 升到 **schema 11**，只升一次。新增 `connections.effort_family`（对每个已有连接推断填写；请在连接表单里核对）和 `chats.pick_effort`，并清除与所属连接家族不符的已存槽位强度。详情：[database.md](database.md) 的 8.2h 节。
 - **主数据库**不变。
 - **你会注意到的行为**（[usage.md](usage.md) 的 17.9 节）：思考强度按连接设置，每次调用都发送强度（不选就是模型默认）；**默认** 按钮没有了；AI+ 关闭时模型行变灰；AI Chat 多了 **强度** 一步；顶栏多了明暗按钮。
 
-### 00000000.2 升级
+### 升级
 
 `docker compose pull`，然后 `docker compose up -d`。compose 不用改。之后打开 **AI 设置 → 连接与模型**，核对每个连接的 **思考强度参数**。
 
-### 00000000.3 检查
+### 检查
 
 ai-service 的日志会写明数据库已升到 schema 11，并为每个连接打印一行（id 和家族）。**AI 设置** 里每个连接卡片都显示家族。
 
-### 00000000.4 回退到 v2.0
+### 回退到 v2.0
 
 停止服务，把 `backups/xexam-ai-schema10-<日期时间>.db` 恢复到 AI 卷（见 [database.md](database.md) 的 8.4 节），把三个镜像的 `:latest` 改成 `:v2.0`，再运行 `docker compose up -d`。升级之后写入的设置、对话和用量会丢失。主数据库不用恢复。
 
-## 0000000. 从 v1.9 升级到 v2.0
+## v1.9 → v2.0
 
-这一节编号为 0000000，因为它是最新的一节。较旧的各节保持原来的编号。v2.0 是一次数据库整理：Xexam 的外观和行为都不变。
+v2.0 是一次数据库整理：Xexam 的外观和行为都不变。
 
-### 0000000.1 有什么变化
+### 有什么变化
 
 - **主数据库**在新后端第一次启动时，先写一份副本 `backups/xexam-schema10-<日期时间>.db`，再从 schema 10 升到 **schema 11**，只升一次。九张表带外键重建，指向不存在对象的行按固定规则删除或脱开（计数并写进日志，副本里有这些行），没用的旧表 `stats` 和 `settings` 被删除，新增三个索引（其中一个是 `users.uid` 上的唯一索引，两个用户标记相同时会跳过并给出警告）。整个步骤是一个事务，遇到任何意外都回滚。详情见 [database.md](database.md) 的 6.17 节。
 - **AI 数据库**在新 ai-service 第一次启动时，先写一份副本 `backups/xexam-ai-schema9-<日期时间>.db`，再从 schema 9 升到 **schema 10**，只升一次。旧表 `secrets` 和 `settings`、`limits`、`chats` 里十六个没用的列被删除（日志只写数量，绝不写值）。详情见 [database.md](database.md) 的 8.2g 节。
 - **没有别的变化**：没有新设置，API 不变，compose 不变；界面和回答都一样。
 - **磁盘和时间**：`xexam_backend_data` 所在的卷请留出约两倍主数据库大小的空闲空间（备份加重建的表），`xexam_ai_data` 所在的卷留出和 AI 数据库差不多的空间。学习记录很多时第一次启动会更久；服务器要等两个升级都完成后才开始监听。
 
-### 0000000.2 升级
+### 升级
 
 1. **备份两个数据卷**（先停止，做法同 [README](../../README/README.zh-CN.md) 的升级一节），并检查剩余磁盘空间。
 2. `docker compose pull`，再 `docker compose up -d`。
 
-### 0000000.3 升级后的检查
+### 升级后的检查
 
 - `/api/info` 和**关于**页面显示 `2.0`。
 - 后端日志里有 `Upgraded the database to schema 11` 和它写的副本；只有清理过东西时才有：`Removed <n> orphaned rows of <relation> (copy in the backup).`、`Detached <n> questions from a missing bank; they are kept in the legacy bank.` 和 `Removed the unused legacy table <stats|settings> (<n> rows, …)`。以 `Warning: <n> user identity stamps are shared by more than one user` 开头的一行表示有重复：见 6.17。
 - ai-service 日志里有 `Upgraded the AI database to schema 10` 和 `Removed the unused legacy table secrets (<n> rows) and <k> unused columns (copy in the backup).`
-- 如果升级失败，日志写 `cannot open database: the upgrade to schema 11 stopped (<原因>). Nothing was changed; the copy <路径> was written.`（AI 一侧是 `cannot upgrade the AI database`）。文件原封不动，副本保留，下次启动再试。
+- 如果升级失败，日志写 `cannot open database: the upgrade to schema 11 stopped (<原因>). Nothing was changed; a copy is kept at <路径>.`（AI 一侧是 `cannot upgrade the AI database`）。文件原封不动，副本保留，下次启动再试（再次失败时写的副本会被删掉，所以只留一份）。
 
-### 0000000.4 回滚到 v1.9
+### 回滚到 v1.9
 
 - **主数据库**：不用恢复。v1.9 的后端能原样打开 schema 11 的文件；它重新建出来的空 `stats` 表，之后 v2.0 会再删掉（见 [database.md](database.md) 的 6.18 节）。
 - **AI 数据库**：v1.9 的 ai-service 拒绝 schema 10（`written by a newer ai-service`）。停掉整个栈，按 [database.md](database.md) 的 8.4 节把 `backups/xexam-ai-schema9-<日期时间>.db` 恢复到 AI 卷（删掉 `xexam-ai.db-wal` 和 `xexam-ai.db-shm`），把三个镜像改成 `:v1.9`，再 `docker compose up -d`。升级之后写入的设置、对话和用量不在副本里，会丢。
 - **比 v1.9 更早**：还要恢复主数据库的副本 `xexam-schema10-<日期时间>.db`，并按你要回到的那个版本的回滚步骤（下面各节）操作。
 - 升级前的备份里仍有旧的服务商密钥（AI 副本里的表 `secrets`）：请妥善保管，不需要时删除（见 [security.md](security.md) 第 11 节）。
 
-## 000000. 从 v1.8 升级到 v1.9
+## v1.8 → v1.9
 
-这一节编号为 000000，因为它是最新的一节。旧的各节编号不变。从 v1.6 和 v1.7 升级的步骤相同：它们的 AI schema 都是 8。
+从 v1.6 和 v1.7 升级的步骤相同：它们的 AI schema 都是 8。
 
-### 000000.1 有什么变化
+### 有什么变化
 
 - **AI 数据库**在新 ai-service 第一次启动时，从 schema 8 升级到 **schema 9**，只做一次，并先做副本 `backups/xexam-ai-schema8-<日期时间>.db`。这一步添加 `connections.enabled`（所有连接保持**启用**）和 `limits` 里三个匀速发送的列（`pace_on` 1、`pace_rpm` 15、`pace_tpm` 250 000），重建 `model_slots`（`study` 行被复制成 `hint` 和 `explain` 两行：两者都沿用原来的学习模型和思考强度），并把已保存的 Gemma 思考强度改写成请求相同的 Google 系列。详情见 [database.md](database.md) 的 8.2f 节。
 - **主数据库**不变。
 - **你会注意到的行为**（[usage.md](usage.md) 第 17.10 节）：功能开关改成每行模型一个，对管理员同样生效；AI 出题和 AI 导入的匀速发送默认开启（每分钟 13 次请求、230 000 tokens，按填写原样使用；v2.1 起不再暗留 10% 余量，升到 schema 11 的 AI 数据库会转换已存的值以保持实际速度不变：仍是旧默认值 15 / 250 000 的改成 13 / 230 000，其他值原样保留）；**AI 安全**分成七个子页；**Gemma** 思考按钮没有了；发往 AI 服务商的请求重新带上 `xexam-ai-service/<版本>` 作为 `User-Agent`，除非设成 `XEXAM_AI_USER_AGENT_NAME=none`（v1.8 的行为）。
 - **Compose**：单机不需要任何改动。新的变量（`XEXAM_FRONTEND_PEERS`、`XEXAM_INTERNAL_TOKEN_REQUIRED`、`XEXAM_BACKEND_UPSTREAM`、`XEXAM_AI_UPSTREAM`、`XEXAM_NGINX_RESOLVER`）和 `docker-compose.frontend.yml`、`docker-compose.backend.yml`、`docker-compose.ai-service.yml` 只在把服务分到不同机器上运行时才有用。
 
-### 000000.2 升级
+### 升级
 
 1. **备份两个数据卷**（先停止，做法同 [README](../../README/README.zh-CN.md) 的升级一节）。
 2. `docker compose pull`，然后 `docker compose up -d`。
 
-### 000000.3 升级后的检查
+### 升级后的检查
 
 - `/api/info` 和 **关于 Xexam** 页面显示 `1.9`；ai-service 日志里有 `Upgraded the AI database to schema 9` 和它写下的副本。
 - **AI 设置** 里每个连接都有开关（已启用），除 **默认** 外每一行模型都有开关；**提示** 和 **解析** 是两行，模型和原来的 **学习** 行相同。
 
-### 000000.4 回滚到 v1.8
+### 回滚到 v1.8
 
 - **主数据库**：不需要恢复。
 - **AI 数据库**：v1.8 的 ai-service 不接受 schema 9（`written by a newer ai-service`）。停止整套服务，按 [database.md](database.md) 的 8.4 节把 `backups/xexam-ai-schema8-<日期时间>.db` 恢复到 AI 卷里（删掉 `xexam-ai.db-wal` 和 `xexam-ai.db-shm`），把三个镜像改成 `:v1.8`，运行 `docker compose up -d`。升级之后写入的设置、对话和用量不在副本里，会丢失。
 
-## 00000. 从 v1.5 升级到 v1.6
+## v1.5 → v1.6
 
-这一节编号为 00000，因为它是最新的一节。旧的各节编号不变。
-
-### 00000.1 有什么变化
+### 有什么变化
 
 - **主数据库**在新后端第一次启动时，先写一份备份副本 `backups/xexam-schema9-<date-time>.db`，然后从 schema 9 升到 **schema 10**，只做一次。这一步只增不改：`users` 增加 `can_download_banks`（默认 0，即关）。所以升级之后只有管理员能下载题库，直到你在**用户管理**的题库对话框里给别的用户勾选 **下载题库**。日志行是 `system.migrate`，`from` 为 9，`to` 为 10。
 - **AI 数据库**的 schema 仍是 8：`model_slots` 增加可为 NULL 的列 `effort`（思考强度；空 = 默认，什么都不发送），在 ai-service 启动时自动添加，不需要备份副本。
 - 新功能：题库下载（Excel 和 Word）、每个功能的思考强度、结构化的 AI 出题回答、登录所在地的补查，见[更新日志](changelog.md)。
 
-### 00000.2 升级
+### 升级
 
 `docker compose pull`，再 `docker compose up -d`。不需要新的 `docker-compose.yml`，不要用 `down -v`。升级前照常备份两个数据卷（先停止，做法同 [README](../../README.md#upgrading) 的升级一节）。
 
-### 00000.3 升级后的检查
+### 升级后的检查
 
 - `/api/info` 和**关于**页显示 `1.6`；后端日志里有 `Upgraded the database to schema 10`，并附上写出的备份副本。
 - **题库管理**里每个题库有 **下载** 按钮；**用户管理**的题库对话框里有 **下载题库** 复选框。
 
-### 00000.4 回退到 v1.5
+### 回退到 v1.5
 
 - **主数据库**：不用恢复。v1.5 的后端能原样打开 schema 10 的文件（新列被忽略）。恢复 `xexam-schema9-<date-time>.db` 是可选的，会丢掉此后写入的内容。
 - **AI 数据库**：不用恢复。v1.5 的 ai-service 忽略 `model_slots.effort`；思考强度的选择不再生效。
 - v1.6 不会删除迁移前的备份副本；不再需要旧的时请手动删除。
 
-### 00000.5 测试了什么
+### 测试了什么
 
 - 只使用本地模拟的服务，测试了：带数据的文件和空文件从 schema 9 到 10（一份备份，一行 `system.migrate`，表和新文件相同）、权限（默认关，改角色时保留，管理员总是有，没有时 403，每次请求都从数据库读）、Excel 往返（下载后再导入，题目相同）、Word 文件（结构、语言顺序、正确选项的标记）、每一族的思考强度参数以及 400 / 422 之后去掉参数的重发、结构化输出的退回、`answer` 字段、登录所在地的补查（每个地址查一次、限流后暂停、不覆盖）。
 - 发布检查没有覆盖：所有 Word 版本打开文件的效果（文件只用内置样式）、真实互联网上的服务商（只有几次手动调用），以及真机上的手机布局。
 
-## 0000. 从 v1.3 升级到 v1.4
-
-这一节编号为 0000，因为它是最新的一节。旧的各节编号不变。
+## v1.3 → v1.4
 
 **先做升级步骤：卷改名了**（`xexam_data` → `xexam_backend_data`，`xexam_link` → `xexam_ai_auth`）。更新后，在把旧数据复制过去之前，Xexam 会以空数据库启动：
 
@@ -395,40 +406,38 @@ ai-service 的日志会写明数据库已升到 schema 11，并为每个连接�
 
 Portainer 里用同样的方法，把 `xexam_data` 的内容复制到 `xexam_backend_data`。旧卷 `xexam_data` 和 `xexam_link` 原样保留，直到你手动删除（`docker volume rm`）；`xexam_link` 用不着，会新建一个令牌。
 
-### 0000.1 有什么变化
+### 有什么变化
 
 - **主数据库**在新后端第一次启动时，先写一份备份副本 `backups/xexam-schema8-<date-time>.db`，然后从 schema 8 升到 **schema 9**，只做一次。这一步只增不改：users 增加 `last_active_ip`、`last_active_country`、`last_active_region`、`last_active_city` 和 `last_active_ua`；不回填任何数据，所以**最后活动 IP / 活动所在地 / 最后活动设备**会在用户再次活动时逐步出现。日志行是 `system.migrate`，`from` 为 8，`to` 为 9。
 - **AI 数据库**在新 AI 服务第一次启动时，先在 AI 卷里写一份备份副本 `backups/xexam-ai-schema7-<date-time>.db`，然后从 schema 7 升到 **schema 8**，只做一次。新增空表 `geo_settings`（外部所在地查询）。
 - 升级后**所在地来源**是 **Cloudflare 请求头**：在管理员设置并启用外部查询 API 之前，不会查询任何东西，也不会向任何地方发送数据（见 [usage.md](usage.md) 的 14.2 节）。
 - **用户管理**多了一组行和**所在地来源**设置；**系统日志**每一行显示 **IP · 所在地 · 设备**。v1.4 的其余内容（AI 对话的模型名规则和默认信任内网代理）见[更新日志](changelog.md)。
 
-### 0000.2 升级
+### 升级
 
 1. **备份两个数据卷**（先停止，做法同 [README](../../README.md#upgrading) 的升级一节）。
 2. 取用新的 `docker-compose.yml`（里面有 `XEXAM_TRUSTED_PROXIES` 的默认值），保留你的 `.env`，然后依次执行 `docker compose pull`、`docker compose down`、复制命令 `docker run --rm -v xexam_data:/from:ro -v xexam_backend_data:/to alpine sh -c 'find /to -mindepth 1 -delete && cp -a /from/. /to/'`（本节开头的步骤；在第一次启动 v1.4 **之前**），最后 `docker compose up -d`。不要用 `down -v`。
 3. 可选：没有 Cloudflare 时要显示所在地，见 [deployment.md](deployment.md) 的 3.5 节。
 
-### 0000.3 升级后的检查
+### 升级后的检查
 
 - `/api/info` 和**关于**页显示 `1.4`；日志里有 `Upgraded the database to schema 9`（后端）和 `Upgraded the AI database to schema 8`（ai-service），各自附上写出的备份副本。
 - 在**用户管理**里打开登录信息的眼睛：再次活动过的用户显示**最后活动 IP**、**活动所在地**和**最后活动设备**；**所在地来源**是 **Cloudflare 请求头**。
 
-### 0000.4 回退到 v1.3
+### 回退到 v1.3
 
 - **主数据库**：v1.3 重新使用卷 `xexam_data`，里面还是升级之前的状态（v1.4 期间没有往里写过）；v1.4 期间写入的内容在 `xexam_backend_data` 里（想保留就复制回 `xexam_data`：v1.3 的后端可以原样打开 schema 9 的文件，新列会被忽略）。恢复 `xexam-schema8-<date-time>.db` 是可选的。
 - **AI 数据库**：停止整个栈，把 `xexam-ai-schema7-<date-time>.db` 放回作为 AI 数据库（卷 `xexam_ai_data` 里的 `/data/xexam-ai.db`），把三个镜像改成 `:v1.3` 再启动。在 v1.4 期间写入 AI 数据库的内容（对话、用量、外部查询的设置和密钥）会丢失。v1.3 会拒绝 schema 8 的文件，所以不会悄悄损坏。
 - v1.4 不会删除迁移前的备份副本；不再需要旧的时请手动删除。
 
-### 0000.5 测试了什么
+### 测试了什么
 
 - 后端 583 个测试、前端 819 个、AI 服务 1113 个，全部通过，包括：带数据的文件从 schema 8 到 9 和 7 到 9（新旧文件表相同，一份备份，一行 `system.migrate`）、AI 的 schema 1 到 7 到 8（每条路径表相同）、来源规则（Cloudflare 模式忽略查询；外部模式忽略 Cloudflare 的所在地请求头）、眼睛关闭时不查询、**清除记录**清空最后活动各列和记忆、保留地址过滤，以及密钥不出现在应答、日志行和数据库文件里，只使用本地模拟的服务商（成功、超时、HTTP 500、不是 JSON、缺字段、拒绝重定向、过大）。
 - 发布检查没有覆盖：真实互联网上的服务商（只有几次用公开示例地址 `8.8.8.8` 的手动**测试**），以及真机上的手机布局。
 
-## 000. 从 v1.2 升级到 v1.3
+## v1.2 → v1.3
 
-这一节编号 000，因为它最新。更早的各节编号不变。
-
-### 000.1 有什么变化
+### 有什么变化
 
 - **主数据库**从 schema 7 升到 **schema 8**，只在新后端第一次启动时进行一次，之前先写副本 `backups/xexam-schema7-<日期-时间>.db`。这一步只增不改：会话多了开始时间、记住标志、地址和设备；用户多了 `last_active_at` 和四个登录信息列；新增表 `activity_log` 和 `system_settings`。每个已有会话都以升级时刻作为开始时间，所以管理员最迟在升级后 7 天退出。
 - **AI 数据库**从 schema 6 升到 **schema 7**，只在新 AI 服务第一次启动时进行一次，之前先在 AI 卷里写副本 `backups/xexam-ai-schema6-<日期-时间>.db`。它还给消息加三个可为 NULL 的列，用来保存 AI 对话回答的思考（`reasoning`、`reasoning_ms`、`reasoning_truncated`；旧回答没有值，也不显示思考块）。原来的服务商设置和密钥变成**连接 1**（以你地址的主机名命名；密钥是复制，不是移走），设置里的模型成为**默认**模型，AI+ 的开关状态保持不变，所以每个功能仍然用和以前一样的模型。**AI 提示** 和 **AI 解析** 合并成一项权限（**AI 提示+解析**）：原来只开了其中一项的用户，两项都保留。对话变成树（每条消息指向它前面那条，最后一条消息就是当前显示的分支）。旧的设置列和 `secrets` 表留在文件里不再使用。
@@ -437,36 +446,34 @@ Portainer 里用同样的方法，把 `xexam_data` 的内容复制到 `xexam_bac
 - **真实访客地址和所在地**：新的 `docker-compose.yml` 让 Nginx 信任自带的 `cloudflared` 容器（默认 `XEXAM_TRUSTED_PROXIES=172.31.254.2`）。用旧的 compose 文件时谁都不信任：一切照常，只是 IP 列显示 Nginx 看到的地址。`cloudflared` 如果跑在宿主机或另一台机器上，见 [deployment.md](deployment.md) 的 3.5 节。**登录 IP 和所在地的眼睛按钮**升级后是隐藏状态。
 - **删除的内容**：AI 设置的路由 `POST /api/ai/admin/verify` 和 `POST /api/ai/admin/models`（由连接和模型路由取代）以及旧的设置界面。v1.2 时开着的浏览器标签页在刷新之前会报错。
 
-### 000.2 升级
+### 升级
 
 1. **备份两个数据卷**（先停止，做法同 [README](../../README.md#upgrading) 的升级一节）。
 2. **拿新的 `docker-compose.yml`**（建议；它增加了 `tunnel` 网络、固定的 `public` 子网、Nginx 变量和 `cloudflared` profile），保留你的 `.env`，然后 `docker compose pull` 和 `docker compose up -d`。不要用 `down -v`。
 3. 要使用自带的隧道：在 `.env` 里写 `TUNNEL_TOKEN`，在 Cloudflare 控制台把隧道的公共主机名设成 `http://frontend:8080`，用 `docker compose --profile tunnel up -d` 启动。把别处运行的 `cloudflared` 停掉。
 4. 可选，要显示地区和城市：在 Cloudflare 打开 **Add visitor location headers**（Rules > Managed Transforms）；只要国家的话什么都不用做。
 
-### 000.3 升级后的检查
+### 升级后的检查
 
 - `/api/info` 和**关于**页显示 `1.3`；日志里有 `Upgraded the database to schema 8`（后端）和 `Upgraded the AI database to schema 7`（ai-service），各自附带它写下的副本。
 - **AI 设置**显示一个带模型的连接、默认模型和与以前相同的功能；AI 对话里旧对话连同消息都在。
 - 用管理员登录：**用户**页有**最后活动**；系统日志的**活动记录**标签里有一条 `system.migrate`。
 - 在隧道后面，在**用户**页打开登录信息的眼睛按钮并重新登录：记录里显示你的公网地址，有所在地请求头时还有你的国家；没有隧道时显示连接地址。
 
-### 000.4 回退到 v1.2
+### 回退到 v1.2
 
 - **主数据库**：不用恢复。v1.2 后端会照原样打开 schema 8 的文件（新列有默认值，新表被忽略）。恢复 `xexam-schema7-<日期-时间>.db` 是可选的，会丢掉此后写入的内容。
 - **AI 数据库**：停止整个服务，把 `xexam-ai-schema6-<日期-时间>.db` 放回去当 AI 数据库（卷 `xexam_ai_data` 里的 `/data/xexam-ai.db`），把三个镜像改成 `:v1.2.1` 再启动。v1.3 期间写进 AI 数据库的内容（对话及其分支、第 2 个及以后的连接、共享回答）会丢失。v1.2 会拒绝 schema 7 的文件，所以不会悄悄损坏；从 schema 7 没有降级办法，因为有分支的对话无法拍平。
 - v1.3 不会删除迁移前的副本；不再需要的旧副本请手动删除。
 
-### 000.5 测过什么
+### 测过什么
 
 - 后端 548、前端 784、AI 服务 1044 个测试全部通过，其中包括：带数据的文件从 schema 7 到 8 和 6 到 7（旧文件和新文件的表相同）、schema 8 文件上的 v1.2 式会话、登录信息眼睛按钮（隐藏：不再记录新的内容，已保存的值不返回；开：显示，只来自可信的头；明确清除：用户、会话和活动记录里的全部清空）、Nginx 的真实地址各种组合，以及两个服务之间「密钥不外传」的规则。
 - 发布检查没有覆盖：真实的服务商、真实的 Cloudflare 隧道和所在地请求头；新页面的手机布局没有在真机上走查。
 
-## 00. 从 v1.0 升级到 v1.1
+## v1.0 → v1.1
 
-本节编号为 00，因为它是最新的一节。较早的各节保持原有编号。
-
-### 00.1 有什么变化
+### 有什么变化
 
 - **主数据库**在新后端第一次启动时，从 schema 6 升级到 **schema 7**，只升级一次。新增四列：考试的**时间限制**（`attempts.time_limit`，不限时的考试和练习为 NULL）、考试的结束方式（`attempts.ended`：手动交卷还是倒计时结束），以及 AI 生成题库的两个 JSON 字段（`banks.ai_job`、`banks.ai_meta`）。v1.1 之前保存的记录保持原样，仍按 v1.0 的方式计分。
 - **AI 数据库**在新 AI 服务第一次启动时，从 schema 4 升级到 **schema 6**（先做 schema 5 的步骤，再做 schema 6 的步骤），只升级一次。新增生成与导入任务的记录、生成或导入计入配额的日期、每个用户的**功能权限**（`users.features_off`，默认六项全部允许），以及新的上限：**每次生成任务最多调用 AI 15 次**、**每次导入任务最多调用 AI 25 次**、**导入文件最大 20 MB**、**导入最多 50 道题**。AI 对话、记忆、密钥、设置和用量记录都保留。
@@ -476,34 +483,32 @@ Portainer 里用同样的方法，把 `xexam_data` 的内容复制到 `xexam_bac
 - **题库**：题库管理页新增复选框、**删除所选** 和 **AI 生成题目** 工具栏，以及独立的 **AI 导入** 卡片。现有题库不受影响。AI 生成的题库和其他新题库一样共享（`AI_BANKS_AUTO_SHARE`，默认开启）。
 - **容量增长**：一个 20 题的 AI 生成题库约 90 KB，每个能看到它的人在题库下载中也会得到同样大小的一份。每天生成 5 次，每年约 170 MB；20 个用户每人每天生成 3 次，每年约 2 GB。v1.1 不限制保留的 AI 题库数量。
 
-### 00.2 升级步骤
+### 升级步骤
 
 1. **备份两个数据卷**（先停止，参见 [README](../../README/README.zh-CN.md#升级) 的升级部分）。后端和 AI 服务在修改数据库前，各自会写一份副本，但两个数据卷各留一份副本是最简单的回退方法。
 2. **拉取三个镜像并启动**（不要使用 `down -v`）：`docker compose pull`，然后 `docker compose up -d`。compose 文件、数据卷和 `.env` 保持不变。
 3. **查看日志**：`docker compose logs backend` 应显示已写入 `backups/xexam-schema6-<YYYYMMDD-HHMMSS>.db` 并升级到 schema 7；`docker compose logs ai-service` 应显示已写入 `backups/xexam-ai-schema4-<YYYYMMDD-HHMMSS>.db` 并把 AI 数据库升级到 schema 6。升级前请确保剩余空间与两个数据库的总大小相当。
 
-### 00.3 升级后检查
+### 升级后检查
 
 - `http://localhost:8765/api/info` 显示 `"version": "1.1"`。
 - `docker compose ps` 列出三个健康的容器。
 - 打开 **AI 设置**（管理员）：标签页为 **AI+ 功能**、**AI+ 用户**、**AI 用量**、**AI 题库**（新增）和 **AI 安全**；生成与导入的调用上限分别显示 15 和 25。
 - 打开 **题库管理** 和考试：可以从首页开始限时考试，练习不限时，与以前一样。
 
-### 00.4 回退到 v1.0
+### 回退到 v1.0
 
 v1.0 无法打开 schema 7 和 schema 6，因此两个数据库都要回退。停止容器，把 `backups/xexam-schema6-<日期时间>.db` 恢复为主数据库，把 `backups/xexam-ai-schema4-<日期时间>.db` 恢复为 AI 数据库（AI 数据卷中的密钥文件 `secret.key` 不变），然后启动 v1.0 镜像。升级后写入的内容会随副本一起丢失：新的考试、AI 生成和导入的题库、AI 任务及其用量记录。
 
-### 00.5 测试内容
+### 测试内容
 
 v1.1 的升级使用模拟数据测试：`backend/tests/v11_time_limit.rs`（从 schema 6 开始的主数据库）和 `ai-service/tests/v11_store.rs`（从 schema 4 开始的 AI 数据库）。检查是否先写入一份备份副本、旧记录是否保持不变，以及新列和索引是否存在。
 
 ---
 
-## 0. 从 v0.9.1 升级到 v1.0
+## v0.9.1 → v1.0
 
-这一节编号为 0，因为它是最新的一节。较早的各节保持原来的编号（v0.9 为 0b，第 1 到 12 节不变）。
-
-### 0.1 会有什么变化
+### 会有什么变化
 
 - **AI 数据库** 在新的 ai-service 第一次启动时一次性地从 schema 3 升级到 **schema 4**。它新增三列，保存每个用户的请求上限（每分钟 **5 次**、每小时 **20 次**、每天 **100 次**），再加一列保存 **回答字数**（**1000 个字符**）。你的 AI 对话、记忆、密钥、设置和用量记录都保留。
 - **记忆字数**：仍是旧默认值 300 的 **每条记忆最多字数** 上限，在这次升级中变成 200。你自己选的其他值保持不变。如果想要回 300，请在 AI 设置 › AI 安全 里重新设置。
@@ -513,34 +518,32 @@ v1.1 的升级使用模拟数据测试：`backend/tests/v11_time_limit.rs`（从
 - **主数据库不变**（仍是 schema 6）。学习记录、题库和用户都不受影响。
 - **外观和行为**：手机布局、替代练习和成绩里 AI 窗口的 AI+ 面板、分开的 **核对答案** 和 **下一题** 按钮、居中的页脚行，以及 AI 设置的四个标签页。它们都不需要设置。
 
-### 0.2 升级
+### 升级
 
 1. **备份两个数据卷**（先停止，和 [README](../../README.md#upgrading) 的升级一节一样）。AI 服务在改动数据库之前会写它自己的副本，但两个卷都备份一份，仍然是最简单的退路。
 2. **拉取三个镜像并启动**（不要用 `down -v`）：`docker compose pull`，然后 `docker compose up -d`。compose 文件、卷和 `.env` 都保持原样。
 3. **查看 AI 服务的日志**：`docker compose logs ai-service` 应该写明它在 AI 卷里写了副本 `backups/xexam-ai-schema3-<YYYYmmdd-HHMMSS>.db`，并把 AI 数据库升级到了 schema 4。备份和 AI 数据库差不多大；升级前请先留出同样大小的可用空间。
 
-### 0.3 升级后的检查
+### 升级后的检查
 
 - `http://localhost:8765/api/info` 显示正在运行的版本（发布版中为 `"version": "1.0"`）。
 - `docker compose ps` 列出三个 `healthy` 的容器。
 - 打开 **AI 设置**（管理员）：页面有四个标签页 **AI+ 功能**、**AI+ 用户**、**AI 用量** 和 **AI 安全**；在 **AI 安全** 下，请求上限显示 5、20 和 100，回答字数显示 1000。
 - 为你的用户确定上限：默认值是用来防止费用和滥用的保护，不是用量配额。请确认 AI 服务的时区（`TZ`）得到的每天重置时间是你想要的。
 
-### 0.4 回退到 v0.9.1
+### 回退到 v0.9.1
 
 主数据库不需要恢复（v0.9.1 原样打开它的 schema 6 数据库）。AI 数据库需要：v0.9.1 拒绝 schema 4。要回退，请停止容器，把 AI 卷里的副本 `backups/xexam-ai-schema3-<日期-时间>.db` 恢复为 AI 数据库，然后启动 v0.9.1 镜像。升级之后写入的所有 AI 内容都会随之丢失：对话、记忆、保存的回答、用量记录，以及对 AI 设置和上限的修改。同一时间段的学习记录保留。
 
-### 0.5 测试过什么
+### 测试过什么
 
 锁定这次升级的测试：AI 服务把 schema 1、2 和 3 都升级到 4，每条路径上的 `sqlite_master` 都相同，先写一份备份副本，保留虚构的数据行和旧的上限值，并且把旧默认值 300 的记忆上限改为 200，只改一次。测试列在 v1.0 的更新日志条目里（`docs/zh-CN/changelog.md`）。
 
 ---
 
-## 0b. 从 v0.8 升级到 v0.9
+## v0.8 → v0.9
 
-这一节编号为 0b，这样第 1 到 12 节的编号（别的文档链接到它们）保持不变。
-
-### 0b.1 会有什么变化
+### 会有什么变化
 
 v0.9 新增了学习时的 AI 帮助（练习里的 AI 提示和 AI 解析、成绩页上的 AI 解析、一条记录的 AI 总结；见 [usage.md](usage.md) 第 5.1、6.1 和 7.1 节）。它**不需要新的 `docker-compose.yml`**：还是同样的三个镜像，只是标签换成新的，卷和网络都一样，也没有新的设置。
 
@@ -559,7 +562,7 @@ v0.9 新增了学习时的 AI 帮助（练习里的 AI 提示和 AI 解析、成
 关于这些副本要知道的：
 
 - **空闲磁盘空间**：每份副本都是它的数据库的完整副本（SQLite `VACUUM INTO`），所以每个服务在它的卷里需要的空闲空间，约等于它的数据库现在的大小。磁盘满了会让那个服务无法启动，数据库保持不变。
-- **它们从不会自动删除**，而且它们保存着写下它们时存在的一切，包括你或管理员之后删除的对话和学习记录。不再需要时请自己删除旧副本（`docker run --rm -v xexam_data:/data alpine rm /data/backups/<文件名>`），并且要像数据库一样妥善保管它们（[database.md](database.md)）。
+- **它们不会自动删除**（从 v3.5 起有一个例外：再次失败的升级重复写出的那一份），而且它们保存着写下它们时存在的一切，包括你或管理员之后删除的对话和学习记录。不再需要时请自己删除旧副本（`docker run --rm -v xexam_data:/data alpine rm /data/backups/<文件名>`），并且要像数据库一样妥善保管它们（[database.md](database.md)）。
 - 已经迁移过的数据库再次打开时，不会写新的副本，也不会写入任何东西。
 
 你还会注意到：
@@ -569,7 +572,7 @@ v0.9 新增了学习时的 AI 帮助（练习里的 AI 提示和 AI 解析、成
 - AI 用量统计新增了 **按功能** 表（AI 对话、AI 提示、AI 解析、AI 总结）。
 - **对话上限会把新的对话计算在内**：每次练习、每场考试和每条总结过的记录都是一个对话，一次请求是两条消息，所以一次很长的练习在大约 200 次请求之后就会用完默认的每个对话 400 条消息（usage.md，第 17 节）。
 
-### 0b.2 升级
+### 升级
 
 ```bash
 # 1. 备份两个卷（先停止；备份文件里是你的整个数据库，不要提交它们）
@@ -589,7 +592,7 @@ docker compose logs ai-service
 
 你的 `docker-compose.yml` 和 `.env` 保持不变。**源码构建**：在仓库根目录运行 `git pull && docker compose -f docker/docker-compose.build.yml up -d --build`。想有意留在 v0.8，就让三个镜像都保持 `:v0.8` 标签。
 
-### 0b.3 升级后的检查
+### 升级后的检查
 
 - [ ] `docker compose ps` 列出 `xexam-frontend`、`xexam-backend` 和 `ai-service`，都是 `healthy`。
 - [ ] `/api/info` 里的 `version` 是 `0.9`。
@@ -599,7 +602,7 @@ docker compose logs ai-service
 - [ ] 想试试新功能：用有 **AI+ 功能** 的账号登录，开始一次练习，按 **AI 提示**（usage.md，第 5.1 节）。
 - [ ] 把容器再重启一次，不会写新的副本，也没有升级的日志行。
 
-### 0b.4 回退到 v0.8
+### 回退到 v0.8
 
 两个数据库的回退方式不同。
 
@@ -629,7 +632,7 @@ docker compose up -d
 
 以后要再升级，就把 v0.9 的镜像换回来。仍然是 schema 6 的主数据库不会再次迁移，也不会写新的副本；你恢复成 schema 2 的 AI 数据库会再次迁移，先写一份新的副本。
 
-### 0b.5 测试过什么
+### 测试过什么
 
 只用合成数据（`backend/tests/v09_ai_study.rs`、`db_golden.rs`、`ai-service/tests/` 和 `tests/integration/`）：
 
@@ -901,7 +904,7 @@ v0.6 引入了账户和登录（schema v3）；v0.7 又加上了按用户设置�
 
 ### 3.4 回退到 v0.5
 
-和第 2.6 节一样，用副本 `xexam-schema2-….db` 和镜像 `docker.io/yuminspace/xexam-backend:v0.5.1`、`docker.io/yuminspace/xexam-frontend:v0.5.1`（v0.5 本身只在私有的镜像副本 `ghcr.io/yumin-space/` 上）。升级之后做的一切都会丢失，包括账户。
+和第 2.6 节一样，用副本 `xexam-schema2-….db` 和镜像 `docker.io/yuminspace/xexam-backend:v0.5.1`、`docker.io/yuminspace/xexam-frontend:v0.5.1`（v0.5 本身只在公开的镜像副本 `ghcr.io/yumin-space/` 上）。升级之后做的一切都会丢失，包括账户。
 
 不要在迁移过的数据库上运行 v0.5：它不认识账户，所以它的记录不属于任何人（新版本下次启动时会把它们给第一个管理员），而且所有人又会共用一个错题本。
 
@@ -975,7 +978,7 @@ docker run --rm -v xexam_data:/data alpine ls -l /data /data/backups
 # 3. 把副本放回去，作为 xexam.db（用第 2 步看到的文件名；先删掉残留的 -wal / -shm 文件）
 docker run --rm -v xexam_data:/data alpine sh -c 'rm -f /data/xexam.db-wal /data/xexam.db-shm && cp /data/backups/xexam-schema1-20261110-140501.db /data/xexam.db'
 
-# 4. v0.4 只在私有的 GHCR 镜像副本上（Docker Hub 从 v0.5.1 开始才有）：先 docker login ghcr.io，再把 docker-compose.yml 里的两个镜像改成
+# 4. v0.4 只在公开的 GHCR 镜像副本上（Docker Hub 从 v0.5.1 开始才有；不需要登录）：把 docker-compose.yml 里的两个镜像改成
 #      image: ghcr.io/yumin-space/xexam-backend:v0.4
 #      image: ghcr.io/yumin-space/xexam-frontend:v0.4
 docker compose up -d

@@ -434,6 +434,44 @@ async fn a_cache_hit_fills_the_place_at_once_and_queues_nothing() {
     assert_eq!(a.state.0.activity.geo().queue_len(), 0);
 }
 
+/// v3.5: a provider mapping without a country code gives a country NAME; every row of the address keeps all of it (a name
+/// cut to two letters would read as another country's code).
+#[tokio::test]
+async fn a_country_name_without_a_code_is_stored_whole_on_every_row() {
+    let a = app();
+    let adm = admin_cookie(&a).await;
+    eye(&a, &adm, true).await;
+    set_source(&a, "api").await;
+    let r = login_from(&a, "kim", IP_A, UA_PHONE).await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    let jobs = next_jobs(&a, 0).await;
+    assert_eq!(jobs.len(), 1);
+    let place = json!({"id": jobs[0].0, "ok": true, "place": {
+        "country": "Example Country", "countryCode": null, "region": null, "city": null}});
+    let r = send_results(&a, vec![place]).await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert_eq!(
+        signin_row(&a, "kim").await.1.as_deref(),
+        Some("Example Country")
+    );
+    // the place is remembered now: the next row is written with it
+    let r = login_from(&a, "kim", IP_A, UA_PHONE).await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    a.state.0.activity.flush().await;
+    let c = raw(&a.db);
+    let mut st = c
+        .prepare(
+            "SELECT country FROM activity_log WHERE action = 'auth.signin' AND username = 'kim'",
+        )
+        .expect("prepare");
+    let countries: Vec<Option<String>> = st
+        .query_map([], |r| r.get(0))
+        .expect("query")
+        .map(|r| r.expect("row"))
+        .collect();
+    assert_eq!(countries, vec![Some("Example Country".to_string()); 2]);
+}
+
 #[tokio::test]
 async fn switching_back_to_cloudflare_forgets_the_queue_and_uses_the_headers_again() {
     let a = app();

@@ -40,6 +40,17 @@ pub fn sweep_batches(
     running: &[i64],
     pause: Duration,
 ) -> usize {
+    sweep_batches_with(store, cutoff, running, || std::thread::sleep(pause))
+}
+
+/// [`sweep_batches`] with `between` run after each full batch, while the store is free (tests let another writer in
+/// there).
+pub fn sweep_batches_with(
+    store: &crate::store::Store,
+    cutoff: i64,
+    running: &[i64],
+    mut between: impl FnMut(),
+) -> usize {
     let mut chats = 0usize;
     loop {
         match store.write(|tx| stats::sweep_chats(tx, cutoff, running, SWEEP_BATCH)) {
@@ -48,7 +59,7 @@ pub fn sweep_batches(
                 if n < SWEEP_BATCH as usize {
                     break;
                 }
-                std::thread::sleep(pause);
+                between();
             }
             Err(e) => {
                 tracing::warn!("AI retention failed: {e}");

@@ -2,9 +2,9 @@
 // targets, link / key / touch filters. No DOM, no state: callers pass plain snapshots.
 import { parseHash, sameRoute, type Route } from '../router.ts';
 
-export type LayerId = 'qzSheet' | 'aiDrawer' | 'menu' | 'viewerChat' | 'aiMemory';
+export type LayerId = 'qzSheet' | 'aiDrawer' | 'menu' | 'dashBank' | 'viewerChat' | 'aiMemory';
 /** Order a back press closes layers in */
-export const LAYER_ORDER: readonly LayerId[] = ['qzSheet', 'aiDrawer', 'menu', 'viewerChat', 'aiMemory'];
+export const LAYER_ORDER: readonly LayerId[] = ['qzSheet', 'aiDrawer', 'menu', 'dashBank', 'viewerChat', 'aiMemory'];
 
 export interface BackSnap {
   route: Route;

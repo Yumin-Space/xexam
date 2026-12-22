@@ -6,6 +6,62 @@ The changes in each version of Xexam, newest first. The **About Xexam** page of 
 
 <!-- Every update adds one entry at the very top of all three changelogs (docs/en, docs/ja and docs/zh-CN): ### vX.Y — date, with the version equal to CODE_VERSION in VERSION and the same headings in all three (CI checks this). The About page shows the entries and the GitHub Release notes come from the English one, so keep to simple Markdown: paragraphs, "- " bullets, nested "  - " bullets, **bold** and `code`. Links are relative to this folder. -->
 
+### v3.5 — 2026-12-22
+
+**Finished exams, practices and results no longer get lost, Most missed on Home shows one question bank at a time, moving through long quizzes on phones is faster, the first visit downloads much less, and many small faults on phones, in the AI features and in administration are fixed. Schemas unchanged (main 13, AI 11); upgrade the three images together ("v3.1 → v3.5" in [migration.md](migration.md)).**
+
+- **Exams, practices and results**
+  - Saving a finished exam or practice no longer deletes or closes a different one that you saved for later or opened in the meantime.
+  - A finished exam or practice that could not be saved is no longer lost when you start another one. It is kept on the device, without a question about replacing it, and sent again by itself: after the app has loaded, at the next page change and after the next save.
+  - While a result is being saved, its answers and marks can no longer be changed by accident: the finish buttons are grey and say **Saving…**, and a tap on an answer says so too.
+  - The **Answer sheet** goes back to all questions when the last question leaves the chosen filter, instead of going empty.
+  - The question numbers in the finish dialog now add up to the number in its title, and the progress line ends exactly at the edge of the cards.
+- **Phones**
+  - Moving to the next question is much faster in exams and practices with many questions.
+  - The study record of an exam submitted with unfinished questions no longer pushes its summary off the screen.
+  - A long e-mail address in the **System log** no longer breaks the action name in the middle of a word.
+  - On Home the paper plane is left out where there is too little room for it.
+  - With the phone held sideways, the reason why a start button is grey is shown in full.
+  - On **Question banks**, **Download**, **Update** and **Delete** share one line where they fit.
+- **Home, hand-written mode and other pages**
+  - **Most missed** shows one question bank at a time, first the one you practised last; the box beside the title switches to any other bank you have practised. A question leaves the board after two correct answers in a row, as in the wrong-answer notebook, so the board shows what you still need to practise. Up to now it was one all-time list over all banks.
+  - **Leaderboard**: on crowded boards names and rank numbers no longer overlap and your own name no longer disappears (seen mostly in Japanese).
+  - **Hand-written mode**: English quotes, apostrophes and ellipses are set normally, without gaps inside words.
+  - **Settings**: when you change two settings quickly and one cannot be saved, only that one goes back.
+  - **Settings**: the theme previews always show the real light and dark colours, whatever the current theme.
+  - **Dark theme**: the borders of fields and switched-off switches are easier to see.
+  - After a failed read of changed question banks or categories, the page tries again at the next check instead of keeping the old ones until a reload.
+  - Missing spaces between blocks were added on Study records, AI settings, Settings and error notices; the System log filters, the time zone list and the category name field have the same inner spacing as other fields; the keyboard focus ring of the category checkboxes is easy to see. **About Xexam** no longer shows raw Markdown for links and code inside bold text.
+- **Faster first visit**
+  - The hand-written font is split into four parts and the browser loads only what a page needs: about 14 KB for English pages and about 200 KB for Chinese or Japanese ones instead of 1.1 MB. The large part (0.9 MB) loads once a text, usually a question, has a less common character. The letters look the same.
+  - **About Xexam** loads only the changelog of your language, about a third of the download. A failed load shows its message, and opening the page again tries again.
+  - The app starts with fewer requests.
+- **AI**
+  - **AI hint** and **AI analysis**: the first press right after moving to the next question is no longer lost. A new hint, analysis or summary that comes back without any text counts as failed, and the earlier good one stays, also after a reload.
+  - **AI Chat**: leaving the page just after sending no longer blocks the message box, and your text is still there. A message can no longer be sent while an older chat is still opening; a late error from the previous chat no longer closes the open one; switching back to the tab no longer cancels a message you have just sent.
+  - **AI questions and AI import**: a finished bank is no longer lost when the backend is away for a short time: saving is tried again for up to 2 minutes, and after a restart of the AI service the bank is looked up for up to 10 minutes and reported with its real number of questions. A confirm sent at the last moment of the 30-minute wait no longer leaves an AI import stuck.
+  - **Provider limits**: waits such as "retry in 950ms", "retry in 1m3s" or "retry in 1 day" are read with their unit, so a short wait no longer ends a job as a daily limit.
+  - On a server with one CPU, a slow query of the AI database no longer stops everything else in the AI service.
+- **Administrators**
+  - **Bank access**: changing a user's question banks no longer takes away a bank that the user received while the dialog was open.
+  - **Import**: Excel files with Windows line breaks no longer show `_x000D_` in questions, in the Excel import and in the AI import. Questions already stored stay as they are; when you update the bank with the same file, questions that had it in the English question (column A) are retired and added again as new ones, so their statistics start over; the others are corrected in place.
+  - **Question banks**: deleting several banks or sheets loads the question library once at the end, not after each one. **Manage categories** empties the name field after a category was added.
+  - **System log**: a country name is kept in full when the location lookup gives no country code.
+  - **System log**: while addresses are hidden, user names, objects and results get the free width, so most e-mail addresses stay on one line.
+  - **AI settings**: **Last used** and the tokens under **AI+ users** include AI questions and AI import, and the data viewer always shows the chat you picked last.
+  - AI settings name the **AI+ users** tab correctly, the English activity log says **Sign-in**, and the log shows **Loading…** while it loads.
+  - **Notifications**: a message whose delivery is never confirmed is given up after five tries.
+- **Database**
+  - Deleting sheets together with their study records is about five times faster and holds up the other users for a shorter time.
+  - Loading a large question library takes the backend half the time or less, and about a third of the memory.
+  - An upgrade that fails again at every restart keeps one copy of the database instead of a new one each time, and an unfinished copy is removed (both databases). The first copy and the copies of successful upgrades stay.
+- **Security and infrastructure**
+  - Signing in without **Keep me signed in** works again when the account already has 20 remembered sign-ins: the session that would expire first ends, not the new one.
+  - The frontend image moves from Nginx 1.27 to 1.30, the backend and AI service images from Alpine 3.21 to 3.24, and the optional `cloudflared` service from 2025.11.1 to 2026.12.2. This `cloudflared` connects with TLS 1.3 only, so a firewall that inspects or limits TLS must allow it; it comes with the new compose file.
+  - `XEXAM_PUSH_SUBJECT` and `XEXAM_PUSH_VAPID_KEY` set in `.env` now reach the backend. Only if you use one of them do you need the new `docker-compose.yml` (or its two new lines).
+- **API**: `wrongTop` of `GET /api/dashboard` has one list per practised bank in the new `banks`; `items` is now the list of the bank practised last. `POST /api/users/update` takes the optional `addBanks` and `removeBanks`, which change single banks of a user; `POST /api/banks/delete` and `POST /api/banks/sheets/delete` take the optional `slim`, which leaves the question library out of the answer. Requests without them work as before.
+- **Docs**: the quick start no longer asks for a GitHub token (the images on Docker Hub and GHCR are public) and says where an exam starts. From v0.8 → v0.9 on, the sections of the migration guide are named after the versions, with a new one for v3.1 → v3.5. The guides say which backup copies the program removes, and the database document lists every index of the AI database.
+
 ### v3.4 — 2026-12-03
 
 **Choose the category of a new question bank where it is created, move one bank at a time in Manage categories, cross out options in exams and practice, and a fix for the activity log clean-up of databases from early releases. Schema unchanged (main 13, AI 11); upgrade the three images together (section 6 of [deployment.md](deployment.md)).**
@@ -282,7 +338,7 @@ The changes in each version of Xexam, newest first. The **About Xexam** page of 
 - **AI settings**: the **Connections and models** tab is ordered connections, AI+ switch, feature switches, models. **AI usage** charts (by model, by feature, over time) show tokens by default; the **Calls | Tokens** choice is remembered per user in that browser.
 - **Places for old sign-ins**: after the location source is switched to the **external lookup API**, or new provider settings are saved while it is the API, the backend looks up again every stored address whose records have no place (any age: **System log** rows, last sign-in and last activity), one lookup per distinct address, live lookups first, 30 a minute; a rate-limit answer pauses it for 15 minutes and an address is tried at most 3 times. Existing places are never overwritten. It stops when the eye is turned off, the source goes back to Cloudflare, or the records are cleared. In Cloudflare mode the **System log** rows that ai-service writes now carry the Cloudflare place as well (Nginx passes `X-Geo-*` to ai-service, from trusted proxies only). The **On** / **Off** switch of the sign-in IP and location eye now asks for confirmation both ways. Section 14.2 of [usage.md](usage.md).
 - **AI import drop box**: it shows the size limit (**max 20 MB**, the configured value).
-- **Database**: main schema 9 to 10 (one column, `users.can_download_banks`, default off), with a backup copy `backups/xexam-schema9-<date-time>.db` first; the AI database stays at schema 8 (the column `model_slots.effort` is added on start, no backup copy is needed). Rolling back to v1.5 needs no restore. Section 00000 of [migration.md](migration.md).
+- **Database**: main schema 9 to 10 (one column, `users.can_download_banks`, default off), with a backup copy `backups/xexam-schema9-<date-time>.db` first; the AI database stays at schema 8 (the column `model_slots.effort` is added on start, no backup copy is needed). Rolling back to v1.5 needs no restore. Section v1.5 → v1.6 of [migration.md](migration.md).
 - **CI**: the x86 frontend image is built on its own and the Nginx test starts as soon as it is ready; end-to-end waits for all three x86 images; publishing still waits for every check.
 - **Upgrading from v1.5**: pull the images (no new `docker-compose.yml` variable). The new `nginx/snippets/ai-proxy.conf` is part of the frontend image.
 

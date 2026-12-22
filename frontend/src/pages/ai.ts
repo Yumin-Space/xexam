@@ -50,6 +50,7 @@ import {
   isBusyElsewhere, isThinking, localSend, localStop, LOCK_MAX_WIDTH, locksDocument, MIN_MSGS_PX, noAccessKey, pollResult, readOnlyReason, questionOf,
   sendBody, shouldSend, showsEmptyHint, showsTwoPanes, TWO_PANES_MIN_WIDTH, type ChatDefault, type ChatMenu, type ChatView, type EditState, type ViewMessage,
 } from '../domain/ai-chat.ts';
+import { createLatest, createPoller } from '../domain/ai-reads.ts';
 import { chatDisplayTitle, popTitleKey } from '../domain/ai-plus.ts';
 import { memoryBoxChars, memoryLength, memoryTokenCount, wantsMemory } from '../domain/ai-memory.ts';
 import { featureOffKey } from '../domain/ai-off.ts';
@@ -61,7 +62,7 @@ import { parseHash } from '../router.ts';
 import { onRouteChange, onSignedIn, refreshAi, render } from '../state/actions.ts';
 import { aiFreeMode, aiStatus, callBlock, noteCallBlock, onCallBlockChange, recheckCallBlock } from '../state/ai.ts';
 import { S, isAdmin, onClearUserData } from '../state/store.ts';
-import type { AiCallBlock, AiChatKind, AiChatSummary, AiMemory, AiMessage, AiModelList, AiSettings, ModelRef } from '../types/api.ts';
+import type { AiCallBlock, AiChatDetail, AiChatKind, AiChatSummary, AiMemory, AiMessage, AiModelList, AiSettings, ModelRef } from '../types/api.ts';
 import { forgetStudyChats as forgetPanelChats } from '../components/ai-panel.ts';
 import { forgetStudyChats as forgetSummaryChats } from '../components/ai-summary.ts';
 import { copyText } from '../utils/clipboard.ts';
@@ -109,6 +110,13 @@ let chatsSeq = 0;
 let view: ChatView = emptyChat();
 /** A chat is being opened */
 let opening = false;
+/** Only the newest opening of a chat, and the newest read of the memories, may change the page */
+const chatReads = createLatest();
+const memReads = createLatest();
+/** A send into the open chat was let go before its start event: coming back reads that chat again */
+let sendDropped = false;
+/** The open chat failed to load and then took a message: its older messages are not on the page yet */
+let historyMissing = false;
 let openError: unknown = null;
 /** v2.3 phones: the history drawer is open (the sidebar slides in from the left) */
 let drawerOpen = false;
@@ -127,8 +135,6 @@ let memH = 0;
 let sendError: string | null = null;
 /** The running stream of this page (null: none, or detached) */
 let stream: AbortController | null = null;
-let pollTimer: number | null = null;
-let polling = false;
 let paintTimer: number | null = null;
 let lastPaint = 0;
 /** The conversation follows the newest text (it is scrolled to the end) */
@@ -386,6 +392,8 @@ function resetAll(): void {
   chatsLoading = false;
   chatsSeq += 1;
   view = emptyChat();
+  sendDropped = false;
+  historyMissing = false;
   opening = false;
   openError = null;
   sendError = null;
@@ -412,6 +420,7 @@ function resetAll(): void {
   lockDocument(false);
   headMenu = false;
   resetDrawer();
+  memReads.cancel();
   memories = null;
   memError = null;
   memLoading = false;
@@ -436,6 +445,7 @@ onRouteChange((from, to) => {
     enterLatest = false;
     // The answer keeps being written on the server; coming back re-attaches to it
     detachStream();
+    dropPendingSend();
     stopPolling();
     watchBusy(false);
     entered = false;
@@ -461,7 +471,7 @@ function installOnce(): void {
   installed = true;
   // Back to the tab while an answer was being written: the stream may have died while the tab was hidden
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && onPage() && (view.streamingId != null || view.running) && !polling) void checkAttached();
+    if (document.visibilityState === 'visible' && onPage() && (view.streamingId != null || view.running) && !poller.active()) void checkAttached();
     // The day groups of the history follow the date (the list signature carries it)
     if (document.visibilityState === 'visible' && onPage()) paint();
   });
@@ -843,14 +853,18 @@ async function loadChats(): Promise<void> {
 async function loadMemories(): Promise<void> {
   memWanted = false;
   memLoading = true;
+  const newest = memReads.begin();
   try {
     const r = await fetchMemories();
+    // Signed out meanwhile: these notes belong to the user who left
+    if (!newest()) return;
     memories = r.memories;
     memError = null;
   } catch (e) {
+    if (!newest()) return;
     memError = e;
   } finally {
-    memLoading = false;
+    if (newest()) memLoading = false;
   }
   if (onPage() && tab === 'memory') render();
 }
@@ -868,8 +882,11 @@ function enter(): void {
   // v2.3: a chat named in the address, else the running chat, else a NEW chat on every width (never a list)
   const target = entryTarget({ running: running ? running.chatId : null, hash: wanted == null ? 'none' : wanted });
   if (stream) return;
+  const reread = sendDropped;
+  sendDropped = false;
   if (target.kind === 'chat') {
-    if (view.chatId !== target.id) void openChat(target.id);
+    // Left while a send of this chat was on its way: the server may have saved it, so the chat is read again
+    if (view.chatId !== target.id || reread) void openChat(target.id);
     else if (view.running || view.streamingId != null) startPolling();
   } else if (!full()) {
     // Read only (paused, or the feature is off): nothing new can be written, so no new-chat draft. The latest chat opens once
@@ -899,62 +916,57 @@ function detachStream(): void {
   });
 }
 
+const poller = createPoller<AiChatDetail>({
+  setTimer: (fn, ms) => window.setTimeout(fn, ms),
+  clearTimer: (hd) => window.clearTimeout(hd as number),
+  ms: POLL_MS,
+  read: (id) => fetchChat(id, true),
+  wanted: (id) => onPage() && view.chatId === id,
+  got: (_id, d) => {
+    const wasRunning = view.running || view.streamingId != null;
+    view = pollResult(view, d);
+    paint();
+    if (view.running) return true;
+    if (wasRunning) announceEnd(view.messages[view.messages.length - 1]);
+    void loadChats();
+    return false;
+  },
+  failed: (_id, e) => {
+    if (e instanceof ApiError && e.status === 404) {
+      // The chat was deleted meanwhile (another tab, an administrator, the retention)
+      goneChat();
+      paint();
+      return false;
+    }
+    return !(e instanceof ApiError && (e.status === 401 || e.status === 403));
+  },
+});
+
 function stopPolling(): void {
-  polling = false;
-  if (pollTimer != null) window.clearTimeout(pollTimer);
-  pollTimer = null;
+  poller.stop();
 }
 
 /** Reads the chat every 2 s until its answer is finished (the stream was lost, or the answer runs elsewhere) */
 function startPolling(): void {
-  if (polling || view.chatId == null) return;
-  polling = true;
-  void pollTick();
+  if (view.chatId != null) poller.start(view.chatId);
 }
 
-async function pollTick(): Promise<void> {
-  pollTimer = null;
-  const id = view.chatId;
-  if (!polling || id == null || !onPage()) {
-    polling = false;
-    return;
-  }
-  try {
-    const d = await fetchChat(id, true);
-    if (!polling || view.chatId !== id) return;
-    const wasRunning = view.running || view.streamingId != null;
-    view = pollResult(view, d);
-    paint();
-    if (!view.running) {
-      polling = false;
-      if (wasRunning) announceEnd(view.messages[view.messages.length - 1]);
-      void loadChats();
-      return;
-    }
-  } catch (e) {
-    if (e instanceof ApiError && e.status === 404) {
-      // The chat was deleted meanwhile (another tab, an administrator, the retention)
-      polling = false;
-      goneChat();
-      paint();
-      return;
-    }
-    if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
-      polling = false;
-      return;
-    }
-  }
-  if (polling && onPage()) pollTimer = window.setTimeout(() => void pollTick(), POLL_MS);
-  else polling = false;
+/** The page let go of a send before its start event (left, or signed out): the text stays in the composer, Send is back */
+function dropPendingSend(): void {
+  if (view.pending == null || view.streamingId != null) return;
+  view = localFail(view);
+  sendDropped = view.chatId != null;
 }
 
 /** The tab came back while an answer was being written: is the stream still alive? */
 async function checkAttached(): Promise<void> {
   const id = view.chatId;
   if (id == null) return;
+  const was = { stream, answer: view.streamingId };
   try {
     const d = await fetchChat(id, true);
-    if (view.chatId !== id) return;
+    // The answer ended, or the next message was sent, while this was read: the page is newer than `d`
+    if (view.chatId !== id || stream !== was.stream || view.streamingId !== was.answer) return;
     if (!d.chat.running) {
       // Finished while the tab was hidden; a stream that is still open has nothing more to say
       detachStream();
@@ -1008,24 +1020,26 @@ async function openChat(id: number): Promise<void> {
   view = { ...emptyChat(), chatId: id, title: summary?.title ?? '', kind: summary?.kind ?? 'chat' };
   setChatInUrl(id);
   opening = true;
+  historyMissing = false;
   stick = true;
+  const newest = chatReads.begin();
   paint();
   try {
     const d = await fetchChat(id);
-    if (view.chatId !== id) return;
+    if (!newest() || view.chatId !== id) return;
     view = chatOf(d);
     modelSel = pickText(view.pick);
     effortSel = view.pickEffort ?? '';
     if (view.running) startPolling();
   } catch (e) {
-    if (view.chatId !== id) return;
+    if (!newest() || view.chatId !== id) return;
     openError = e;
     if (e instanceof ApiError && e.status === 404) {
       // The chat is gone (deleted, another device, an administrator, the retention): a real new-chat draft, so sending works
       goneChat();
     }
   } finally {
-    if (view.chatId === id) opening = false;
+    if (newest()) opening = false;
   }
   if (!onPage()) return;
   stick = true;
@@ -1107,6 +1121,9 @@ function onStreamEvent(ev: StreamEvent): void {
     effortSel = view.pickEffort ?? '';
       if (sd?.modelFallback) toast(t('ai.model.fallback'));
       sendError = null;
+      // Sent into a chat that failed to load: the answer shows instead of that error, the older messages follow at its end
+      if (openError) historyMissing = true;
+      openError = null;
       // A new chat now has its id: put it in the address, so a reload keeps it open
       setChatInUrl(view.chatId);
       stick = true;
@@ -1147,6 +1164,7 @@ function onStreamEvent(ev: StreamEvent): void {
   const msg = done != null ? view.messages.find((m) => m.id === done) : undefined;
   announceEnd(msg);
   void loadChats();
+  if (historyMissing) void reloadChat(false);
   // AI switched off, AI+ taken away or the AI+ function suspended meanwhile: the page follows (read only, or "Not allowed")
   if (msg?.status === 'error' && msg.error != null && ACCESS_CODES.includes(msg.error)) void refreshAi(true);
   // The question asked to remember something: offer a note (saved only when the user saves it)
@@ -1177,6 +1195,7 @@ async function runStream(call: (o: StreamOptions) => Promise<void>, begin: (v: C
         // Signed out meanwhile: stop listening (the answer goes on on the server)
         if (S.authView) {
           detachStream();
+          dropPendingSend();
           return;
         }
         if (ev.event === 'start') started = true;
@@ -1272,7 +1291,8 @@ function applyCap(btn: HTMLButtonElement): void {
 }
 
 function send(): void {
-  if (!full() || !composer || sending()) return;
+  // While a chat opens, its messages would replace the page's and take the sent text with them
+  if (!full() || !composer || sending() || opening) return;
   const text = composer.input.value.trim();
   if (!text) return;
   if (callBlock()) {
@@ -1361,6 +1381,7 @@ async function reloadChat(said: boolean): Promise<void> {
     const d = await fetchChat(id);
     if (view.chatId !== id || sending()) return;
     cancelEdit();
+    historyMissing = false;
     view = chatOf(d);
     modelSel = pickText(view.pick);
     effortSel = view.pickEffort ?? '';
@@ -1594,6 +1615,8 @@ async function removeChat(c: Pick<AiChatSummary, 'id' | 'title' | 'kind'>): Prom
       detachStream();
       stopPolling();
       view = emptyChat();
+      opening = false;
+      openError = null;
       suggestion = null;
       setChatInUrl('new');
     }
@@ -1624,6 +1647,8 @@ async function removeAllChats(): Promise<void> {
     detachStream();
     stopPolling();
     view = emptyChat();
+    opening = false;
+    openError = null;
     suggestion = null;
     setChatInUrl('new');
     toast(t('ai.delete.done'));
@@ -3102,7 +3127,9 @@ function syncComposer(): void {
     c.btn.setAttribute('aria-describedby', 'ai-cap-note');
     holdTip(c.btn, capText(q));
   } else {
-    c.btn.removeAttribute('aria-disabled');
+    // A chat that is still opening cannot take a message yet (send() returns); the text stays in the box
+    if (!busy && opening) c.btn.setAttribute('aria-disabled', 'true');
+    else c.btn.removeAttribute('aria-disabled');
     c.btn.removeAttribute('aria-describedby');
     holdTip(c.btn, label);
   }

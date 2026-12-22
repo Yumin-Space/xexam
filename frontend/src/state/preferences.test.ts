@@ -1,0 +1,138 @@
+// v3.5: settings changed quickly one after another. The page shows each at once, the requests go out one at a time, and a
+// failure or an older answer never takes another change back.
+// Run with `node --experimental-strip-types --test` (npm test).
+import assert from 'node:assert/strict';
+import { beforeEach, test } from 'node:test';
+import type { Settings } from '../types/api.ts';
+
+const G = globalThis as unknown as Record<string, unknown>;
+const mem = new Map<string, string>();
+Object.defineProperty(globalThis, 'localStorage', {
+  configurable: true, value: { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v), removeItem: (k: string) => void mem.delete(k) },
+});
+G.window = globalThis;
+G.document = { documentElement: { dataset: {}, lang: '' }, querySelectorAll: () => [] };
+
+/** The server: every POST waits until the test answers it */
+interface Sent { path: string; patch: Partial<Settings>; ok: () => Promise<void>; fail: (status?: number) => Promise<void> }
+let sent: Sent[] = [];
+let stored: Settings;
+const settle = async (): Promise<void> => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
+const json = (status: number, body: unknown): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+G.fetch = (path: string, init?: { method?: string; body?: string }): Promise<Response> => {
+  if ((init?.method ?? 'GET') === 'GET') return Promise.resolve(json(200, stored));
+  const patch = init?.body ? (JSON.parse(init.body) as Partial<Settings>) : {};
+  return new Promise((resolve) => {
+    sent.push({
+      path, patch,
+      ok: async () => {
+        stored = path.endsWith('/reset') ? { ...DEFAULT_SETTINGS, questionLang: stored.questionLang } : { ...stored, ...patch };
+        resolve(json(200, stored));
+        await settle();
+      },
+      fail: async (status = 500) => { resolve(json(status, { error: 'test' })); await settle(); },
+    });
+  });
+};
+
+const { DEFAULT_SETTINGS, cachedSettingsOf } = await import('./settings-cache.ts');
+const { setStorageOwner } = await import('./storage-keys.ts');
+const { S } = await import('./store.ts');
+const { loadSettings, resetSettings, updateSettings } = await import('./preferences.ts');
+
+/** What the page showed at every redraw */
+let shown: Settings[] = [];
+const rerender = (): void => void shown.push(S.settings);
+/** Starts a change; `error` is set when it fails */
+function change(patch: Partial<Settings>): { error: unknown } {
+  const r: { error: unknown } = { error: null };
+  updateSettings(patch, rerender).catch((e: unknown) => { r.error = e; });
+  return r;
+}
+
+beforeEach(async () => {
+  setStorageOwner(7);
+  stored = { ...DEFAULT_SETTINGS };
+  await loadSettings();
+  sent = [];
+  shown = [];
+});
+
+test('the first save fails, the second succeeds: only the first goes back', async () => {
+  const a = change({ theme: 'dark' });
+  const b = change({ autoAdvance: true });
+  assert.deepEqual([S.settings.theme, S.settings.autoAdvance], ['dark', true], 'both show at once');
+  await settle();
+  await sent[0]!.fail();
+  assert.deepEqual([S.settings.theme, S.settings.autoAdvance], ['system', true]);
+  assert.ok(a.error);
+  await sent[1]!.ok();
+  assert.deepEqual([S.settings.theme, S.settings.autoAdvance], ['system', true]);
+  assert.equal(b.error, null);
+  assert.deepEqual(cachedSettingsOf(7), stored);
+});
+
+test('both succeed: the second value is never shown as taken back in between', async () => {
+  change({ theme: 'dark' });
+  change({ autoAdvance: true });
+  await settle();
+  await sent[0]!.ok();
+  await sent[1]!.ok();
+  assert.deepEqual(shown.slice(1).map((s) => [s.theme, s.autoAdvance]), [['dark', true], ['dark', true], ['dark', true]]);
+});
+
+test('the same setting changed twice and the first save fails: the second value stays', async () => {
+  change({ theme: 'dark' });
+  change({ theme: 'light' });
+  await settle();
+  await sent[0]!.fail();
+  assert.equal(S.settings.theme, 'light');
+  await sent[1]!.ok();
+  assert.equal(S.settings.theme, 'light');
+});
+
+test('the second save fails: it goes back to what the first one stored', async () => {
+  change({ theme: 'dark' });
+  const b = change({ theme: 'light', autoAdvance: true });
+  await settle();
+  await sent[0]!.ok();
+  await sent[1]!.fail();
+  assert.deepEqual([S.settings.theme, S.settings.autoAdvance], ['dark', false]);
+  assert.ok(b.error);
+});
+
+test('the requests go out one at a time, in order; a reset waits for them too', async () => {
+  change({ theme: 'dark' });
+  change({ questionLang: 'ja' });
+  void resetSettings(rerender);
+  await settle();
+  assert.deepEqual(sent.map((x) => x.patch), [{ theme: 'dark' }]);
+  await sent[0]!.ok();
+  assert.deepEqual(sent.map((x) => x.patch), [{ theme: 'dark' }, { questionLang: 'ja' }]);
+  await sent[1]!.ok();
+  assert.equal(sent[2]?.path, '/api/settings/reset');
+  // changed while the reset runs: it stays on top of the reset's answer
+  change({ autoAdvance: true });
+  await sent[2]!.ok();
+  assert.deepEqual([S.settings.theme, S.settings.questionLang, S.settings.autoAdvance], ['system', 'ja', true]);
+  await sent[3]!.ok();
+  assert.equal(S.settings.autoAdvance, true);
+});
+
+test('a waiting change is dropped when somebody else is signed in by then', async () => {
+  change({ theme: 'dark' });
+  const b = change({ autoAdvance: true });
+  await settle();
+  setStorageOwner(8);
+  mem.clear();
+  await sent[0]!.ok();
+  await settle();
+  assert.equal(sent.length, 1, 'the second change was not sent');
+  assert.equal(b.error, null);
+  assert.equal(cachedSettingsOf(8), null, "the late answer does not reach the other user's cache");
+  // the queue goes on for the new user
+  change({ theme: 'light' });
+  await settle();
+  assert.deepEqual(sent[1]?.patch, { theme: 'light' });
+  await sent[1]!.ok();
+});

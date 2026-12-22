@@ -43,7 +43,9 @@ export type Inline =
   | { kind: 'code'; text: string }
   | { kind: 'link'; text: string; href: string };
 
-/** Splits one line into text, **bold**, `code` and [link](href) pieces (no nesting). */
+/**
+ * Splits one line into text, **bold**, `code` and [link](href) pieces. A bold piece keeps its inside as written: the About page
+ * runs it through this function again for a link or code inside bold (it holds no `*`, so that ends after one level). */
 export function inlineTokens(line: string): Inline[] {
   const out: Inline[] = [];
   const re = /\*\*([^*]+)\*\*|`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)/g;

@@ -11,6 +11,7 @@ import { pagedTable, type PtColumn } from '../../components/paged-table.ts';
 import { miniIcon } from '../../components/mini-icons.ts';
 import { roleName } from '../../components/shell.ts';
 import { ALL_ON, FEATURE_GROUPS, featureLabelKey, itemOn, offList, readFeatures, withItem, type FeatureKey } from '../../domain/ai-features.ts';
+import { createLatest } from '../../domain/ai-reads.ts';
 import { badgeState, serviceReason } from '../../domain/badge-state.ts';
 import { blockTag, callsFigures, jobTime } from '../../domain/ai-settings.ts';
 import { errorText } from '../../i18n/errors.ts';
@@ -27,12 +28,18 @@ import { A, num, redraw, when } from './state.ts';
 import { loadUsage } from './usage.ts';
 import { openViewer } from './viewer.ts';
 
+const userReads = createLatest();
+
+/** Only the newest read counts: an older one that ends later must not bring back a user's state from before a change */
 export async function loadUsers(): Promise<void> {
+  const newest = userReads.begin();
   try {
-    A.users = await fetchAiUsers();
+    const users = await fetchAiUsers();
+    if (!newest()) return;
+    A.users = users;
     A.usersError = null;
   } catch (e) {
-    if (aiDown(e)) return;
+    if (!newest() || aiDown(e)) return;
     A.usersError = e;
   }
   redraw();

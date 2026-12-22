@@ -16,6 +16,8 @@ v3.4 ids (checks_v34_categories.py, checks_v34_strike.py): W-V34-CAT-1a / 1b / 2
 the category manager) and W-V34-ST-LAY / TOG / PICK / SAVE / CHK / HS / HAND / KEY / A11Y (crossing out quiz options). Test hooks they use:
 #bk-catpick, #bk-catpick-new, .catpick, .catpick-sel, .catpick-new, #gen-cat, dialog.catpick-dlg, #catpick-name, #bkc-bmove-<id>, .bkc-move,
 .opt-row, .strike-btn, .strike-mark, .is-struck, .ab-indent.
+v3.5 ids (checks_v35.py): W-V35-REC-1 / GAP-1 / QZ-1 / LAND-1 / ACT-1 / SAVE-1 (layout fixes and the finish buttons during a save) and MISS-1
+(the bank box of Home's most-missed board).
 Only made-up values exist; nothing prints keys. The administrator's AI request caps are raised for the walk (so the AI
 checks do not trip them by accident) and put back to the defaults at the end; W-CAP-* lower them on purpose.
 """
@@ -3963,8 +3965,9 @@ from checks_v311 import GROUPS_V311  # noqa: E402
 from checks_v33 import GROUPS_V33  # noqa: E402
 from checks_v34_categories import GROUPS_V34_CAT  # noqa: E402
 from checks_v34_strike import GROUPS_V34_ST  # noqa: E402
+from checks_v35 import GROUPS_V35  # noqa: E402
 
-GROUPS = GROUPS + GROUPS_V12_QUIZ + GROUPS_V12_AI + GROUPS_V12_TOKENS + GROUPS_V12_CHARTS + GROUPS_V13 + GROUPS_V22 + GROUPS_V23 + GROUPS_V25 + GROUPS_V26 + GROUPS_V27 + GROUPS_V30 + GROUPS_V31_CAT + GROUPS_V31_PUSH + GROUPS_V311 + GROUPS_V33 + GROUPS_V34_CAT + GROUPS_V34_ST
+GROUPS = GROUPS + GROUPS_V12_QUIZ + GROUPS_V12_AI + GROUPS_V12_TOKENS + GROUPS_V12_CHARTS + GROUPS_V13 + GROUPS_V22 + GROUPS_V23 + GROUPS_V25 + GROUPS_V26 + GROUPS_V27 + GROUPS_V30 + GROUPS_V31_CAT + GROUPS_V31_PUSH + GROUPS_V311 + GROUPS_V33 + GROUPS_V34_CAT + GROUPS_V34_ST + GROUPS_V35
 
 
 def run(walk):

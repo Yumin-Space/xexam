@@ -193,7 +193,7 @@ flowchart LR
 公开。请求体：`{"username": "…", "password": "…"}`（都必须是字符串，否则 **400** `请求的格式不对。`）。用户名去掉首尾空格，比较时不区分大小写。`username` 是登录名（*v2.6*：邮箱地址）；这里从不接受显示名，因为任何登录名都不能和别的账户的显示名相同。登录页自己会拒绝不像邮箱地址的输入（`admin` 除外）；服务器和以前一样接受任何登录名。
 
 - **200** `{"user": {…}}`（和 `GET /api/auth/state` 里的对象一样），带两个 Cookie：
-  - `xexam_session=<43 个字符>; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000`（30 天）。每次登录都得到一个新的随机令牌；数据库里只存它的 SHA-256。一个用户最多有 20 个会话；超过时，新的登录会结束最先到期的那些。
+  - `xexam_session=<43 个字符>; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000`（30 天）。每次登录都得到一个新的随机令牌；数据库里只存它的 SHA-256。一个用户最多有 20 个会话；超过时，新的登录会结束其他会话里最先到期的那些；新的会话总是保留 *(v3.5)*。
   - `xexam_device=<43 个字符>; HttpOnly; SameSite=Strict; Path=/api/auth; Max-Age=34560000`（400 天）：标记这个账户以前登录过的浏览器。它是账户当前密码哈希的带密钥哈希，所以换了密码它就作废；服务器上不为它存任何东西。
   - 只有请求的 `Origin` 是 `https://…` 或设了 `XEXAM_COOKIE_SECURE=1` 时，两者才加 `Secure`，所以在局域网里用纯 HTTP 也能登录。
 - **401** `邮箱或密码不对。`（v2.6 之前是 `用户名或密码不对。`）：密码错误、用户名不存在、账户已停用，都是这个回答，而且花的工夫一样，所以回答从不透露某个用户名是否存在。
@@ -281,12 +281,13 @@ flowchart LR
 | **409** `{"error": "请先在 AI 设置里开启 AI+ 功能。", "code": "ai.serviceOff"}` *(v0.8，第二轮)* | AI+ 不可用时给了 `ai: true`。它在请求体通过验证之后（格式不对的 `ai` 仍然是 400）、写入任何东西或给密码做哈希之前检查 |
 
 ### `POST /api/users/update` *(v0.6)*
-管理员。请求体：`{"id": <int>, "username"?, "role"?, "disabled"?, "banks"?, "newBanks"?, "canManageBanks"?, "canDownloadBanks"?, "ai"?}`；没写的键保持不变。回答：`{"users": [...]}`。
+管理员。请求体：`{"id": <int>, "username"?, "role"?, "disabled"?, "banks"?, "addBanks"?, "removeBanks"?, "newBanks"?, "canManageBanks"?, "canDownloadBanks"?, "ai"?}`；没写的键保持不变。回答：`{"users": [...]}`。
 
 - 停用账户或改角色会结束它的会话。改名、改 `banks`、`newBanks`、`canManageBanks` 或 `ai` 不会结束会话；修改从这个用户的下一个请求开始生效。
 - `ai` *(v0.8)* 开通或关闭用户的 **AI+ 功能**。它马上对下一个 AI 请求生效（后端检查每个 AI 请求），关闭时，正在为这个用户生成的回答会在大约 2 秒内停止；这个用户的 AI 对话和记忆保留。修改会记录为 `user "<admin>" turned AI+ on for user "<name>"`（或 `off`）。
 - *(v0.8，第二轮)* AI+ 不可用时（ai-service 没有连接，或者 AI 设置里 AI+ 功能是关的），**任何带 `ai` 键的请求整个被拒绝**，回答 **409** `{"error": "请先在 AI 设置里开启 AI+ 功能。", "code": "ai.serviceOff"}`：不管是 `true` 还是 `false`，不管和保存的值相不相同，也不管是单独的还是和其他字段一起的。什么都不写入，也不记录日志。不带 `ai` 的请求不受影响。这是后端自己的路由里唯一带 `code` 的错误。所有用户保存着的开关在 AI+ 不可用期间都保留，AI+ 恢复后重新生效。
 - `banks` 替换所选的题库（一个 id 列表，`[]` = 一个都没有；或者 `"all"`，现在存在的所有题库，在没有给出 `newBanks` 时还会设置 `newBanks: true`）。只给 `newBanks` 时只改这个标记：取消它不会拿走这个用户已有的题库。
+- *(v3.5)* `addBanks` 和 `removeBanks`（题库 id 的列表；不写或 `[]` = 不改）只改个别题库，不替换整个列表：结果是保存那一刻用户已有的题库，加上 `addBanks`，去掉 `removeBanks`。所以这期间新授予的题库会保留。它们不改变 `newBanks`，可以和除 `banks` 以外的任何字段一起发送。重复的 id、用户已经有的 `addBanks` id、已不存在或没有授予的 `removeBanks` id 都不算错误。和 `banks` 一起发送（哪怕是空列表）、两个列表里有同一个 id、或者不是整数列表 → **400** `请求的格式不对。`；`addBanks` 里的 id 不是现有题库，或者任一列表里有小于 1 的 id → **400** `选择的题库中有不存在的（可能已被删除），请刷新页面后再试。`。被拒绝时什么都不写入，其他字段也一样。`POST /api/users/create` 没有这两个字段。用户管理页用的就是它们。
 - **400**：和创建时一样（`username`、`role`、`banks`、`newBanks`、`canManageBanks`、`ai`；`disabled` 不是布尔值 → `请求的格式不对。`；缺少 `id` 或不是整数（布尔值不算） → `请求的格式不对。`）。
 - **404** `这个用户不存在（可能已被删除），请刷新页面后再试。`。
 - **409** `不能对自己的账户做这个操作。`：停用自己或改自己的角色时；`至少要保留一个启用的管理员。`：修改后就没有启用的管理员时；`这个邮箱已经有人用了。` *(v2.6；以前是 `这个用户名已经有人用了。`)*：别的账户把新的登录名用作登录名或显示名时。
@@ -335,12 +336,12 @@ flowchart LR
 *(v2.5；v2.6)* 已登录；只读（不写任何东西，也没有请求体）。主页仪表盘的两个块，来自两条查询：
 
 ```json
-{"ranking": {"users": 12, "top": [{"rank": 1, "name": "Ann", "answered": 320, "correct": 290, "self": false}], "me": {"rank": 2, "answered": 300, "correct": 251}}, "wrongTop": {"items": [{"questionId": "1a2b3c4d5e6f", "bankId": 3, "wrong": 4, "attempts": 6}]}}
+{"ranking": {"users": 12, "top": [{"rank": 1, "name": "Ann", "answered": 320, "correct": 290, "self": false}], "me": {"rank": 2, "answered": 300, "correct": 251}}, "wrongTop": {"items": [{"questionId": "1a2b3c4d5e6f", "bankId": 3, "wrong": 4, "attempts": 6}], "banks": [{"bankId": 3, "items": [{"questionId": "1a2b3c4d5e6f", "bankId": 3, "wrong": 4, "attempts": 6}]}, {"bankId": 1, "items": []}]}}
 ```
 
 - **`ranking`**：来自逐题统计的累计数字（旧学习记录被清理后它仍然保留），范围是至少答过一题的未停用用户，包括管理员，所有题库。顺序：`correct` 降序，再 `answered` 升序，再用户 id。`users` 是上榜的用户数，`top` 有 0 到 5 项（v3.2；之前是 0 到 3 项）。`me` 一定存在：没有答题的用户 `rank` 为 `null`，两个数都是 0。
 - **名字** 对每个查看者（管理员也一样）都由服务器决定。*(v2.6)* 设置了显示名的用户，以这个名字原样发给所有人。没有显示名的用户（`users.display_name` 为 NULL）：在查看者自己那一行（`self: true`）发完整的登录名，对别人按 v2.5 的规则：普通登录名完整显示，邮箱登录名只发出隐去中间的本地部分（第一个字符、`***`、最后一个字符；一两个字符是第一个字符加 `***`，空的是 `***`）。域名、用户 id 和邮箱地址从不发出。
-- **`wrongTop`** *(v2.6，取代 `popular`)*：**调用者自己**至少答错过一次的题，只来自调用者自己的逐题统计（累计；别的用户的统计从不计入，没有作答的考试项目在那里也不计），限于调用者能看到的题库里的**有效**题目。最多 5 项，按 `wrong` 降序，再按答对次数少的在前，再 `attempts` 降序，再题库和位置。只发 `questionId`、`bankId`、`wrong` 和 `attempts`：题干和答案由页面从 `GET /api/bank` 取。已停用和失去归属的题目不计入。
+- **`wrongTop`** *(v2.6，取代 `popular`)*：**调用者自己**最常错的题，*(v3.5)* 每个题库一份列表，只来自调用者自己的逐题统计（别的用户的统计从不计入，没有作答的考试项目在那里也不计），限于调用者能看到的题库里的**有效**题目。`banks` *(v3.5)*：这些题库里，调用者至少答过一道有效题目的，每个各有一项 `{"bankId", "items"}`，最近答过的题库在最前（时间精确到分钟；相同时，未掌握的错题多的在前，再按 id 从小到大）。一道题在错题本里的时候，才在它那个题库的 `items` 里：至少答错过一次，而且之后连续答对不到两次（`GET /api/progress` 的 `masterStreak`）；连续答对两次就移出，再答错又会回来。每个题库最多 5 项，按 `wrong` 降序，再按答对次数少的在前，再 `attempts` 降序，再按位置；`wrong` 和 `attempts` 是累计次数。练习过但没有未掌握错题的题库，`items` 是空的。`wrongTop.items` 和第一个题库的列表相同（没有题库时是 `[]`）；v3.4 及以前，它是所有题库合在一起、从所有答错过的题里选出的一份列表。只发 `questionId`、`bankId`、`wrong` 和 `attempts`：题干和答案由页面从 `GET /api/bank` 取。已停用和失去归属的题目不计入。
 - 需要先改密码或先设置用户名的用户和其他路由一样得到 403；这个调用是一条普通的活动记录。
 
 ### `GET /api/progress`
@@ -413,14 +414,14 @@ flowchart LR
 错误：**400**（`id` 或 `format` 缺失或不对，键重复也算）；**403** `你没有下载题库的权限，请联系管理员。`；**404**（题库不存在，和看不到的题库一样）；**500**（生成文件失败）。文件在数据库锁之外、在一个占用解析名额的阻塞任务里生成。成功的下载（`HEAD` 不算）写系统日志事件 `bank.download`（`object` 是题库名，`detail` 带 `format`、`sheets`、`questions`）。
 
 ### `POST /api/banks/delete` *(v0.5)*
-可管理题库。请求体：`{"id": <int>, "withRecords": <bool，默认 false>}`。在一个事务里删除这个题库的题目（上架的和已下架的）、导入记录、用户对它的访问权以及题库本身。`withRecords: true` 时还删除这个题库的学习数据：这些题的统计（错题本）、它们每道题的详情，以及所有用到这个题库、又没有用到任何现存题库的学习记录（通常就是只用了这个题库的记录；还用了一个早先已删除的题库的记录也会删掉，而不是留下一条空记录）。不带它时，学习记录和统计都保留；它们的详情里这些题显示为已删除。
+可管理题库。请求体：`{"id": <int>, "withRecords": <bool，默认 false>, "slim": <bool，默认 false>}`。在一个事务里删除这个题库的题目（上架的和已下架的）、导入记录、用户对它的访问权以及题库本身。`withRecords: true` 时还删除这个题库的学习数据：这些题的统计（错题本）、它们每道题的详情，以及所有用到这个题库、又没有用到任何现存题库的学习记录（通常就是只用了这个题库的记录；还用了一个早先已删除的题库的记录也会删掉，而不是留下一条空记录）。不带它时，学习记录和统计都保留；它们的详情里这些题显示为已删除。
 
 - 管理员可以删除任何题库，`withRecords` 删除的是**所有**用户的学习数据。
 - 可管理题库的用户 *(v0.7)* 只能删除自己的题库（否则 **403** `这个题库不是你上传的，只能更新或删除你自己上传的题库。`，什么都不写入），`withRecords` 只删除**他自己**的学习数据；其他用户的记录保留，里面的题显示为已删除。
 
 所有用户中以这个题库为目标的待确认上传（针对这个 id 的上传，或者这个题库是旧题库时不带 `X-Bank-Target` 的上传）都会被丢掉。
 
-响应：`{"banks": [...], "bank": <GET /api/bank>, "progress": <GET /api/progress>}`，三者都是调用者看到的样子。缺少 `id` 或不是整数（布尔值不算整数），或有 `withRecords` 但不是布尔值 → **400** `请求的格式不对。`；id 不存在 → **404** `这个题库不存在（可能已被删除），请刷新页面后再试。`。
+响应：`{"banks": [...], "bank": <GET /api/bank>, "progress": <GET /api/progress>}`，三者都是调用者看到的样子。*(v3.5)* 带 `"slim": true` 时，回答里不含 `bank`（整个题目数据）：`{"banks": [...], "progress": {...}}`；要删除多个题库时，像程序那样在最后读一次 `GET /api/bank` 就行。缺少 `id` 或不是整数（布尔值不算整数），或有 `withRecords` 或 `slim` 但不是布尔值（什么都不会删除）→ **400** `请求的格式不对。`；id 不存在 → **404** `这个题库不存在（可能已被删除），请刷新页面后再试。`。
 
 ### `POST /api/attempt`
 登录。请求体是 `{"results": [{"id": "…", "correct": true, "answer": ["B"]}], "sheets": ["…"], "mode": "all", "seconds": 123, "kind": "exam"}`。
@@ -637,7 +638,7 @@ flowchart LR
 - **`POST /api/users/signin-info/clear`**（管理员；请求体 `{}`）清除所有已存的登录 IP 和所在地（`users.last_login_ip` / `_country` / `_region` / `_city`、`sessions.ip`，以及活动记录的 `ip` / `country` / `region` / `city`，活动记录每批 5000 行），眼睛睁开或关闭都可以用，返回用户响应。无法撤销；眼睛打开后记录的内容照常保留。活动记录条目 `users.signinInfoClear`，带 `{"rows": <改动的行数>}`。
 - *(v1.4)* **最后活动和所在地来源。** 用户应答多两个顶层键：`geoSource`（`"cloudflare"` 或 `"api"`）和 `aiServiceUp`（ai-service 已连接时为 `true`，与 AI+ 是否开启无关）；每个用户有 `lastActiveIp`（字符串或 `null`）和 `lastActiveLocation`（`{"country", "region", "city"}`，不知道的为 `null`；三者都不知道时整个值才是 `null`），两者在眼睛关闭时都是 `null`；还有 `lastActiveUa`（最后一次活动清理后的 User-Agent，最多 256 个字符；眼睛关闭时也有）。它们与 `lastActiveAt` 一起写入，最多每分钟一次，IP 和所在地只在眼睛打开时写（User-Agent 总是写），匿名请求从不写。`lastLoginLocation` 和 `lastActiveLocation` 的 `country` 是两位国家代码或国家名称，`country` 本身也可能是 `null`。所在地由来源决定：Cloudflare 模式存请求里的 `X-Geo-*`，`api` 模式存该 IP 已记住的查询结果（5.9 节）。**`POST /api/users/signin-info/clear`** 还会清除 `users.last_active_ip` / `_country` / `_region` / `_city`（不含 `last_active_ua`），以及查询的记忆和队列；关闭眼睛（`POST /api/users/signin-info`）会丢弃等待中的查询。
 - **`POST /api/users/geo-source`** *(v1.4，管理员)* 只接受 `{"source": "cloudflare"}`（`"api"` 或其他键是 400：切换到外部来源要经过 ai-service 的 `/api/ai/admin/geo/enable`，保证只有测试通过的配置才能启用）。写入 `system_settings` 的 `geo.source`，清空队列，返回用户应答。活动记录 `users.geoSource`，带 `{"source": "cloudflare"}`。
-- **`GET /api/activity`**（管理员）`?before=<id>&after=<id>&limit=<1..200>&user=<id|system|anon>&group=<auth|users|banks|study|settings|visit|ai|system>&action=<code>&result=<ok|fail>&facets=<0|1>` 返回 `{"entries": [...], "next", "newest", "facets", "settings"}`；最新的在前，按键集分页。`GET /api/activity/settings` 和 `POST /api/activity/settings`（`{"retentionDays": 7..3650, "userVisits": bool}`，两个键都可省略）。登录信息关闭时，`ip` 和 `location` 为 `null`。这些读取不会让会话续命，也不记录。
+- **`GET /api/activity`**（管理员）`?before=<id>&after=<id>&limit=<1..200>&user=<id|system|anon>&group=<auth|users|banks|study|settings|visit|ai|system>&action=<code>&result=<ok|fail>&facets=<0|1>` 返回 `{"entries": [...], "next", "newest", "facets", "settings"}`；最新的在前，按键集分页。`GET /api/activity/settings` 和 `POST /api/activity/settings`（`{"retentionDays": 7..3650, "userVisits": bool}`，两个键都可省略）。登录信息关闭时，`ip` 和 `location` 为 `null`；所在地的 `country` 是两位国家代码，所在地查询没有给出代码时是国家名称 *(v3.5：完整保存，最多 64 个字符)*。这些读取不会让会话续命，也不记录。
 - **`POST /api/activity/visit`** `{"page": "home"}`（已登录；`page` 是 `home`、`study`、`banks`、`users`、`logs`、`records`、`record`、`wrong`、`settings`、`profile`、`about`、`quiz`、`result`、`ai`、`aiSettings` 之一，否则 400）：管理员会被记录，用户只在设置打开时记录；每个用户每分钟最多写 30 次。
   - *(v2.5)* `study` 是 **考试&练习** 页面；`home` 现在指仪表盘。以前用 `home` 写下的记录仍显示为 **主页**。
   - *(v2.6)* `profile` 是 **个人资料** 页面。活动记录还多了操作 `auth.name`（**设置用户名**，`POST /api/auth/name`；详情 `{"oldName", "newName"}`）。
@@ -662,7 +663,7 @@ flowchart LR
 - **`POST /api/auth/password`**：账号的其他设备退出登录（会话、推送订阅、排队的推送）；当前设备保留订阅并得到新会话。管理员重置密码（`POST /api/users/password`）、禁用用户或改角色（`POST /api/users/update`）、命令行的 `reset-password` 以及删除用户（`POST /api/users/delete`），会让该用户的所有设备退出登录或被删除。
 - **旧版本的会话**：v3.1 之前创建的会话没有设备；第一个 `POST /api/devices/hello`（应用每次启动都发），或任何带 `Origin` 的 `POST`，会把它关联上。`GET` 从不创建 cookie。
 - **`POST /api/attempt`**：保存成功后，清除那场会话的暂存标记（清除失败不会让保存失败）。
-- **`POST /api/users/update`**：更新给普通用户授予了已有的题库时，该用户的设备会收到通知（每个题库一条；一次授予多个时合成一条“又多了 N 个题库”）；管理员没有。见 [database.md](database.md) 第 4.12 节。
+- **`POST /api/users/update`**：更新给普通用户授予了已有的题库时（*(v3.5)* 用 `addBanks` 时也一样），该用户的设备会收到通知（每个题库一条；一次授予多个时合成一条“又多了 N 个题库”）；管理员没有。见 [database.md](database.md) 第 4.12 节。
 - **`GET /api/banks`、`GET /api/auth/state`、`GET /api/users`、`GET` / `POST /api/settings`**：上面写的那些键。
 - **活动日志**：新的动作 `auth.signoutDevice`、`auth.signoutOthers`、`users.signoutDevice`、`settings.pushOn`、`settings.pushOff`、`settings.pushTest`、`bank.categories`、`bank.categoryMove`，以及系统行 `system.pushVersion`（`{"from", "to", "devices"}`）和 `system.pushAuth`（`{"host"}`）。被拒绝的登录行在最后一次尝试 90 天后删除（成功的登录照旧保留）。
 - **Nginx**：`/sw.js` 和 `/manifest.webmanifest` 是带自己响应头的静态文件（见 [deployment.md](deployment.md) 第 4 节）；`/api/` 仍然只允许 `GET`、`HEAD` 和 `POST`。
@@ -801,7 +802,7 @@ Usage         {"days": n|null, "period": "7d"|"30d"|"90d"|"365d"|"12h"|"today", 
 AdminUserRow  {"id": n, "username": str, "role": "admin"|"user", "ai": bool, "aiAllowed": bool, "disabled": bool,
                "exists": bool, "suspended": bool,   // suspended：用户被暂停了（对管理员永远不是 true）
                "chats": n, "messages": n, "memories": n, "lastUsedAt": n|null,
-               "tokensIn": n, "tokensOut": n,
+               "tokensIn": n, "tokensOut": n,   // 所有时间；从 v3.5 起 lastUsedAt 和 Token 数包括这个用户的每次 AI 调用，AI 出题和文件导入也算在内（它们仍然不计入请求次数上限）
                "calls": {"used": {"minute": n, "hour": n, "day": n}, "blocked": null | {"cap", "limit", "retryAt"}}}   // v1.0：现在计入的调用（5.6），和 Status 里的形状一样，只是没有 caps
 StudySample   {"used": n, "usable": n, "wrong": n}   // v0.9，总结：发送的答错的题 / 题目仍然存在的答错的题 / 记录里答错的题
 StudyAnswer   {"messageId": n, "kind": "hint"|"explain", "questionId": str, "questionNo": n, "source": "practice"|"result",
@@ -943,9 +944,9 @@ data: {"status":"done","tokensIn":38,"tokensOut":112,"truncated":false}
 | `ai.up.badRequest` | 502 | AI 服务商拒绝了这个请求。 |
 | `ai.up.timeout` | 504 | AI 服务商没有及时回应。 |
 | `ai.up.connect` | 502 | 连不上 AI 服务商。 |
-| `ai.up.protocol` | 502 | 服务商的回应无法读取（也包括重定向，或者没有 `message_stop` 就结束的 Anthropic 流）。 |
+| `ai.up.protocol` | 502 | 服务商的回应无法读取（也包括重定向，或者没有 `message_stop` 就结束的 Anthropic 流）。*(v3.5)* 没有任何文字就结束的提示、解析或总结也是这个代码；AI 对话里这样的回复仍然存为 `done`。 |
 | `ai.up.refused` | 502 | AI 拒绝回答。 |
-| `ai.up.tooLong` | （流里） | 回答太长，已被截断。 |
+| `ai.up.tooLong` | （流里） | 回答太长，已被截断。*(v3.5)* 还没写出文字就用完了长度上限（例如都用在推理上）的提示、解析或总结也是这个代码。 |
 
 服务商的回应怎样映射到 `ai.up.*` 错误码：先看它正文里的错误类型或错误码（也包括在 200 之后、在流里送来的错误，有些网关会这样发；那里的数字错误码按 HTTP 状态读取），否则看 HTTP 状态：401 / 403 是 `auth`；402 是 `quota`；404 是 `notFound`；429 是 `rateLimit`；503 / 529 是 `overloaded`；其他 5xx 是 `server`；其他 4xx 是 `badRequest`；3xx 和读不懂的回应是 `protocol`；没有任何文字的拒绝或内容过滤是 `refused`。在用量统计里，错误码保存时不带 `ai.up.`。
 
@@ -1085,7 +1086,7 @@ data: {"chatId":12,"chatTitle":"2026-11-12 09:30","userMessageId":41,"assistantM
 | `POST /api/ai/import/confirm` | 任务所有者 | 确认预览。请求体 `{"id", "name"}`：`name` 是确认步骤里填写的题库名称（必填，去掉首尾空白；为空返回 400 `ai.import.nameEmpty`，太长或含控制字符返回 400 `ai.gen.badName`，已有同名题库返回 409 `ai.import.nameTaken`；任务继续等待，不创建任何内容）。*(v3.4)* 可选的 `categoryId`（`<int>` 或 `null`，仅管理员）：新题库放进这个分类；不是正整数，或非管理员带了分类，返回 400 `ai.badRequest`，任务继续等待。再次检查权限；题库由后端创建；每日配额在此计入。 |
 | `POST /api/ai/admin/free` | 管理员 | 管理员账户的自由模式。对象不是管理员时：409 `ai.freeAdminOnly`。 |
 | `POST /api/ai/admin/features` | 管理员 | 设置用户的功能权限：v2.5 及以前是六个键（`chat`、`hint`、`explain`、`summary`、`generate`、`import`），v2.6 起是**七个**（`assess` 在 `summary` 之后；对象必须正好包含这七个布尔值，否则 400 `ai.badRequest`）。管理员从不因每个用户的功能权限被拒绝。 |
-| `POST /api/banks/sheets/delete` | 题库管理（主应用） | 请求体 `{"id": <题库 ID>, "sheets": ["…"], "withRecords": true 或 false}`。删除可管理题库中的部分工作表。404 `MSG_BANK_NOT_FOUND`；列出全部工作表时 400 `MSG_SHEETS_ALL`（应改为删除整个题库）；AI 题库为 400 `MSG_AI_BANK_SHEETS`。 |
+| `POST /api/banks/sheets/delete` | 题库管理（主应用） | 请求体 `{"id": <题库 ID>, "sheets": ["…"], "withRecords": true 或 false}`。删除可管理题库中的部分工作表，回答和 `POST /api/banks/delete` 一样；*(v3.5)* 可选的 `"slim": true` 同样会让回答不含 `bank`。404 `MSG_BANK_NOT_FOUND`；列出全部工作表时 400 `MSG_SHEETS_ALL`（应改为删除整个题库）；AI 题库为 400 `MSG_AI_BANK_SHEETS`。 |
 
 可能遇到的状态码：`ai.gen.quota`（429，当日生成配额已用完，附带 `Retry-After`）、`ai.gen.busy`（409，该用户的另一个任务正在运行；`job` 可能为 `null`）、`ai.gen.aiSource`（422，AI 题库永远不能作为来源）、`ai.featureOff`（403，该用户关闭了此功能）、`ai.gen.forbidden`（403，任务等待期间权限已被移除）、`ai.suspended`（403，该用户的 AI 已暂停）。
 
@@ -1117,7 +1118,7 @@ data: {"chatId":12,"chatTitle":"2026-11-12 09:30","userMessageId":41,"assistantM
 
 **提示、解析和总结。** `POST /api/ai/study/ask` 接受可选的布尔 `fresh`（只有**重新生成**会发），`start` 帧有 `shared: true | false`。命中共享回答时，回答以一个 `delta` 到达。`GET /api/ai/status` 有按用户的 `features`（全局开关、用户的勾选和可用的模型；管理员只看可用的模型）、`calls.exempt`，管理员还有 `chatDefault`。
 
-**出题。** 带 `after` 的 `GET /api/ai/gen/job?id=&after=&lang=` 还返回 `items`（最多 20 个，已写好的题，用 `lang`）、`last` 和 `gone`；任务有 `phase`（`planning`、`writing`、`saving`）、`chunks` 和 `prefixTokens`。`POST /api/ai/gen/start`：来源需要超过 `genMaxChunks` 份时返回 `409 ai.gen.tooBig`（带 `tokens`、`chunks`、`limit`）。每日 Token 预算用完期间（普通用户）返回 `429 ai.budget`。
+**出题。** 带 `after` 的 `GET /api/ai/gen/job?id=&after=&lang=` 还返回 `items`（最多 20 个，已写好的题，用 `lang`）、`last` 和 `gone`；任务有 `phase`（`planning`、`writing`、`saving`）、`chunks` 和 `prefixTokens`。`POST /api/ai/gen/start`：来源需要超过 `genMaxChunks` 份时返回 `409 ai.gen.tooBig`（带 `tokens`、`chunks`、`limit`）。每日 Token 预算用完期间（普通用户）返回 `429 ai.budget`。*(v3.5)* 在 `saving` 阶段，保存没有得到应答时最多重试 2 分钟，仍然不行任务才以 `ai.gen.save` 失败；ai-service 停止时正在保存的任务，下次启动后最多查询 10 分钟，然后以 `done` 结束（`made` 是实际的题数），或以 `ai.gen.interrupted` 结束（不计次数）。AI 导入也用同样的方式保存题库。
 
 **管理员**（`/api/ai/admin/*`；每个 POST 写一条活动记录）。`POST /api/ai/admin/verify` 和 `POST /api/ai/admin/models` 已删除；`POST /api/ai/admin/settings` 只接受 `retentionDays`。
 
@@ -1471,6 +1472,13 @@ Web 推送由 ai-service 投递。和位置查询一样，是 ai-service **来�
 
 - **变化**：`POST /api/import/confirm`、`POST /api/ai/import/confirm` 和 `POST /api/ai/gen/start`（`scope` 和 `wrong`）可以带可选的 `categoryId`，作为新题库的分类（仅限管理员）；分类不存在时，`POST /api/import/confirm` 在使用确认码之前返回 **404** `banks.categoryNotFound`。内部接口 `POST /internal/ai/gen/create` 也接受这个可选键。
 - **不变**：其他所有路由、字段和消息；这三个路由的回答。不改表结构。
+
+### v3.5 的变化（相对 v3.4）
+
+- **变化**：`POST /api/users/update` 可以带可选的 `addBanks` 和 `removeBanks`（不能和 `banks` 一起用）；`POST /api/banks/delete` 和 `POST /api/banks/sheets/delete` 可以带可选的 `slim`，回答里就不含 `bank`。不带新的键时，三个路由都和以前一样。
+- **变化**：`GET /api/dashboard` 的 `wrongTop` 多了 `banks`，练习过的每个题库各有一份列表；连续答对两次的题会从列表里移出。`wrongTop.items` 的格式不变，但现在是最近答过的那个题库的列表，不再是所有题库合在一起的一份。
+- **变化**：登录超过 20 个会话的上限时，新的会话总是保留；没有任何文字的提示、解析或总结以 `ai.up.protocol` 或 `ai.up.tooLong` 结束，不再是 `done`；`AdminUserRow` 的 `lastUsedAt`、`tokensIn` 和 `tokensOut` 包括 AI 出题和文件导入；活动记录完整保存国家名称。
+- **不变**：其他所有路由、字段和提示。不改表结构。
 
 ## 8. 调用示例
 

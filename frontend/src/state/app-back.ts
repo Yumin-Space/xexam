@@ -80,7 +80,7 @@ export function noteUrl(): void {
   ownUrl = globalThis.location?.hash ?? '';
 }
 
-/** A back-handled layer (quiz sheet, AI drawer, menu, viewer chat, AI memory); registering an id again replaces it */
+/** A back-handled layer (quiz sheet, AI drawer, menu, Home's bank menu, viewer chat, AI memory); registering an id again replaces it */
 export function registerBackLayer(l: BackLayer): () => void {
   layers.set(l.id, l);
   return () => { if (layers.get(l.id) === l) layers.delete(l.id); };

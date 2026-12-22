@@ -59,7 +59,7 @@ export default defineCatalog({
     'act.allDetails.on': 'All details are shown; tap to hide them',
     'act.allDetails.off': 'Tap to show the details of every entry',
     'act.detail.ip': 'IP',
-    'act.a.auth.signin': 'Signed in',
+    'act.a.auth.signin': 'Sign-in',
     'act.a.auth.signout': 'Signed out',
     'act.a.auth.expired': 'Sign-in expired',
     'act.a.auth.password': 'Changed password',

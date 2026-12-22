@@ -10,7 +10,8 @@ const KEYS = [
   'nav.study', 'dash.hello', 'dash.last', 'dash.new', 'dash.tiles', 'dash.hero.sub', 'dash.ai.sub', 'dash.ai.title',
   'dash.ai.dated', 'dash.ai.generate', 'dash.ai.update', 'dash.ai.writing', 'dash.ai.stop', 'dash.ai.wait.daily',
   'dash.ai.err.daily', 'dash.wrong.title', 'dash.wrong.meta', 'dash.wrong.miss', 'dash.wrong.misses', 'dash.wrong.aria',
-  'dash.wrong.hint', 'dash.wrong.region', 'dash.wrong.stats', 'dash.wrong.podium', 'dash.wrong.empty', 'dash.rank.title', 'dash.rank.basis', 'dash.rank.you', 'dash.rank.nameYou', 'dash.rank.noneYou',
+  'dash.wrong.hint', 'dash.wrong.region', 'dash.wrong.stats', 'dash.wrong.podium', 'dash.wrong.empty',
+  'dash.wrong.none', 'dash.wrong.banks', 'dash.wrong.bankPick', 'dash.wrong.bankN', 'dash.rank.title', 'dash.rank.basis', 'dash.rank.you', 'dash.rank.nameYou', 'dash.rank.noneYou',
   'dash.rank.empty', 'dash.err',
 ];
 
@@ -34,6 +35,9 @@ test('placeholders are filled in every language', () => {
     assert.ok(aria.includes('2') && aria.includes('7'), lang);
     const stats = t('dash.wrong.stats', { bank: 'B', sheet: 'S', attempts: 9, wrong: 4 });
     assert.ok(stats.includes('B') && stats.includes('S') && stats.includes('9') && stats.includes('4'), lang);
+    assert.ok(t('dash.wrong.bankPick', { bank: 'Net' }).startsWith('Net'), lang);
+    const bankN = t('dash.wrong.bankN', { bank: 'Net', n: 3 });
+    assert.ok(bankN.startsWith('Net') && bankN.includes('3'), lang);
     assert.ok(t('dash.ai.dated', { date: '2026-01-02' }).includes('2026-01-02'), lang);
   }
 });

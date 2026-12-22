@@ -82,11 +82,16 @@ function pickBody(row: WrongRow, stats: (row: WrongRow) => string): HTMLElement[
  * The detail region's layers: the hint and one layer per question, all in the same grid cell. Only the shown layer is
  * visible; with a mouse the hidden ones still take their room (the region is as tall as the tallest question, so moving
  * from point to point never changes the page height — owner: the page jumped up and down), on touch screens they are left
- * out of the layout (no tall empty box under the hint). A screen-reader line repeats the shown question.
+ * out of the layout (no tall empty box under the hint). A screen-reader line repeats the shown question. `reserve` = the
+ * questions of the other banks: never shown here, they only take their room in the same way, so choosing another bank does not
+ * change the page height either (owner, v3.5: the whole page moved). With a mouse the region is at most 320 px high and scrolls
+ * inside (dashboard.css): one very long question must not stretch the card of every bank. Another question starts at its top.
  */
-function pickLayers(rows: readonly WrongRow[], stats: (row: WrongRow) => string): { el: HTMLElement[]; show: (id: string | null) => void } {
+function pickLayers(rows: readonly WrongRow[], stats: (row: WrongRow) => string, reserve: readonly WrongRow[] = []): { el: HTMLElement[]; show: (id: string | null) => void } {
+  let shown: string | null = null;
   const hint = h('div', { class: 'dash-pick-layer on' }, h('p', { class: 'dim dash-pick-hint' }, t('dash.wrong.hint')));
   const layers = new Map(rows.map((r) => [r.id, h('div', { class: 'dash-pick-layer', 'aria-hidden': 'true' }, ...pickBody(r, stats))]));
+  const room = reserve.map((r) => h('div', { class: 'dash-pick-layer', 'aria-hidden': 'true' }, ...pickBody(r, stats)));
   const live = h('p', { class: 'sr-only', 'aria-live': 'polite' });
   const show = (id: string | null): void => {
     const on = id ? layers.get(id) ?? null : null;
@@ -97,18 +102,21 @@ function pickLayers(rows: readonly WrongRow[], stats: (row: WrongRow) => string)
       l.toggleAttribute('aria-hidden', l !== on);
       void k;
     }
+    if (id !== shown && hint.parentElement) hint.parentElement.scrollTop = 0;
+    shown = id;
     const row = id ? rows.find((r) => r.id === id) : undefined;
     live.textContent = row ? `${row.stem} ${row.answer.length ? t('result.q.correctTag') + ' ' + row.answer.join(' / ') : ''}` : '';
   };
-  return { el: [hint, ...layers.values(), live], show };
+  return { el: [hint, ...layers.values(), ...room, live], show };
 }
 
 const missesText = (n: number): string => (n === 1 ? t('dash.wrong.miss') : t('dash.wrong.misses', { n }));
 
-/** The board and its detail region; `stats` is the muted line under the stem (bank, sheet, answered, missed) */
-export function chalkBoard(rows: readonly WrongRow[], stats: (row: WrongRow) => string): HTMLElement {
+/** The board and its detail region; `stats` is the muted line under the stem (bank, sheet, answered, missed), `reserve` the
+ *  questions of the other banks (pickLayers) */
+export function chalkBoard(rows: readonly WrongRow[], stats: (row: WrongRow) => string, reserve: readonly WrongRow[] = []): HTMLElement {
   const detail = h('div', { class: 'dash-pick dash-pick-stack', role: 'region', 'aria-label': t('dash.wrong.region') });
-  const layers = pickLayers(rows, stats);
+  const layers = pickLayers(rows, stats, reserve);
   detail.append(...layers.el);
   const labels: Record<number, string> = {};
   const counts: Record<number, number> = {};
@@ -184,6 +192,17 @@ export function chalkBoard(rows: readonly WrongRow[], stats: (row: WrongRow) => 
   }, board, detail);
   paint();
   return wrap;
+}
+
+/** A bank with nothing open: the clean board with one line on it. An invisible drawn board with its detail region stands behind
+ *  it, so it is exactly as high as the boards of the other banks (`reserve`) and choosing a bank does not move the page */
+export function emptyBoard(text: string, stats: (row: WrongRow) => string, reserve: readonly WrongRow[]): HTMLElement {
+  const ghost = h('div', { class: 'dash-board' });
+  fitBoard(ghost, (w) => { ghost.style.height = `${boardLayout(w).h}px`; });
+  return h('div', { class: 'dash-none-stack' },
+    h('div', { class: 'dash-board-wrap', 'aria-hidden': 'true' }, ghost,
+      h('div', { class: 'dash-pick dash-pick-stack' }, ...pickLayers([], stats, reserve).el)),
+    h('div', { class: 'dash-board dash-board-none' }, h('p', null, text)));
 }
 
 /** Loading: the empty board with a faint chalk curve, the same height as the real one */

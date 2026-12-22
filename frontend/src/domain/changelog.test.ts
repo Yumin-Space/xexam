@@ -31,6 +31,26 @@ test('inlineTokens splits bold, code and links and keeps the rest as text', () =
   assert.deepEqual(inlineTokens('plain'), [{ kind: 'text', text: 'plain' }]);
 });
 
+test('v3.5: a link and code inside bold: the inside goes through inlineTokens again', () => {
+  const [bold, ...rest] = inlineTokens('**a [b](c.md) `d` e**');
+  assert.deepEqual([bold, rest.length], [{ kind: 'bold', text: 'a [b](c.md) `d` e' }, 0]);
+  assert.deepEqual(inlineTokens(bold!.text), [
+    { kind: 'text', text: 'a ' }, { kind: 'link', text: 'b', href: 'c.md' }, { kind: 'text', text: ' ' }, { kind: 'code', text: 'd' }, { kind: 'text', text: ' e' },
+  ]);
+  const about = readFileSync(new URL('../pages/about.ts', import.meta.url), 'utf8');
+  assert.match(about, /case 'bold':\s*return h\('strong', null, inline\(tok\.text\)\);/);
+  // Read the way the page draws them, the entries of the real changelogs show no Markdown link or code marks
+  const shown = (line: string): string => inlineTokens(line).map((x) => (x.kind === 'bold' ? shown(x.text) : x.kind === 'code' ? '' : x.text)).join('');
+  for (const f of ['docs/en/changelog.md', 'docs/ja/changelog.md', 'docs/zh-CN/changelog.md']) {
+    for (const e of parseChangelog(readFileSync(new URL(f, new URL('../../../', import.meta.url)), 'utf8'))) {
+      for (const b of blocks(e.lines)) {
+        const lines = b.kind === 'para' ? [b.text] : b.items.flatMap((it) => [it.text, ...it.children]);
+        for (const l of lines) assert.doesNotMatch(shown(l), /\]\(|`/, `${f} v${e.version}`);
+      }
+    }
+  }
+});
+
 test('the three changelogs have the same entries, the newest equal to CODE_VERSION in VERSION; the READMEs have none', () => {
   const root = new URL('../../../', import.meta.url);
   // VERSION has KEY=VALUE lines (CODE_VERSION, RELEASE_VERSION) and # comments; the changelog follows CODE_VERSION

@@ -137,7 +137,7 @@ export function rankBoard(all: readonly RankPoint[]): HTMLElement {
       ...strokes(sketchLine(yEnd, { x: yEnd.x - 5, y: yEnd.y + 8 }, rng(15), box), 'dash-chalk-axis'),
       ...strokes(sketchLine(yEnd, { x: yEnd.x + 5, y: yEnd.y + 8 }, rng(16), box), 'dash-chalk-axis'));
     // x by rank, the height by the correct answers; the line passes through every dot. A crowded board shows the rank number
-    // at a dot whose name does not fit (the viewer's number keeps the "you" mark)
+    // at a dot whose name does not fit (the viewer's number keeps the "you" mark, except where only the bare number has room)
     const lay = rankLayout(points.map((p) => ({
       value: p.correct, tag: p.self ? t('dash.rank.nameYou', { name: String(p.rank) }) : String(p.rank),
       name: `${p.rank}  ${nameOf(p)}`, sub: t('dash.rank.correctN', { n: p.correct }), self: p.self,

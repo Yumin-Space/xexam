@@ -1553,24 +1553,44 @@ fn banks_field(data: &PyVal) -> Result<Option<BankAccess>, AppError> {
     match data.get("banks") {
         None => Ok(None),
         Some(PyVal::Str(s)) if s == "all" => Ok(Some(BankAccess::All)),
-        Some(PyVal::List(items)) => {
-            let mut ids = Vec::with_capacity(items.len());
-            for item in items {
-                let PyVal::Int(i) = item else {
-                    return Err(bad_request());
-                };
-                let id = i64::try_from(*i)
-                    .ok()
-                    .filter(|id| *id > 0)
-                    .ok_or_else(|| AppError::BadRequest(MSG_UNKNOWN_BANKS.to_string()))?;
-                ids.push(id);
-            }
-            ids.sort_unstable();
-            ids.dedup();
-            Ok(Some(BankAccess::Only(ids)))
-        }
+        Some(PyVal::List(items)) => Ok(Some(BankAccess::Only(bank_ids(items)?))),
         Some(_) => Err(bad_request()),
     }
+}
+
+/// The bank ids of a list, ascending and without duplicates (see [`banks_field`] for the errors).
+fn bank_ids(items: &[PyVal]) -> Result<Vec<i64>, AppError> {
+    let mut ids = Vec::with_capacity(items.len());
+    for item in items {
+        let PyVal::Int(i) = item else {
+            return Err(bad_request());
+        };
+        let id = i64::try_from(*i)
+            .ok()
+            .filter(|id| *id > 0)
+            .ok_or_else(|| AppError::BadRequest(MSG_UNKNOWN_BANKS.to_string()))?;
+        ids.push(id);
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(ids)
+}
+
+/// `"addBanks"` and `"removeBanks"` of `/api/users/update` (v3.5): the banks to add to and to take from the list the user
+/// has when the change is written, so a bank granted while the dialog was open stays. Lists of ids like `"banks"`; absent
+/// = empty. 400 `MSG_BAD_REQUEST` together with `"banks"` or when both name the same bank.
+fn bank_changes(data: &PyVal) -> Result<(Vec<i64>, Vec<i64>), AppError> {
+    let list = |key: &str| match data.get(key) {
+        None => Ok(Vec::new()),
+        Some(PyVal::List(items)) => bank_ids(items),
+        Some(_) => Err(bad_request()),
+    };
+    let (add, remove) = (list("addBanks")?, list("removeBanks")?);
+    let given = data.get("addBanks").is_some() || data.get("removeBanks").is_some();
+    if (given && data.get("banks").is_some()) || add.iter().any(|id| remove.contains(id)) {
+        return Err(bad_request());
+    }
+    Ok((add, remove))
 }
 
 /// `"newBanks"` ("include banks imported later"): absent → `None`, a bool → that, anything else → 400. When it is absent
@@ -1693,9 +1713,10 @@ pub async fn create(st: &AppState, a: &Authed, data: &PyVal) -> Result<Response,
     users_body_noted(st, &username, note).await
 }
 
-/// `POST /api/users/update` `{"id", "username"?, "role"?, "disabled"?, "banks"?, "newBanks"?, "canManageBanks"?,
-/// "canDownloadBanks"?, "ai"?}`
-/// → `{"users": [...]}`; only the fields that are given change (`"banks": "all"` also sets `newBanks` unless it is given).
+/// `POST /api/users/update` `{"id", "username"?, "role"?, "disabled"?, "banks"?, "addBanks"?, "removeBanks"?, "newBanks"?,
+/// "canManageBanks"?, "canDownloadBanks"?, "ai"?}`
+/// → `{"users": [...]}`; only the fields that are given change (`"banks": "all"` also sets `newBanks` unless it is given;
+/// `addBanks` / `removeBanks` (v3.5) change single banks instead of the whole list, see [`bank_changes`]).
 /// A role change keeps `banks`, `newBanks`, `canManageBanks`, `canDownloadBanks` and `ai` (they matter only while the user is a plain user).
 /// Switching AI+ on or off is logged on its own line (`user "admin" turned AI+ off for user "sam"`); a request that only
 /// switches AI+ logs just that line. A request with `"ai"` (true or false, changed or not, alone or with other fields)
@@ -1703,6 +1724,7 @@ pub async fn create(st: &AppState, a: &Authed, data: &PyVal) -> Result<Response,
 pub async fn update(st: &AppState, a: &Authed, data: &PyVal) -> Result<Response, AppError> {
     let id = user_id(data)?;
     let banks = banks_field(data)?;
+    let (add_banks, remove_banks) = bank_changes(data)?;
     let change = UserUpdate {
         username: username_field(data)?,
         role: role_field(data)?,
@@ -1713,6 +1735,8 @@ pub async fn update(st: &AppState, a: &Authed, data: &PyVal) -> Result<Response,
         },
         new_banks: new_banks_of(data, banks.as_ref())?,
         banks,
+        add_banks,
+        remove_banks,
         can_manage_banks: can_manage_field(data)?,
         can_download_banks: can_download_field(data)?,
         ai: ai_field(data)?,
@@ -1735,7 +1759,7 @@ pub async fn update(st: &AppState, a: &Authed, data: &PyVal) -> Result<Response,
     if change.disabled.is_some() {
         changed.push("disabled");
     }
-    if change.banks.is_some() {
+    if change.banks.is_some() || !change.add_banks.is_empty() || !change.remove_banks.is_empty() {
         changed.push("banks");
     }
     if change.new_banks.is_some() {

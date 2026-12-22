@@ -7,7 +7,7 @@
 //     wrong. "Finish practice" saves it like an exam (kind "practice"). Auto-advance does not apply.
 import '../styles/quiz.css';
 import { githubLine } from '../components/github-line.ts';
-import { barSlots, practiceCounts, practiceMark, sheetMatches, type BarAct, type PracticeMark, type SheetFilter } from '../domain/practice.ts';
+import { barSlots, practiceCounts, practiceMark, sheetFilterOf, sheetMatches, type BarAct, type PracticeMark, type SheetFilter } from '../domain/practice.ts';
 import { aiControls } from '../domain/ai-plus.ts';
 import { countdownText, remaining, timerTone } from '../domain/exam-timer.ts';
 import { grade, stateOf, type Answer } from '../domain/grading.ts';
@@ -26,7 +26,7 @@ import { holdTip } from '../components/tooltip.ts';
 import { t, type MsgKey } from '../i18n/index.ts';
 import { S, type Session } from '../state/store.ts';
 import {
-  checkAnswer, elapsed, examTick, go, leaveQuiz, onRefresh, pick, pickItem, resetRefreshers, runRefreshers, setSessionLang, submit, toggleFlag, toggleStrike,
+  checkAnswer, elapsed, examTick, go, isSaving, leaveQuiz, onRefresh, pick, pickItem, resetRefreshers, runRefreshers, setSessionLang, submit, toggleFlag, toggleStrike,
 } from '../state/actions.ts';
 import type { Question } from '../types/api.ts';
 import { h, paras, svgMark } from '../utils/dom.ts';
@@ -210,6 +210,24 @@ export function renderQuiz(): HTMLElement {
   });
   const plan = slotsOf();
   const finishLabel = practice ? t('quiz.practice.finish') : t('quiz.top.finishExam');
+  // v3.5: while the result is being saved every finish button is grey and says so (it keeps its width and the focus)
+  const savingLook = (btn: HTMLElement): HTMLElement => {
+    const name = btn.getAttribute('aria-label');
+    const note = h('span', { class: 'saving-l' }, shortLabel('quiz.saving', 'quiz.savingShort'));
+    onRefresh(() => {
+      const on = isSaving(se);
+      if (on === btn.classList.contains('is-saving')) return;
+      btn.classList.toggle('is-saving', on);
+      for (const a of ['aria-busy', 'aria-disabled']) {
+        if (on) btn.setAttribute(a, 'true');
+        else btn.removeAttribute(a);
+      }
+      if (name) btn.setAttribute('aria-label', on ? t('quiz.saving') : name);
+      if (on) btn.append(note);
+      else note.remove();
+    });
+    return btn;
+  };
 
   // the main area's controls: Check answer and Next (Finish practice / Submit on the last question) are two separate buttons,
   // each with its own fixed place; Check answer is greyed (never hidden) when there is nothing to check
@@ -228,9 +246,9 @@ export function renderQuiz(): HTMLElement {
         class: 'btn', type: 'button', 'data-act': 'next', 'data-slot': 'next', 'data-focus': 'q-next', disabled: !enabled, onclick: () => go(se.idx + 1),
       }, nextOrFinish(false, !practice));
     }
-    return h('button', {
+    return savingLook(h('button', {
       class: 'btn primary', type: 'button', 'data-act': act, 'data-slot': 'next', 'data-focus': 'q-next', onclick: () => void submit(),
-    }, nextOrFinish(true, act !== 'finish'));
+    }, nextOrFinish(true, act !== 'finish')));
   };
 
   const pfoot = h('div', { class: 'pfoot' });
@@ -280,6 +298,33 @@ export function renderQuiz(): HTMLElement {
   // QZ-5 filter chips: all / open / (practice) wrong / marked, over the tiles
   let filter: SheetFilter = 'all';
   const mark0 = (x: Question, a: Answer): boolean => (practice ? !se.checked.has(x.id) : stateOf(x, a) < 2);
+  const chipKinds: SheetFilter[] = practice ? ['all', 'wrong', 'open', 'flag'] : ['all', 'open', 'flag'];
+  const chipBtns = chipKinds.map((f) => {
+    const b = h('button', { class: 'sheet-chip', type: 'button', 'aria-pressed': 'false', 'data-focus': `chip-${f}` });
+    b.addEventListener('click', () => {
+      filter = f;
+      runRefreshers();
+    });
+    return b;
+  });
+  // Registered before the tiles' refreshers: a filter whose last question has left it falls back to "all" (sheetFilterOf)
+  // before the tiles are hidden and the chips drawn
+  onRefresh(() => {
+    const counts = chipKinds.map((f) => se.qs.filter((x) => {
+      const a = answerOf(x.id);
+      return sheetMatches(f, {
+        open: mark0(x, a), wrong: practice && se.checked.has(x.id) && practiceMark(x, a, true) === 'wrong', flagged: se.flags.has(x.id),
+      });
+    }).length);
+    filter = sheetFilterOf(filter, counts[chipKinds.indexOf(filter)] ?? 0);
+    chipKinds.forEach((f, i) => {
+      const n = counts[i]!;
+      const b = chipBtns[i]!;
+      b.textContent = t(`quiz.chip.${f}`, { n });
+      b.setAttribute('aria-pressed', String(f === filter));
+      b.disabled = n === 0 && f !== 'all';
+    });
+  });
   const tiles = h('div', { class: 'tiles' }, se.qs.map((x, i) => {
     const tile = h('button', { class: 'tile num', type: 'button', 'data-focus': `tile-${i}`, onclick: () => { if (sheetOpen()) closeSheet(() => go(i)); else go(i); } }, String(i + 1));
     onRefresh(() => {
@@ -321,30 +366,6 @@ export function renderQuiz(): HTMLElement {
       h('span', null, h('i'), t('quiz.legend.open')),
       h('span', null, h('i', { class: 'flag' }), t('quiz.legend.flag')));
 
-  const chipKinds: SheetFilter[] = practice ? ['all', 'wrong', 'open', 'flag'] : ['all', 'open', 'flag'];
-  const chipBtns = chipKinds.map((f) => {
-    const b = h('button', { class: 'sheet-chip', type: 'button', 'aria-pressed': 'false', 'data-focus': `chip-${f}` });
-    b.addEventListener('click', () => {
-      filter = f;
-      runRefreshers();
-    });
-    return b;
-  });
-  onRefresh(() => {
-    chipKinds.forEach((f, i) => {
-      const n = se.qs.filter((x) => {
-        const a = answerOf(x.id);
-        return sheetMatches(f, {
-          open: mark0(x, a), wrong: practice && se.checked.has(x.id) && practiceMark(x, a, true) === 'wrong', flagged: se.flags.has(x.id),
-        });
-      }).length;
-      const b = chipBtns[i]!;
-      b.textContent = t(`quiz.chip.${f}`, { n });
-      b.setAttribute('aria-pressed', String(f === filter));
-      b.disabled = n === 0 && f !== 'all';
-      if (b.disabled && f === filter) filter = 'all';
-    });
-  });
   const chips = h('div', { class: 'sheet-chips', role: 'group', 'aria-label': t('quiz.chip.group') }, chipBtns);
 
   // v3.4: each hint ("A–H …", "Shift+A–H …", "M …") stays on one line; the narrow rail wraps between hints, never inside one
@@ -356,7 +377,8 @@ export function renderQuiz(): HTMLElement {
   const sheetBody = h('div', { class: 'rail-body', id: 'rail-body' }, chips, tiles, legend, h('p', { class: 'keys' }, t('quiz.keys.nav'), h('br'), keyHints(t('quiz.keys.pick'))));
   // A-OWNER-25: the summary row's finish button belongs to the side rail (> 880 px); under BAR_MQ the CSS hides it and the
   // top row's 交卷 / 完成 button takes its place
-  const finishBtn = h('button', { class: 'btn primary', type: 'button', 'data-focus': 'rail-submit', onclick: () => void submit() }, finishLabel);
+  const finishBtn = h('button', { class: 'btn primary', type: 'button', 'data-focus': 'rail-submit', onclick: () => void submit() }, h('span', null, finishLabel));
+  savingLook(finishBtn);
   // v2.7 PHONE: the sheet is a left drawer (components/quiz-drawer.ts); this close button exists only there (CSS)
   const closeBtn = h('button', {
     class: 'rail-close', type: 'button', 'aria-label': t('quiz.sheet.close'), 'data-focus': 'rail-close', onclick: () => closeSheet(),
@@ -417,6 +439,7 @@ export function renderQuiz(): HTMLElement {
     h('span', { class: 'lbl', 'aria-hidden': 'true' }, sameWidth(t(practice ? 'quiz.top.finish' : 'quiz.top.submit'), t(practice ? 'quiz.top.submit' : 'quiz.top.finish'))),
     h('span', { class: 'lbl-s', 'aria-hidden': 'true' }, sameWidth(t(practice ? 'quiz.top.finishS' : 'quiz.top.submitS'), t(practice ? 'quiz.top.submitS' : 'quiz.top.finishS'))));
   holdTip(topSubmit, finishLabel);
+  savingLook(topSubmit);
 
   runRefreshers();
 

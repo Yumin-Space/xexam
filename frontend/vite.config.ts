@@ -74,29 +74,25 @@ function xexamAiAuth(): Plugin {
 }
 
 /**
- * `virtual:changelog`: the entries of the three changelogs (English, Chinese, Japanese), parsed at build time for the About
- * page. The changelog files are the single source of truth (CI checks their newest entry against CODE_VERSION in VERSION).
- * Paths are relative to the repository root: docs/en/changelog.md, docs/zh-CN/changelog.md, docs/ja/changelog.md. The nginx
- * image build copies them to the same places above the frontend sources (see nginx/Dockerfile).
+ * `virtual:changelog/en`, `/zh`, `/ja`: the entries of one changelog, parsed at build time for the About page, which loads
+ * only the one of the UI language. The changelog files are the single source of truth (CI checks their newest entry against
+ * CODE_VERSION in VERSION). Paths are relative to the repository root: docs/en/changelog.md, docs/zh-CN/changelog.md,
+ * docs/ja/changelog.md. The nginx image build copies them to the same places above the frontend sources (see nginx/Dockerfile).
  */
 function changelog(): Plugin {
-  const id = 'virtual:changelog';
-  const resolved = '\0' + id;
-  const files = { en: 'docs/en/changelog.md', zh: 'docs/zh-CN/changelog.md', ja: 'docs/ja/changelog.md' } as const;
+  const id = 'virtual:changelog/';
+  const files: Readonly<Record<string, string>> = { en: 'docs/en/changelog.md', zh: 'docs/zh-CN/changelog.md', ja: 'docs/ja/changelog.md' };
   const path = (f: string): string => fileURLToPath(new URL(`../${f}`, import.meta.url));
   return {
     name: 'xexam-changelog',
-    resolveId: (source) => (source === id ? resolved : null),
+    resolveId: (source) => (source.startsWith(id) && Object.hasOwn(files, source.slice(id.length)) ? '\0' + source : null),
     load(loadId) {
-      if (loadId !== resolved) return null;
-      const data: Record<string, unknown> = {};
-      for (const [lang, file] of Object.entries(files)) {
-        this.addWatchFile(path(file));
-        const entries = parseChangelog(readFileSync(path(file), 'utf8'));
-        if (!entries.length) this.error(`${file} has no changelog entries ("### vX.Y — date")`);
-        data[lang] = entries;
-      }
-      return `export default ${JSON.stringify(data)};`;
+      const file = loadId.startsWith('\0' + id) ? files[loadId.slice(id.length + 1)] : undefined;
+      if (file === undefined) return null;
+      this.addWatchFile(path(file));
+      const entries = parseChangelog(readFileSync(path(file), 'utf8'));
+      if (!entries.length) this.error(`${file} has no changelog entries ("### vX.Y — date")`);
+      return `export default ${JSON.stringify(entries)};`;
     },
   };
 }

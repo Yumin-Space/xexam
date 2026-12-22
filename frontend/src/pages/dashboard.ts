@@ -8,14 +8,15 @@ import { rankBoard, rankBoardSkeleton, rankPoints } from '../components/rank-boa
 import '../styles/dashboard.css';
 import { AI_BADGE_TEXT } from '../components/ai-badge.ts';
 import { aiPlusNow } from '../components/ai-plus-controls.ts';
-import { boardSkeleton, chalkBoard, keepPick } from '../components/chalk-board.ts';
+import { boardSkeleton, chalkBoard, emptyBoard, keepPick } from '../components/chalk-board.ts';
+import { bankPicker } from '../components/bank-picker.ts';
 import { bankName } from '../components/common.ts';
 import { miniIcon } from '../components/mini-icons.ts';
 import { ICONS, icon } from '../components/shell.ts';
 import { assessExtra, controlState, newestRecordAt } from '../domain/ai-plus.ts';
 import type { AskError } from '../domain/ai-study.ts';
 import { assessDay, capsuleAction, capsuleVisible, remainingNote } from '../domain/dash-assess.ts';
-import { greetName, rankNote, wrongRows, type WrongRow } from '../domain/dash.ts';
+import { boardBank, greetName, rankNote, wrongBanks, wrongRows, type BoardChoice, type WrongRow } from '../domain/dash.ts';
 import { studyErrorText } from '../i18n/errors.ts';
 import { t } from '../i18n/index.ts';
 import { routeHash, type Route } from '../router.ts';
@@ -24,7 +25,7 @@ import { navAllowed } from '../state/bank-access.ts';
 import { aiStatus } from '../state/ai.ts';
 import { assessView, ensureAssess, generateAssess, stopAssess } from '../state/dash-assess.ts';
 import { dashView, ensureDashboard, retryDashboard } from '../state/dashboard.ts';
-import { S, onClearUserData } from '../state/store.ts';
+import { S, bankById, onClearUserData } from '../state/store.ts';
 import { h, type Child } from '../utils/dom.ts';
 import { resumeCard } from './study.ts';
 
@@ -57,7 +58,7 @@ function tiles(): HTMLElement {
       h('span', { class: 'dash-hero-text' },
         h('span', { class: 'dash-hero-label' }, t('nav.study')),
         h('span', { class: 'dash-hero-sub' }, t('dash.hero.sub'))),
-      planeDoodle(),
+      h('span', { class: 'dash-doodle-box' }, planeDoodle()),
       icon(CHEVRON, 'ico dash-chev')),
     // data-n lets the stylesheet lay the tiles out in rows of three (four: two by two on phones)
     h('div', { class: 'dash-row', 'data-n': String(row.length) }, ...row));
@@ -166,8 +167,8 @@ function failed(): HTMLElement {
     h('button', { class: 'btn quiet', type: 'button', onclick: () => retryDashboard() }, t('common.retry')));
 }
 
-const head = (id: string, title: string, meta: string): HTMLElement =>
-  h('div', { class: 'dash-h' }, h('h2', { id }, title), h('span', { class: 'dash-meta' }, meta));
+const head = (id: string, title: string, right: string | HTMLElement | null): HTMLElement =>
+  h('div', { class: 'dash-h' }, h('h2', { id }, title), typeof right === 'string' ? h('span', { class: 'dash-meta' }, right) : right);
 
 function rankBody(): HTMLElement {
   const v = dashView();
@@ -192,14 +193,48 @@ function rankBody(): HTMLElement {
 const wrongStats = (row: WrongRow): string =>
   t('dash.wrong.stats', { bank: bankName(row.bankId), sheet: row.sheet, attempts: row.attempts, wrong: row.wrong });
 
-function wrongBody(): HTMLElement {
+// The bank chosen for the board; kept while the app is open (domain/dash.ts boardBank says when it no longer counts)
+let choice: BoardChoice | null = null;
+onClearUserData(() => { choice = null; });
+
+/** Owner (v3.5): one bank at a time, the one practised last unless another is chosen in the box beside the title */
+function wrongCard(): HTMLElement {
   const v = dashView();
-  if (v.error) return failed();
+  const card = (right: string | HTMLElement | null, body: HTMLElement): HTMLElement =>
+    h('section', { class: 'panel dash-wrong', 'aria-labelledby': 'dash-wrong-h' }, head('dash-wrong-h', t('dash.wrong.title'), right), body);
+  if (v.error) return card(null, failed());
   // The stems come from the loaded bank: keep the skeleton until it arrives
-  if (!v.data || !S.bank) return boardSkeleton();
-  const rows = wrongRows(v.data.wrongTop.items, S.bank, S.settings.questionLang);
+  if (!v.data || !S.bank) return card(null, boardSkeleton());
+  const source = S.bank;
+  // A bank that is gone from the list (deleted, or access taken away) is left out even while an older answer is on the page
+  const banks = wrongBanks(v.data.wrongTop).filter((b) => bankById(b.bankId));
+  const shown = boardBank(banks, choice);
+  if (!shown) return card(t('dash.wrong.meta'), h('p', { class: 'empty' }, t('dash.wrong.empty')));
+  const latest = banks[0]!.bankId;
+  let known: Set<string> | null = null;
+  const picker = bankPicker({
+    banks: banks.map((b) => ({ id: b.bankId, name: bankName(b.bankId) })),
+    current: shown.bankId,
+    count: (id) => {
+      const ids = (known ??= new Set(source.questions.map((q) => q.id)));
+      return banks.find((b) => b.bankId === id)?.items.filter((i) => ids.has(i.questionId)).length ?? 0;
+    },
+    onPick: (bankId) => {
+      choice = { bankId, latest };
+      // Only this card changes; the box keeps the focus. An opened question goes with its bank, on a touch screen its room too:
+      // the card keeps its height, so nothing under it moves and the page never gets too short for where it is scrolled to
+      const old = document.querySelector<HTMLElement>('.dash-wrong');
+      const next = wrongCard();
+      if (old && (old.style.minHeight || old.querySelector('.dash-pt.on'))) next.style.minHeight = `${old.getBoundingClientRect().height}px`;
+      old?.replaceWith(next);
+      document.getElementById('dash-bank-btn')?.focus({ preventScroll: true });
+    },
+  });
+  const rows = wrongRows(shown.items, source, S.settings.questionLang);
   keepPick(rows.map((r) => r.id));
-  return rows.length > 0 ? chalkBoard(rows, wrongStats) : h('p', { class: 'empty' }, t('dash.wrong.empty'));
+  // Every bank's questions keep their room, so the page stands still whichever bank is chosen
+  const others = banks.filter((b) => b !== shown).flatMap((b) => wrongRows(b.items, source, S.settings.questionLang));
+  return card(picker, rows.length > 0 ? chalkBoard(rows, wrongStats, others) : emptyBoard(t('dash.wrong.none'), wrongStats, others));
 }
 
 export function renderDashboard(): HTMLElement {
@@ -211,7 +246,6 @@ export function renderDashboard(): HTMLElement {
     tiles(),
     h('section', { class: 'panel dash-rank', 'aria-labelledby': 'dash-rank-h' },
       head('dash-rank-h', t('dash.rank.title'), t('dash.rank.basis')), rankBody()),
-    h('section', { class: 'panel dash-wrong', 'aria-labelledby': 'dash-wrong-h' },
-      head('dash-wrong-h', t('dash.wrong.title'), t('dash.wrong.meta')), wrongBody()),
+    wrongCard(),
     aiCard());
 }

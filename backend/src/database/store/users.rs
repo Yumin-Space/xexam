@@ -291,6 +291,10 @@ pub struct UserUpdate {
     pub disabled: Option<bool>,
     /// v0.6.5: the existing banks the user may see (replaces their `user_banks` rows)
     pub banks: Option<BankAccess>,
+    /// v3.5: banks added to and taken from the rows the user has at the moment of the write (used without `banks`), so a
+    /// bank granted meanwhile stays
+    pub add_banks: Vec<i64>,
+    pub remove_banks: Vec<i64>,
     /// v0.7: "include banks imported later"
     pub new_banks: Option<bool>,
     /// v0.6.5: the "can manage question banks" permission
@@ -338,6 +342,22 @@ fn user_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<UserRow> {
     })
 }
 
+/// Keeps at most [`MAX_SESSIONS_PER_USER`] sessions of `user_id`: the one just created (`keep_hash`) always, of the others
+/// the ones that expire last. A session without "keep me signed in" ends long before the remembered ones, so it must not
+/// compete with them, or the new sign-in would be deleted at once.
+pub(super) fn trim_sessions(
+    c: &Connection,
+    user_id: i64,
+    keep_hash: &str,
+) -> Result<usize, DbError> {
+    Ok(c.execute(
+        "DELETE FROM sessions WHERE user_id=?1 AND token_hash NOT IN \
+         (SELECT token_hash FROM sessions WHERE user_id=?1 \
+          ORDER BY token_hash=?3 DESC, expires_at DESC, rowid DESC LIMIT ?2)",
+        params![user_id, MAX_SESSIONS_PER_USER, keep_hash],
+    )?)
+}
+
 /// The ids of the banks in the `user_banks` rows of `user`, ascending.
 fn bank_ids_of(c: &Connection, user: i64) -> Result<Vec<i64>, DbError> {
     let mut st = c.prepare("SELECT bank_id FROM user_banks WHERE user_id=?1 ORDER BY bank_id")?;
@@ -350,11 +370,8 @@ fn bank_ids_of(c: &Connection, user: i64) -> Result<Vec<i64>, DbError> {
 /// an existing bank, else nothing is written and the result is `false`.
 fn set_bank_access(c: &Connection, user: i64, access: &BankAccess) -> Result<bool, DbError> {
     if let BankAccess::Only(ids) = access {
-        let mut exists = c.prepare("SELECT EXISTS(SELECT 1 FROM banks WHERE id=?1)")?;
-        for id in ids {
-            if !exists.query_row(params![id], |r| r.get::<_, bool>(0))? {
-                return Ok(false);
-            }
+        if !banks_exist(c, ids)? {
+            return Ok(false);
         }
     }
     c.execute("DELETE FROM user_banks WHERE user_id=?1", params![user])?;
@@ -372,6 +389,39 @@ fn set_bank_access(c: &Connection, user: i64, access: &BankAccess) -> Result<boo
                 ins.execute(params![user, id])?;
             }
         }
+    }
+    Ok(true)
+}
+
+/// Whether every id is an existing bank.
+fn banks_exist(c: &Connection, ids: &[i64]) -> Result<bool, DbError> {
+    let mut exists = c.prepare("SELECT EXISTS(SELECT 1 FROM banks WHERE id=?1)")?;
+    for id in ids {
+        if !exists.query_row(params![id], |r| r.get::<_, bool>(0))? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// v3.5: adds and removes single banks of `user` (inside the caller's transaction); every other row stays as it is now.
+/// Every bank to add must exist, else nothing is written and the result is `false`; one to remove may be gone already.
+fn change_bank_access(
+    c: &Connection,
+    user: i64,
+    add: &[i64],
+    remove: &[i64],
+) -> Result<bool, DbError> {
+    if !banks_exist(c, add)? {
+        return Ok(false);
+    }
+    let mut ins = c.prepare("INSERT OR IGNORE INTO user_banks(user_id, bank_id) VALUES(?1, ?2)")?;
+    for id in add {
+        ins.execute(params![user, id])?;
+    }
+    let mut del = c.prepare("DELETE FROM user_banks WHERE user_id=?1 AND bank_id=?2")?;
+    for id in remove {
+        del.execute(params![user, id])?;
     }
     Ok(true)
 }
@@ -715,7 +765,7 @@ impl Store {
     /// Stores the new session under `token_hash` and sets `last_login_at`. Re-checks in the transaction that the user still
     /// exists, is enabled and still has exactly that password hash: a password changed or reset while the (slow) verify ran
     /// must not leave a session signed in with the old password. `Ok(None)` otherwise. Keeps at most
-    /// [`MAX_SESSIONS_PER_USER`] sessions per user (the ones that expire first are deleted).
+    /// [`MAX_SESSIONS_PER_USER`] sessions per user (see [`trim_sessions`]).
     pub fn start_session(
         &self,
         user_id: i64,
@@ -732,11 +782,7 @@ impl Store {
                 return Ok(None);
             };
             insert_session(c, token_hash, user_id, &at, now)?;
-            c.execute(
-                "DELETE FROM sessions WHERE user_id=?1 AND token_hash NOT IN \
-                 (SELECT token_hash FROM sessions WHERE user_id=?1 ORDER BY expires_at DESC, rowid DESC LIMIT ?2)",
-                params![user_id, MAX_SESSIONS_PER_USER],
-            )?;
+            trim_sessions(c, user_id, token_hash)?;
             c.execute(
                 "UPDATE users SET last_login_at=?1 WHERE id=?2",
                 params![at, user_id],
@@ -858,8 +904,8 @@ impl Store {
             .map(|(u, row)| (SessionUser::from(&u), row)))
     }
 
-    /// v1.3: stores a new session and keeps at most [`MAX_SESSIONS_PER_USER`] of the user (the ones that expire first are
-    /// deleted). `started_at` and `last_seen_at` are `now`. The caller verified the password and decides the deadline;
+    /// v1.3: stores a new session and keeps at most [`MAX_SESSIONS_PER_USER`] of the user (see
+    /// [`trim_sessions`]). `started_at` and `last_seen_at` are `now`. The caller verified the password and decides the deadline;
     /// `ip` is stored as given; the caller passes `None` while the sign-in info switch is closed.
     pub fn create_session(&self, s: &NewSession<'_>) -> Result<(), DbError> {
         let at = self.clock.now();
@@ -881,11 +927,7 @@ impl Store {
                     s.device_id
                 ],
             )?;
-            c.execute(
-                "DELETE FROM sessions WHERE user_id=?1 AND token_hash NOT IN \
-                 (SELECT token_hash FROM sessions WHERE user_id=?1 ORDER BY expires_at DESC, rowid DESC LIMIT ?2)",
-                params![s.user_id, MAX_SESSIONS_PER_USER],
-            )?;
+            trim_sessions(c, s.user_id, s.token_hash)?;
             Ok(())
         })
     }
@@ -1408,9 +1450,16 @@ impl Store {
                     id
                 ],
             )?;
-            if let Some(banks) = &change.banks {
+            if change.banks.is_some()
+                || !change.add_banks.is_empty()
+                || !change.remove_banks.is_empty()
+            {
                 let before = bank_ids_of(c, id)?;
-                if !set_bank_access(c, id, banks)? {
+                let known = match &change.banks {
+                    Some(banks) => set_bank_access(c, id, banks)?,
+                    None => change_bank_access(c, id, &change.add_banks, &change.remove_banks)?,
+                };
+                if !known {
                     return Err(DbError::UnknownBanks);
                 }
                 // v3.1 (D11): the banks newly granted to a user get a push (none for an administrator: they see every bank)

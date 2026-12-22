@@ -31,7 +31,10 @@ const SAMPLE: Dashboard = {
     top: [{ rank: 1, name: 'a***e', answered: 30, correct: 28, self: false }, { rank: 2, name: 'mia', answered: 20, correct: 12, self: true }],
     me: { rank: 2, answered: 20, correct: 12 },
   },
-  wrongTop: { items: [{ questionId: 'q1', bankId: 3, wrong: 4, attempts: 6 }] },
+  wrongTop: {
+    items: [{ questionId: 'q1', bankId: 3, wrong: 4, attempts: 6 }],
+    banks: [{ bankId: 3, items: [{ questionId: 'q1', bankId: 3, wrong: 4, attempts: 6 }] }, { bankId: 8, items: [] }],
+  },
 };
 
 test('fetchDashboard sends one GET and returns the body as it is', async () => {

@@ -377,7 +377,7 @@ export function activityLog(): ActivityView {
       kids.push(h('div', { class: 'err act-err', role: 'alert' }, h('p', null, t('act.readError'), ' ', errorText(readError)),
         h('button', { type: 'button', class: 'btn', onclick: () => void readFirst(redraw) }, t('common.retry'))));
     } else if (!loaded) {
-      kids.push(h('p', { class: 'act-empty', role: 'status' }, '…'));
+      kids.push(h('p', { class: 'act-empty', role: 'status' }, t('common.loading')));
     } else if (!entries.length) {
       const filtered = filters.user !== '' || filters.action !== '' || filters.result !== '';
       kids.push(h('p', { class: 'act-empty' }, t(filtered ? 'act.noMatch' : 'act.empty')));
@@ -420,6 +420,7 @@ export function activityLog(): ActivityView {
     // entry, so nothing jumps on a phone (v1.4, owner)
     const y = window.scrollY;
     const focusId = body.contains(document.activeElement) ? document.activeElement?.id || null : null;
+    body.classList.toggle('act-noip', !ipOn()); // the columns of the wide list (logs.css)
     body.replaceChildren(...kids.filter((k): k is HTMLElement => k != null));
     if (focusId) document.getElementById(focusId)?.focus({ preventScroll: true });
     if (window.scrollY !== y) window.scrollTo(0, y);

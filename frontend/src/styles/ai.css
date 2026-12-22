@@ -716,7 +716,7 @@ html.no-doc-scroll .ai-memwrap > .ai-notice-flow { padding-bottom: calc(6px + en
 /* v2.6 preview, blackboard mode (html[data-hand], the top-bar "Aa" switch): the conversation itself is hand-written: the
    AI's replies, the user's messages, the composer (typed text and its placeholder) and the greeting / hints of an empty chat.
    The history, the menus and the buttons keep the page font; code in a reply keeps its monospace face. */
-html[data-hand] :is(.ai-msg .ai-md, .ai-msg.user .ai-bubble, .ai-welcome, .ai-input) { font-family: 'Xexam Hand', var(--en); }
+html[data-hand] :is(.ai-msg .ai-md, .ai-msg.user .ai-bubble, .ai-welcome, .ai-input) { font-family: 'Xexam Hand Latin', var(--en); }
 html[data-hand]:lang(zh-CN) :is(.ai-msg .ai-md, .ai-msg.user .ai-bubble, .ai-welcome, .ai-input) { font-family: 'Xexam Hand', var(--zh); }
 html[data-hand]:lang(ja) :is(.ai-msg .ai-md, .ai-msg.user .ai-bubble, .ai-welcome, .ai-input) { font-family: 'Xexam Hand', var(--jp); }
 

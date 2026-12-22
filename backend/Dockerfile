@@ -43,7 +43,7 @@ RUN mkdir src && echo "fn main() {}" > src/main.rs && echo "" > src/lib.rs  && b
 COPY backend/src ./src
 RUN touch src/main.rs src/lib.rs  && build-release  && cp "target/$(cat /rust-target)/release/xexam-backend" /xexam-backend
 
-FROM alpine:3.21
+FROM alpine:3.24
 # Time zones: timestamps in the database are local time. tzdata lets TZ name any zone; /etc/localtime defaults to UTC
 # and docker-compose.yml mounts the host's /etc/localtime over it, so the container follows the host's time zone.
 RUN apk add --no-cache tzdata \

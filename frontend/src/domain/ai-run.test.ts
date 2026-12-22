@@ -548,3 +548,108 @@ describe('call caps (blocked)', () => {
     assert.deepEqual(asAskError({ status: 429, code: 'ai.other', quota: block }), { status: 429, code: 'ai.other' });
   });
 });
+
+describe('overlapping requests (v3.5)', () => {
+  /** A `loadSaved` whose answers are given by hand, in any order */
+  function held(o: Partial<RunSpec> = {}) {
+    const reads: Array<(v: SavedPayload | null) => void> = [];
+    let asks = 0;
+    const s: RunSpec = {
+      loadSaved: () => new Promise((res) => { reads.push(res); }),
+      ask: async (_sig, on) => { asks += 1; for (const e of STARTED) on(e); },
+      stopChat: async () => {},
+      ...o,
+    };
+    return { s, reads, asks: () => asks };
+  }
+
+  for (const presses of [1, 2]) {
+    it(`${presses} press(es) while a peek runs: exactly one ask, whatever the order of the answers`, async () => {
+      const r = createRunner(fakeEnv().env);
+      const q = held();
+      void r.peek('k', q.s);
+      for (let i = 0; i < presses; i++) void r.open('k', q.s);
+      assert.equal(q.reads.length, 2);
+      // the peek's own answer comes last and changes nothing
+      q.reads[1]!(nothing);
+      await tick();
+      q.reads[0]!(nothing);
+      await tick();
+      assert.equal(q.asks(), 1);
+      assert.equal(entryView(r.entry('k')!, EN).text, 'Hi');
+    });
+  }
+  it('a press while a peek runs shows the saved answer and asks nothing', async () => {
+    const r = createRunner(fakeEnv().env);
+    const q = held();
+    void r.peek('k', q.s);
+    void r.open('k', q.s);
+    for (const res of q.reads) res({ chatId: 2, latest: ans(), lastGood: null });
+    await tick();
+    assert.equal(q.asks(), 0);
+    assert.equal(entryView(r.entry('k')!, EN).text, 'saved');
+  });
+  it('a peek without a press still never asks', async () => {
+    const r = createRunner(fakeEnv().env);
+    const q = held();
+    void r.peek('k', q.s);
+    q.reads[0]!(nothing);
+    await tick();
+    assert.equal(q.asks(), 0);
+  });
+  it('a second press during the read of the first starts nothing new', async () => {
+    const r = createRunner(fakeEnv().env);
+    const q = held();
+    void r.open('k', q.s);
+    void r.open('k', q.s);
+    assert.equal(q.reads.length, 1);
+    q.reads[0]!(nothing);
+    await tick();
+    assert.equal(q.asks(), 1);
+  });
+  it('without a lookup (loadSaved null) the entry is not left loading: opening it again never asks twice', async () => {
+    const r = createRunner(fakeEnv().env);
+    const s = spec({ saved: null, events: STARTED });
+    await r.open('k', s);
+    assert.equal(r.entry('k')?.loading, false);
+    await r.open('k', s);
+    await tick();
+    assert.equal(s.calls.filter((c) => c === 'ask').length, 1);
+  });
+  it('opening again while a poll request is on its way does not start a second polling loop', async () => {
+    const f = fakeEnv();
+    const r = createRunner(f.env);
+    const running: SavedPayload = { chatId: 2, latest: ans({ status: 'streaming', content: '' }), lastGood: null };
+    const q = held();
+    void r.open('k', q.s);
+    q.reads[0]!(running);
+    await tick();
+    await f.fire();
+    assert.equal(q.reads.length, 2);
+    await r.open('k', q.s);
+    q.reads[1]!(running);
+    await tick();
+    assert.equal(f.timers.size, 1);
+  });
+  it('Stop and ask pressed twice asks once', async () => {
+    const r = createRunner(fakeEnv().env);
+    const stops: Array<() => void> = [];
+    const q = held({ stopChat: () => new Promise<void>((res) => { stops.push(res); }) });
+    void r.stopAndAsk('k', q.s, 9);
+    void r.stopAndAsk('k', q.s, 9);
+    for (const res of stops) res();
+    await tick();
+    assert.equal(q.asks(), 1);
+  });
+  it('signed out while Stop and ask waits: nothing is asked', async () => {
+    const r = createRunner(fakeEnv().env);
+    let stopped: () => void = () => undefined;
+    const q = held({ stopChat: () => new Promise<void>((res) => { stopped = res; }) });
+    void r.stopAndAsk('k', q.s, 9);
+    r.clearAll();
+    stopped();
+    await tick();
+    assert.equal(q.asks(), 0);
+    assert.equal(r.size(), 0);
+  });
+});

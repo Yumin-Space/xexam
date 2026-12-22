@@ -20,8 +20,10 @@ function attached(r: Rect, i: number, dots: readonly { x: number; y: number; r: 
 }
 
 const NAMES = ['李雷', '韩梅梅', 'Casey', '王小明', 'Admin', 'Riley', '佐藤', 'Morgan', '陈静', 'Sam', 'Extra'];
-const mk = (values: number[], self = -1) => values.map((v, i) => ({
-  value: v, tag: i === self ? `${i + 1}（你）` : String(i + 1), name: `${i + 1}  ${NAMES[i]}${i === self ? '（你）' : ''}`, sub: `答对 ${v}`, self: i === self,
+/** The viewer's mark in the three languages ('dash.rank.nameYou'): the Japanese one is the longest */
+const MARKS = ['（你）', ' (you)', '（あなた）'];
+const mk = (values: number[], self = -1, mark = '（你）') => values.map((v, i) => ({
+  value: v, tag: i === self ? `${i + 1}${mark}` : String(i + 1), name: `${i + 1}  ${NAMES[i]}${i === self ? mark : ''}`, sub: `答对 ${v}`, self: i === self,
 }));
 const hit = (a: Rect, b: Rect): boolean => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
 const WIDTHS = [288, 320, 360, 430, 640];
@@ -52,10 +54,10 @@ function lineIn(r: Rect, line: readonly Pt[]): boolean {
   return false;
 }
 
-function checkBoard(values: number[], w: number, self = -1): ReturnType<typeof rankLayout> {
+function checkBoard(values: number[], w: number, self = -1, mark = '（你）'): ReturnType<typeof rankLayout> {
   const h = heightOf(w);
-  const lay = rankLayout(mk(values, self), w, h);
-  const at = `${values.join('/')} at ${w}`;
+  const lay = rankLayout(mk(values, self, mark), w, h);
+  const at = `${values.join('/')} at ${w}${self >= 0 ? `, viewer ${self + 1}${mark}` : ''}`;
   const n = Math.min(values.length, RANK_MAX);
   assert.equal(lay.spots.length, n);
   const sp = lay.spots;
@@ -92,6 +94,8 @@ function checkBoard(values: number[], w: number, self = -1): ReturnType<typeof r
       assert.ok(!hit(r, { x0: o.x - o.r, y0: o.y - o.r, x1: o.x + o.r, y1: o.y + o.r }), `label ${i} off dot ${j} (${at})`);
       if (j > i) assert.ok(!hit(r, o.label.rect), `labels ${i} and ${j} overlap (${at})`);
     });
+    // Never a name cut down to its rank number ("1…（あなた）")
+    assert.doesNotMatch(s.label.nameShown, /^\d+\s*…/, `label ${i} keeps some of its name (${at})`);
     // Its own tap target, >= 44 px, inside the board, holding the dot, disjoint from every other target
     assert.equal(s.lead, i, `dot ${i} has its own target (${at})`);
     const g = s.target!;
@@ -102,8 +106,8 @@ function checkBoard(values: number[], w: number, self = -1): ReturnType<typeof r
     assert.ok(s.x >= g.x0 && s.x <= g.x1 && s.y >= g.y0 && s.y <= g.y1, `target ${i} holds its dot (${at})`);
     sp.forEach((o, j) => { if (j > i) assert.ok(!hit(g, o.target!), `targets ${i} and ${j} overlap (${at})`); });
   });
-  // Place 1 always shows its name
-  if (n) assert.notEqual(sp[0]!.label.form, 'rank', `place 1 shows its name (${at})`);
+  // Place 1 always shows its name; only the viewer's own place 1 may be the marked number ("1（あなた）") on a tight board
+  if (n && !(self === 0 && sp[0]!.label.nameShown === `1${mark}`)) assert.notEqual(sp[0]!.label.form, 'rank', `place 1 shows its name (${at})`);
   return lay;
 }
 
@@ -143,6 +147,22 @@ test('three-point patterns: 10/10/10, 5/5/5, 5/5/4, 100/99/1', () => {
 
 test('10 / 9 / 8 / 7 / 6: a straight even rise; names wherever they fit at their dot, numbers otherwise', () => {
   for (const w of WIDTHS) checkBoard([10, 9, 8, 7, 6], w);
+});
+
+test('v3.5: with every language\'s mark no board overlaps or loses a name, wherever the viewer stands', () => {
+  const boards = [[570, 37, 34, 27, 10], [900, 40, 38, 37, 30], [100, 99, 99, 98, 98], [60, 30, 27, 20, 10], [500, 300, 200, 60, 5], [10, 9, 8, 7, 6], [12, 11, 11, 3]];
+  for (const mark of MARKS) for (const vals of boards) for (const w of [290, 320, 360]) {
+    for (let self = 0; self < vals.length; self++) checkBoard(vals, w, self, mark);
+  }
+});
+
+test('v3.5: a big lead with the viewer on place 1 or 5 and the Japanese mark (the two boards seen on a phone)', () => {
+  for (const w of [290, 306, 339, 360]) {
+    // place 1: a name, not "1…（あなた）"; checkBoard compares every pair of labels
+    assert.match(checkBoard([570, 37, 34, 27, 10], w, 0, '（あなた）').spots[0]!.label.nameShown, /^1 {2}\S/);
+    // place 5: the mark, or in the tightest boards the plain number (the mark is then only in the detail line)
+    assert.match(checkBoard([570, 37, 34, 27, 10], w, 4, '（あなた）').spots[4]!.label.nameShown, /^5(（あなた）| {2}.*（あなた）)?$/);
+  }
 });
 
 test('the viewer in the board keeps the you mark in its label', () => {

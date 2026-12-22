@@ -30,7 +30,7 @@
 .ais-chip.off::before { background: var(--ink3); }
 .ais-problem { flex-basis: 100%; font-size: 14px; }
 /* Round 2: the connection to ai-service under the chips, and the status panel while it is not connected */
-.ais-svc-ok { flex-basis: 100%; font-size: 13px; line-height: 1.55; color: var(--ink3); }
+.ais-svc-ok { flex-basis: 100%; margin-bottom: 12px; font-size: 13px; line-height: 1.55; color: var(--ink3); }
 .ais-svc .ais-svc-cause { max-width: 46em; margin-bottom: 12px; font-size: 14.5px; line-height: 1.6; }
 .ais-svc .ais-note { margin-top: 4px; }
 .ais-svc .acts { margin-top: 14px; }
@@ -89,6 +89,7 @@
 @media (hover: hover) { .ais-combo-o:hover { background: var(--hover); } }
 .ais-combo-none { padding: 6px 10px; font-size: 13.5px; color: var(--ink3); }
 .ais-sec > .ais-note { margin-top: 8px; }
+.ais-note + .ais-slots { margin-top: 12px; }
 .ais-enable { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line-soft); }
 .ais-enable-l { font-size: 15px; font-weight: 600; }
 
@@ -139,6 +140,7 @@
 /* v1.0: the caps group (three compact fields in one row) above the server-protection fields */
 .ais-subgroup .ais-h3 { display: flex; align-items: center; gap: 4px; margin: 4px 0 8px; }
 .ais-subgroup + .ais-subgroup { margin-top: 18px; }
+.ais-subgroup + :is(.err, .acts) { margin-top: 16px; }
 .ais-caps { display: flex; flex-wrap: nowrap; gap: 10px 14px; }
 .ais-cap { flex: 0 1 auto; min-width: 0; }
 .ais-cap .ais-num { width: 6.5em; max-width: 100%; }

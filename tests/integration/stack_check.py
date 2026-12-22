@@ -1420,8 +1420,8 @@ try:
     # v2.6: GET /api/dashboard: the exact key sets (ranking + wrongTop; the v2.5 "popular" block is gone), and 401 without a cookie
     st, _, d = jreq('GET', '/api/dashboard', headers={'Cookie': LEE})
     ok(st == 200 and sorted(d) == ['ranking', 'wrongTop'] and sorted(d['ranking']) == ['me', 'top', 'users']
-       and sorted(d['ranking']['me']) == ['answered', 'correct', 'rank'] and sorted(d['wrongTop']) == ['items']
-       and d['wrongTop']['items'] == [] and d['ranking']['me']['rank'] is None and d['ranking']['me']['answered'] == 0,
+       and sorted(d['ranking']['me']) == ['answered', 'correct', 'rank'] and sorted(d['wrongTop']) == ['banks', 'items']
+       and d['wrongTop'] == {'items': [], 'banks': []} and d['ranking']['me']['rank'] is None and d['ranking']['me']['answered'] == 0,
        'lee: GET /api/dashboard has the exact key sets (ranking, wrongTop), an unranked me and no wrong answers yet. Actual %d %r' % (st, d))
     ok(all(sorted(r) == ['answered', 'correct', 'name', 'rank', 'self'] for r in d['ranking']['top'])
        and all(sorted(i) == ['attempts', 'bankId', 'questionId', 'wrong'] for i in d['wrongTop']['items'])
@@ -1434,6 +1434,12 @@ try:
        and all(i['wrong'] >= 1 and i['attempts'] >= i['wrong'] for i in items)
        and [i['wrong'] for i in items] == sorted((i['wrong'] for i in items), reverse=True),
        'sam: wrongTop items have the exact keys, wrong >= 1 and are ordered most missed first. Actual %d %r' % (st, ds.get('wrongTop') if st == 200 else ds))
+    # v3.5: one board per practised bank (the latest first), each with its own bank's questions; items repeats the first board
+    boards = ds['wrongTop']['banks'] if st == 200 else []
+    ok(len(boards) >= 1 and all(sorted(b) == ['bankId', 'items'] and len(b['items']) <= 5 for b in boards)
+       and all(i['bankId'] == b['bankId'] for b in boards for i in b['items'])
+       and len({b['bankId'] for b in boards}) == len(boards) and boards[0]['items'] == items,
+       'sam: wrongTop.banks lists each practised bank once with its own questions, and items is the first board. Actual %r' % boards)
     # v2.6: the saved-assessment route of v2.5 is gone; GET /api/ai/assess/latest answers {assess, today, running, perDay, remaining}
     st, _, e = jreq('GET', '/api/ai/assess/saved', headers={'Cookie': SAM})
     ok(st == 404, 'v2.6: GET /api/ai/assess/saved is gone → 404. Actual %d %r' % (st, e))

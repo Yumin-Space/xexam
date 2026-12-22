@@ -1,5 +1,6 @@
 // App entry: applies the cached settings (first paint), maps the route to a page inside the shell, registers the redraw function, and starts.
 // Before anything else, the sign-in pages: while S.authView is set, only the sign-in page, "choose a new password" or (v2.6) "set a username" is drawn.
+import './styles/hand-font.css';
 import './styles/main.css';
 import './styles/app.css';
 import { applyHandMode } from './components/hand-mode.ts';

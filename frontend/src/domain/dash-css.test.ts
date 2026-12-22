@@ -230,13 +230,52 @@ describe('chalk board (the most missed questions)', () => {
     assert.match(BOARD_T, /pointerType === 'mouse'/);
     assert.match(BOARD_T, /matches\(':focus-visible'\)/);
     // The board shows the stem in the default question language (the page resolves the rows)
-    assert.match(PAGE, /wrongRows\(v\.data\.wrongTop\.items, S\.bank, S\.settings\.questionLang\)/);
-    assert.match(PAGE, /chalkBoard\(rows, wrongStats\)/);
+    assert.match(PAGE, /wrongRows\(shown\.items, source, S\.settings\.questionLang\)/);
+    // v3.5 (owner: the whole page moved): the questions of every other bank keep their room too, drawn or empty
+    assert.match(PAGE, /chalkBoard\(rows, wrongStats, others\) : emptyBoard\(t\('dash\.wrong\.none'\), wrongStats, others\)/);
+    assert.match(BOARD_T, /reserve\.map\(\(r\) => h\('div', \{ class: 'dash-pick-layer', 'aria-hidden': 'true' \}/);
+    assert.equal(rule(DASH, '.dash-none-stack > *')['grid-area'], '1 / 1');
+    assert.equal(rule(DASH, '.dash-none-stack > .dash-board-wrap').visibility, 'hidden');
     // No medals, no gold / silver / bronze, no emoji (owner: medals look cheap)
     const boardCss = DASH.slice(DASH.indexOf('/* ---------- Chalk curve'), DASH.indexOf('/* The detail region'));
     for (const src of [BOARD_T, PAGE, boardCss]) {
       assert.doesNotMatch(src, /medal|gold|silver|bronze/i);
       assert.doesNotMatch(src, /\p{Extended_Pictographic}/u);
+    }
+  });
+
+  it('one very long question does not stretch the card: with a mouse the region is capped and scrolls, each question from its top', () => {
+    const mouse = DASH.indexOf('@media (hover: hover) and (pointer: fine)');
+    assert.ok(mouse >= 0);
+    const box = rule(DASH, '.dash-pick-stack', mouse);
+    assert.deepEqual([box['max-height'], box['overflow-y']], ['320px', 'auto']);
+    // A hidden question fills the region at most: the padding of the region (12 px twice) is the difference
+    const hidden = rule(DASH, '.dash-pick-layer:not(.on)', mouse);
+    assert.deepEqual([hidden['max-height'], hidden.overflow], ['296px', 'hidden']);
+    assert.match(rule(DASH, '.dash-pick').padding!, /^12px /);
+    assert.match(BOARD_T, /if \(id !== shown && hint\.parentElement\) hint\.parentElement\.scrollTop = 0;/);
+  });
+
+  it('the bank box: a 44 px button that names its menu, cut with an ellipsis, and never squeezes the title', () => {
+    const PICK = read('../components/bank-picker.ts');
+    assert.equal(rule(DASH, '.dash-bank-btn')['min-height'], '44px');
+    assert.equal(rule(DASH, '.dash-h:has(> .dash-bank, > .dash-bank-one) h2').flex, 'none');
+    for (const sel of ['.dash-bank-t', '.dash-bank-one']) {
+      const r = rule(DASH, sel);
+      assert.deepEqual([r['min-width'], r.overflow, r['text-overflow'], r['white-space']], ['0', 'hidden', 'ellipsis', 'nowrap'], sel);
+    }
+    const menu = rule(DASH, '.dash-bank-menu');
+    assert.equal(menu['max-width'], 'min(360px, 100%)');
+    assert.equal(menu['overflow-y'], 'auto');
+    assert.match(DASH, /@media \(pointer: coarse\) \{ \.dash-bank-item \{ min-height: 44px; \} \}/);
+    assert.match(PICK, /'aria-haspopup': 'menu'/);
+    assert.match(PICK, /setAttribute\('aria-expanded', String\(open\)\)/);
+    assert.match(PICK, /role: 'menuitemradio', 'aria-checked': String\(on\)/);
+    assert.match(PICK, /registerBackLayer\(\{ id: 'dashBank'/);
+    // the quiet texts pass AA on the card, and the line on the clean board on the board
+    for (const [name, th] of Object.entries(THEMES)) {
+      for (const sel of ['.dash-bank-one', '.dash-bank-btn', '.dash-bank-n']) assert.ok(contrast(color(rule(DASH, sel).color!, th), card(th)) >= AA, `${name} ${sel}`);
+      assert.ok(contrast(color(rule(DASH, '.dash-board-none p').color!, th), color('var(--board)', th)) >= AA, `${name} clean board`);
     }
   });
 

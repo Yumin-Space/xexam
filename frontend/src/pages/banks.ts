@@ -37,7 +37,7 @@ import { deletionPlan, selectionCount, sheetSelKey, type SelBank } from '../doma
 import { sheetWarnings, warningTotal, type RowWarning } from '../domain/import-warnings.ts';
 import { errorText, LocalError, serverText } from '../i18n/errors.ts';
 import { t, tn, type MsgKey } from '../i18n/index.ts';
-import { applyBankDeleted, navigate, onRouteChange, onSignedIn, refreshBankList, refreshLibrary, render } from '../state/actions.ts';
+import { applyBankDeleted, navigate, onRouteChange, onSignedIn, refreshAfterDelete, refreshBankList, refreshLibrary, render } from '../state/actions.ts';
 import { bankPageView, listedBanks, manageableBanks, mayDownloadBanks, ownerView } from '../state/bank-access.ts';
 import { applyBankList, bankById, isAdmin, S } from '../state/store.ts';
 import type { BankCategory, BankSummary, CategoryEdit, ImportPlan, ImportPreview, ImportRecord, ImportTarget, SheetPlan } from '../types/api.ts';
@@ -633,8 +633,8 @@ async function removeBank(card: BankSummary): Promise<void> {
   listError = null;
   render();
   try {
-    const d = await deleteBank(b.id, withRecords);
-    applyBankDeleted(d);
+    applyBankDeleted(await deleteBank(b.id, withRecords), b.id);
+    await refreshAfterDelete();
     // The server drops a pending import that targets this bank
     if (pending && pending.target === b.id) pending = null;
     if (done && done.bankId === b.id) done = null;
@@ -1174,22 +1174,21 @@ async function removeSelected(): Promise<void> {
   render();
   try {
     for (const id of plan.banks) {
-      applyBankDeleted(await deleteBank(id, r.checked));
+      applyBankDeleted(await deleteBank(id, r.checked), id);
       if (pending && pending.target === id) pending = null;
       if (done && done.bankId === id) done = null;
     }
-    for (const p of plan.parts) applyBankDeleted(await deleteSheets(p.id, p.sheets, r.checked));
+    for (const p of plan.parts) applyBankDeleted(await deleteSheets(p.id, p.sheets, r.checked), p.id, p.sheets);
+    // v3.5: the questions are read once, after the last delete
+    await refreshAfterDelete();
     importsWanted = true;
     sel.clear();
     toast(t('banks.sel.done'));
     after = { focus: 'bk-list-h' };
   } catch (e) {
     listError = e;
-    try {
-      await refreshLibrary();
-    } catch {
-      /* keep what we have */
-    }
+    // Some may be deleted already: the banks and the records as they are now
+    await refreshAfterDelete();
   }
   busy = null;
   if (onBanksPage()) render();
@@ -1324,6 +1323,8 @@ function openCategoryManager(): void {
     let ok = true;
     try {
       applyBankList(await editCategories(op));
+      // Before the redraw below, which fills the field from it; a refused name stays in the field
+      if (op.op === 'create') createDraft = '';
     } catch (e) {
       ok = false;
       error = t('banks.cat.failed', { reason: errorText(e) });
@@ -1504,9 +1505,7 @@ function openCategoryManager(): void {
           draw('bkc-name');
           return;
         }
-        void run({ op: 'create', name }, 'bkc-name').then((ok) => {
-          if (ok) createDraft = '';
-        });
+        void run({ op: 'create', name }, 'bkc-name');
       },
     }, nameIn, h('button', { class: 'btn primary bkc-btn', type: 'submit', disabled: working }, t('banks.cat.create')));
     const allCats = S.categories;
@@ -1518,7 +1517,8 @@ function openCategoryManager(): void {
         h('div', { class: 'bkc-line' }, h('span', { class: 'bkc-name' }, miniIcon('folder', 'bkc-ico'), h('span', null, t('banks.cat.none')))),
         listToggle(rest), openLists.has(0) ? bankList(rest) : null) : document.createComment(''));
     body.replaceChildren(...parts);
-    d.toggleAttribute('aria-busy', working);
+    if (working) d.setAttribute('aria-busy', 'true');
+    else d.removeAttribute('aria-busy');
     if (focusId) {
       const el = body.querySelector<HTMLElement>('#' + focusId) ?? body.querySelector<HTMLElement>('#bkc-name');
       el?.focus({ preventScroll: true });

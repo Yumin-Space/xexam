@@ -206,6 +206,10 @@
   .rec-score .rec-meta { grid-area: meta; margin: 4px 0 0; }
   .rec-score .rec-acts { grid-area: acts; }
   .rec-score .rec-hints { grid-area: hints; margin-top: 0; }
+  /* v3.5: the note on unfinished questions gets a row of its own, across both columns (without :has() support: the last row) */
+  .rec-score .rec-opennote { grid-column: 1 / -1; margin: 0; }
+  .score.rec-score:has(.rec-opennote) { grid-template-areas: "big says" "note note" "meta meta" "acts acts" "hints hints"; }
+  .score.rec-score:has(.rec-opennote) .rec-opennote { grid-area: note; }
 }
 /* Label and value stay side by side on phones too (the labels are short in every language) */
 @media (max-width: 480px) { .rec-meta { gap: 4px 14px; } }
@@ -315,7 +319,7 @@ dialog.rec-jump .rec-up-ic { width: 16px; height: 16px; flex: none; }
    and its line icons hand-drawn; the bank names keep the page font. The [lang] rules reach texts that carry their own
    language (question paragraphs, options), which the per-language font rules would otherwise set back to the page font. */
 html[data-hand] .page-records,
-html[data-hand] .page-records :is(.stem, .opt, .hs-item, .explain, .mnemo, .note) [lang] { font-family: 'Xexam Hand', var(--en); }
+html[data-hand] .page-records :is(.stem, .opt, .hs-item, .explain, .mnemo, .note) [lang] { font-family: 'Xexam Hand Latin', var(--en); }
 html[data-hand]:lang(zh-CN) .page-records,
 html[data-hand] .page-records :is(.stem, .opt, .hs-item, .explain, .mnemo, .note) [lang|="zh"] { font-family: 'Xexam Hand', var(--zh); }
 html[data-hand]:lang(ja) .page-records,

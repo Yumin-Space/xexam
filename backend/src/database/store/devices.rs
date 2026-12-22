@@ -14,9 +14,11 @@
 
 use super::push::{push_remove_device, saved_delete_device};
 use super::system_settings::{flag, get, GEO_SOURCE, SIGNIN_INFO};
-use super::users::{ensure_active, format_unix_second, location_json, NewSession, SigninInfo};
+use super::users::{
+    ensure_active, format_unix_second, location_json, trim_sessions, NewSession, SigninInfo,
+};
 use super::{run_tx, Store};
-use crate::auth::{self, Role, SessionTimes, MAX_SESSIONS_PER_USER};
+use crate::auth::{self, Role, SessionTimes};
 use crate::database::Place;
 use crate::error::DbError;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -466,8 +468,8 @@ impl Store {
 
     /// A sign-in, in ONE transaction: finds or creates the device of (`s.user_id`, cookie), sets its sign-in facts
     /// (`signin_at = active_at = s.now`, `signed_out_at` cleared, the User-Agent, and with the eye open the address and
-    /// place), stores the session on it (`s.device_id` is ignored), keeps at most [`MAX_SESSIONS_PER_USER`] sessions and
-    /// [`MAX_DEVICES_PER_USER`] devices (never the one just used). Returns the device id. [`DbError::NoUser`] when the
+    /// place), stores the session on it (`s.device_id` is ignored), keeps at most [`auth::MAX_SESSIONS_PER_USER`] sessions and
+    /// [`MAX_DEVICES_PER_USER`] devices (the new session and the device just used always stay). Returns the device id. [`DbError::NoUser`] when the
     /// user was deleted or disabled meanwhile.
     pub fn create_session_on_device(
         &self,
@@ -505,11 +507,7 @@ impl Store {
                     id
                 ],
             )?;
-            c.execute(
-                "DELETE FROM sessions WHERE user_id=?1 AND token_hash NOT IN \
-                 (SELECT token_hash FROM sessions WHERE user_id=?1 ORDER BY expires_at DESC, rowid DESC LIMIT ?2)",
-                params![s.user_id, MAX_SESSIONS_PER_USER],
-            )?;
+            trim_sessions(c, s.user_id, s.token_hash)?;
             trim_devices(c, s.user_id, Some(id))?;
             Ok(id)
         })

@@ -8,6 +8,8 @@
 .rv .phead .lang { flex: none; }
 
 /* ---------- Results ---------- */
+/* v3.5: the "not saved" banner stood right on the score */
+.res-unsaved { margin-bottom: 16px; }
 .score { display: grid; grid-template-columns: auto 1fr; grid-template-areas: "big says" "big acts"; gap: 8px 40px; align-items: end; margin-bottom: 24px; }
 .score .big { grid-area: big; align-self: end; font: 700 clamp(76px, 11vw, 120px)/.9 var(--num); letter-spacing: -.03em; }
 .score .big small { font-size: .36em; color: var(--print); margin-left: 4px; letter-spacing: 0; }
@@ -138,7 +140,7 @@
    the hand-written face (the [lang] rules reach texts that carry their own language, which the per-language font rules
    would otherwise set back to the page font); the marks become red pen circles and crosses (main.css) */
 html[data-hand] .page-result,
-html[data-hand] .page-result [lang] { font-family: 'Xexam Hand', var(--en); }
+html[data-hand] .page-result [lang] { font-family: 'Xexam Hand Latin', var(--en); }
 html[data-hand]:lang(zh-CN) .page-result,
 html[data-hand] .page-result [lang|="zh"] { font-family: 'Xexam Hand', var(--zh); }
 html[data-hand]:lang(ja) .page-result,

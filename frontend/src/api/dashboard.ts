@@ -27,10 +27,19 @@ export interface WrongItem {
   attempts: number;
 }
 
+/** The board of one practised bank: its open questions, most missed first (at most 5; empty when none is open) */
+export interface WrongBank {
+  bankId: number;
+  items: WrongItem[];
+}
+
 export interface Dashboard {
   ranking: { users: number; top: RankEntry[]; me: RankMe };
-  /** The viewer's own top 5, most missed first */
-  wrongTop: { items: WrongItem[] };
+  /**
+   * The viewer's own most missed questions, one board per bank, the bank practised last first. `items` repeats the first
+   * board; a server older than v3.5 sends only `items` (the top 5 of all banks together)
+   */
+  wrongTop: { items: WrongItem[]; banks?: WrongBank[] };
 }
 
 export const fetchDashboard = (): Promise<Dashboard> => getJson<Dashboard>('/api/dashboard');

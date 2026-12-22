@@ -1,9 +1,76 @@
 //! XLSX (IX-3): sheet names in workbook order, shared strings (phonetic runs skipped), one block per row with the
 //! non-empty cells joined by " | ", one section per sheet (hidden sheets included). A sheet part is read once even when
-//! several sheets point at it.
+//! several sheets point at it. The `_xHHHH_` escapes of the .xlsx string type are decoded (v3.5).
 use super::xmlx::{walk, Ev, XmlBudget};
 use super::zipx::{read_rels, ZipPkg};
 use super::{Collector, Doc, ExtractError, FileKind, Limits};
+
+/// Cell text with the `_xHHHH_` escapes of the .xlsx string type decoded, by the same rule as the backend's Excel import
+/// (`backend/src/parser/workbook.rs`): Excel writes a carriage return in a cell as `_x000D_`, and a literal `_x000D_` as
+/// `_x005F_x000D_`.
+#[derive(Default)]
+struct CellText {
+    text: String,
+    /// The last thing written was a decoded CR (as LF): an LF right after it, also in the next run, is the same line break
+    after_cr: bool,
+}
+
+impl CellText {
+    /// Appends the whole text of one `<t>` / `<v>`, decoding it in a single pass (a decoded `_` starts no other escape).
+    /// CR LF and a lone CR become LF; a character XML does not allow is dropped; a surrogate value stays as it is.
+    fn push(&mut self, text: &str) {
+        let mut rest = text;
+        while let Some((before, after)) = rest.split_once("_x") {
+            self.plain(before);
+            let Some((code, tail)) = escape_code(after) else {
+                self.plain("_x");
+                rest = after;
+                continue;
+            };
+            match char::from_u32(code) {
+                Some('\r') => {
+                    self.text.push('\n');
+                    self.after_cr = true;
+                }
+                Some(c) if is_xml_char(c) => self.plain(c.encode_utf8(&mut [0; 4])),
+                Some(_) => {}
+                None => {
+                    self.plain("_x");
+                    self.plain(after.strip_suffix(tail).unwrap_or(""));
+                }
+            }
+            rest = tail;
+        }
+        self.plain(rest);
+    }
+
+    fn plain(&mut self, s: &str) {
+        if s.is_empty() {
+            return;
+        }
+        let s = if self.after_cr {
+            s.strip_prefix('\n').unwrap_or(s)
+        } else {
+            s
+        };
+        self.after_cr = false;
+        self.text.push_str(s);
+    }
+}
+
+/// What follows `_x` when it is an escape: exactly four hex digits and `_`. The value, and the text after it.
+fn escape_code(after: &str) -> Option<(u32, &str)> {
+    let digits = after
+        .get(..4)
+        .filter(|d| d.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    let tail = after.get(4..)?.strip_prefix('_')?;
+    Some((u32::from_str_radix(digits, 16).ok()?, tail))
+}
+
+/// XML 1.0 `Char`.
+fn is_xml_char(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}')
+}
 
 fn shared_strings(
     pkg: &mut ZipPkg<'_>,
@@ -15,7 +82,9 @@ fn shared_strings(
         return Ok(Vec::new());
     };
     let mut out: Vec<String> = Vec::new();
-    let mut cur = String::new();
+    let mut cur = CellText::default();
+    // One <t>: its text can arrive in several events (character references), and an escape must be read whole
+    let mut run = String::new();
     let mut in_si = false;
     let mut in_t = false;
     let mut rph = 0usize;
@@ -24,7 +93,8 @@ fn shared_strings(
             Ev::Start(t) => match t.name.as_str() {
                 "si" => {
                     in_si = true;
-                    cur.clear();
+                    cur = CellText::default();
+                    run.clear();
                     if out.len() >= limits.xlsx_shared {
                         return Err(ExtractError::TooComplex);
                     }
@@ -36,15 +106,18 @@ fn shared_strings(
             Ev::End(n) => match n {
                 "si" => {
                     in_si = false;
-                    out.push(std::mem::take(&mut cur));
+                    out.push(std::mem::take(&mut cur).text);
                 }
                 "rPh" => rph = rph.saturating_sub(1),
-                "t" => in_t = false,
+                "t" => {
+                    in_t = false;
+                    cur.push(&std::mem::take(&mut run));
+                }
                 _ => {}
             },
             Ev::Text(s) => {
                 if in_t {
-                    cur.push_str(s);
+                    run.push_str(s);
                 }
             }
         }
@@ -56,7 +129,9 @@ fn shared_strings(
 struct Cell {
     kind: String,
     v: String,
-    inline: String,
+    inline: CellText,
+    /// The text of the inline `<t>` being read
+    run: String,
 }
 
 fn cell_text(c: &Cell, shared: &[String]) -> Option<String> {
@@ -69,11 +144,14 @@ fn cell_text(c: &Cell, shared: &[String]) -> Option<String> {
                 .cloned()
                 .unwrap_or_default()
         }
-        "inlineStr" => c.inline.clone(),
-        "str" => c.v.clone(),
+        "inlineStr" => c.inline.text.clone(),
         "b" => if c.v.trim() == "1" { "TRUE" } else { "FALSE" }.to_string(),
         "e" => return None,
-        _ => c.v.clone(),
+        _ => {
+            let mut out = CellText::default();
+            out.push(&c.v);
+            out.text
+        }
     };
     let text = text.trim().to_string();
     (!text.is_empty()).then_some(text)
@@ -101,7 +179,8 @@ fn read_sheet(
                     cell = Some(Cell {
                         kind: t.attr("t").unwrap_or("n").to_string(),
                         v: String::new(),
-                        inline: String::new(),
+                        inline: CellText::default(),
+                        run: String::new(),
                     })
                 }
                 "v" if cell.is_some() => in_v = true,
@@ -112,7 +191,12 @@ fn read_sheet(
             Ev::End(n) => match n {
                 "v" => in_v = false,
                 "is" => in_is = false,
-                "t" => in_is_t = false,
+                "t" => {
+                    in_is_t = false;
+                    if let Some(c) = cell.as_mut() {
+                        c.inline.push(&std::mem::take(&mut c.run));
+                    }
+                }
                 "c" => {
                     if let Some(c) = cell.take() {
                         if let Some(text) = cell_text(&c, shared) {
@@ -141,7 +225,7 @@ fn read_sheet(
                     if in_v {
                         c.v.push_str(s);
                     } else if in_is_t {
-                        c.inline.push_str(s);
+                        c.run.push_str(s);
                     }
                 }
             }
@@ -249,6 +333,58 @@ mod tests {
         )];
         let doc = extract(&xlsx(&spec), &lim()).unwrap();
         assert_eq!(doc.sections[0].blocks, vec!["漢字 | plain"]);
+    }
+
+    /// v3.5: the text the model sees has no `_x000D_`, however the cell is stored; the rule is the one of the backend's import.
+    #[test]
+    fn excel_escapes_are_decoded_in_every_kind_of_text_cell() {
+        for (stored, shown) in [
+            // CR LF as Excel stores it, both escaped, and a lone CR: one line break
+            ("one_x000D_\ntwo", "one\ntwo"),
+            ("one_x000D__x000A_two", "one\ntwo"),
+            ("one_x000d_two", "one\ntwo"),
+            // cut by a character reference in the middle of the escape
+            ("one_x&#48;00D_two", "one\ntwo"),
+            // an escaped underscore is not read again
+            ("a _x005F_x000D_ b", "a _x000D_ b"),
+            ("a _x0041_ b", "a A b"),
+            // not an escape, and a surrogate value: unchanged; a character XML does not allow is dropped
+            ("my_xylophone _x00D_ _x000G_", "my_xylophone _x00D_ _x000G_"),
+            ("a _xD83D_ b", "a _xD83D_ b"),
+            ("a _x0001_b", "a b"),
+        ] {
+            let mut spec = XlsxSpec::simple();
+            spec.shared = vec![
+                format!("<si><t>{stored}</t></si>"),
+                format!("<si><r><t>{stored}</t></r><r><t> end</t></r></si>"),
+            ];
+            let rows = [
+                "<c t=\"s\"><v>0</v></c>".to_string(),
+                "<c t=\"s\"><v>1</v></c>".to_string(),
+                format!("<c t=\"inlineStr\"><is><t>{stored}</t></is></c>"),
+                format!("<c t=\"str\"><v>{stored}</v></c>"),
+            ]
+            .map(|c| format!("<row>{c}</row>"))
+            .concat();
+            spec.sheets = vec![SheetSpec::new("S", &rows, false)];
+            let doc = extract(&xlsx(&spec), &lim()).unwrap();
+            let end = format!("{shown} end");
+            assert_eq!(
+                doc.sections[0].blocks,
+                vec![shown, end.as_str(), shown, shown],
+                "{stored:?}"
+            );
+        }
+        // a line break cut between two rich-text runs is still one
+        let mut spec = XlsxSpec::simple();
+        spec.shared = vec!["<si><r><t>one_x000D_</t></r><r><t>\ntwo</t></r></si>".to_string()];
+        spec.sheets = vec![SheetSpec::new(
+            "S",
+            "<row><c t=\"s\"><v>0</v></c></row>",
+            false,
+        )];
+        let doc = extract(&xlsx(&spec), &lim()).unwrap();
+        assert_eq!(doc.sections[0].blocks, vec!["one\ntwo"]);
     }
 
     #[test]

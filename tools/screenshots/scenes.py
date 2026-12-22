@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """The screenshot scenes: headless Chrome drives the real UI through DOM clicks, one browser per language.
 
-shoot_language() writes, into one folder, the 44 images the READMEs and docs use (30 desktop images 1280 px wide and 14
+shoot_language() writes, into one folder, the 45 images the READMEs and docs use (31 desktop images 1280 px wide and 14
 iPhone images 390 x 844, both at device scale 2; the two answer-effect images iphone-11 / iphone-12 are README gallery images that
-a light run skips, so a documentation run writes 42). Since v1.0 the UI is phone-first (icons with tap-and-hold labels, a
+a light run skips, so a documentation run writes 43). Since v1.0 the UI is phone-first (icons with tap-and-hold labels, a
 one-row practice bar, a collapsible AI+ panel under the card, a centered GitHub footer line); the scenes follow it:
 
   desktop-1-home        (v2.6) the Home dashboard (#/) in hand-written mode (the default): greeting, the saved exam to continue,
@@ -14,10 +14,10 @@ one-row practice bar, a collapsible AI+ panel under the card, a centered GitHub 
   desktop-2-quiz        an exam in progress, on a hotspot question with its first item answered
   desktop-3-result      the result of a whole exam: the score and the first answer card (an orange wrong option, the verdict)
   desktop-4-records     Study records
-  desktop-5-banks       Question banks: the preview of an update ("Kitchen basics (v2)") and the guide unfolded, shortened
-                        to its first two sections (basics and the six columns) so the whole guide card ends inside the image
-  desktop-6-settings    Settings, as the administrator: with the AI chat mode section (Normal selected; administrators only) and the
-                        default question language; since v2.6 without an account section (that moved to the Profile page)
+  desktop-5-banks       Question banks: the preview of an update ("Kitchen basics (v2)") and the guide opened at its
+                        first section (the basics; the others stay folded), so the whole guide card ends inside the image
+  desktop-6-settings    Settings, as the administrator: from Appearance, with the default question language, to Signed-in devices (the
+                        AI chat mode section is below the image); since v2.6 without an account section (that moved to the Profile page)
   desktop-7-dark        the exam page in the dark theme
   desktop-8-about       About: the newest changelog entry shortened to the bullets that fit, so the whole What's new card
                         (with the folded earlier versions) ends inside the image
@@ -1208,6 +1208,7 @@ def _desktop_scenes(s, base, cookie, code, upload, with_log):
             _expect(s.js(JS_HOME_CHECK), 'the Home dashboard')
             time.sleep(0.4)
             s.page('desktop-1-home.png', cap=2600)
+        seed.open_board(base, cookie)
         _with_assess_stub(s, code, home)
     if s.wanted('desktop-5-banks.png'):
         s.nav('#/banks')
@@ -1515,6 +1516,7 @@ def _phone_scenes(s, base, cookie, code):
             # the whole page down to the end of the opened AI card in one tall image (the viewport alone would stop above the board)
             low = s.js("Math.ceil(document.querySelector('.dash-ai').getBoundingClientRect().bottom + scrollY + 24)")
             s.png('iphone-1-home.png', PHONE_W, min(2400, max(PHONE_H, int(low or 0))), True)
+        seed.open_board(base, cookie)
         _with_assess_stub(s, code, phone_home)
         s.nav()
     s.js(JS_RESUME)

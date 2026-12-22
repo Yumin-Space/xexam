@@ -164,7 +164,7 @@ export function openAiPanel(args: PanelOpenArgs): void {
   if (!deps || !runner) return;
   const e = runner.entry(args.cacheKey);
   const notAsked = isNotAsked(e ? viewFor(args) : null);
-  const plan = pressPlan(stateNow(), { pair: pairOf(args), dock: args.dock }, notAsked);
+  const plan = pressPlan(stateNow(), { pair: pairOf(args), dock: args.dock }, notAsked, e?.loading === true);
   const stubFocus = focusInStub();
   cur = args;
   collapsed = !plan.expand;

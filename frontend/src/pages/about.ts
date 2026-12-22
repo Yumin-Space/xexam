@@ -1,5 +1,5 @@
 // About page: version, server, license, and what is new in each version (the changelog of the UI language, docs/<lang>/changelog.md).
-// The changelog is a separate chunk (dynamic import), loaded only when this page is opened.
+// The changelog is a separate chunk per language (dynamic import), loaded only when this page is opened in that language.
 // v1.0 (AB-1): the newest version shows its lead paragraph and its first three bullets, then "Show all (n)"; the earlier versions
 // stay folded as before.
 import '../styles/about.css';
@@ -7,34 +7,48 @@ import { pageHead } from '../components/common.ts';
 import { foldEntry } from '../domain/about-fold.ts';
 import { blocks, inlineTokens, type Block, type ChangelogEntry } from '../domain/changelog.ts';
 import { t, uiLang } from '../i18n/index.ts';
-import { render } from '../state/actions.ts';
+import { onRouteChange, render } from '../state/actions.ts';
 import { S } from '../state/store.ts';
 import { h } from '../utils/dom.ts';
 
-type Changelog = Record<'en' | 'zh' | 'ja', ChangelogEntry[]>;
+type Lang = ReturnType<typeof uiLang>;
 
-let data: Changelog | null = null;
-let state: 'idle' | 'loading' | 'failed' = 'idle';
+/** One chunk per language (literal imports, so the build splits them); only the one of the UI language is loaded */
+const SOURCES: Record<Lang, () => Promise<{ default: ChangelogEntry[] }>> = {
+  en: () => import('virtual:changelog/en'),
+  zh: () => import('virtual:changelog/zh'),
+  ja: () => import('virtual:changelog/ja'),
+};
+const data = new Map<Lang, ChangelogEntry[]>();
+const loading = new Set<Lang>();
+const failed = new Set<Lang>();
 
-function load(): void {
-  if (data || state === 'loading') return;
-  state = 'loading';
-  import('virtual:changelog').then((m) => {
-    data = m.default;
-    state = 'idle';
-    if (S.route.name === 'about') render();
+function load(lang: Lang): void {
+  if (data.has(lang) || loading.has(lang) || failed.has(lang)) return;
+  loading.add(lang);
+  // An answer for a language that is no longer shown is kept for later and draws nothing
+  const done = (): void => {
+    loading.delete(lang);
+    if (S.route.name === 'about' && uiLang() === lang) render();
+  };
+  SOURCES[lang]().then((m) => {
+    data.set(lang, m.default);
+    done();
   }, () => {
-    state = 'failed';
-    if (S.route.name === 'about') render();
+    failed.add(lang);
+    done();
   });
 }
 
-/** One line of Markdown as DOM: text, bold, inline code; links become text (they point into the repository, not the app). */
+// A failure stays on the page; opening the page again tries again
+onRouteChange((from, to) => { if (to.name === 'about' && from.name !== 'about') failed.clear(); });
+
+/** One line of Markdown as DOM: text, bold (with links and code inside), inline code; links become text (they point into the repository, not the app). */
 function inline(text: string): Array<Node | string> {
   return inlineTokens(text).map((tok) => {
     switch (tok.kind) {
       case 'bold':
-        return h('strong', null, tok.text);
+        return h('strong', null, inline(tok.text));
       case 'code':
         return h('code', null, tok.text);
       case 'link':
@@ -84,15 +98,15 @@ function news(): HTMLElement {
   const panel = h('section', { class: 'panel ab-news', 'aria-labelledby': 'ab-news-h' },
     h('h2', { id: 'ab-news-h' }, t('about.news')),
     h('p', { class: 'dim ab-lead' }, t('about.newsLead')));
-  if (!data) {
-    load();
-    panel.append(state === 'failed'
+  const lang = uiLang();
+  const entries = data.get(lang);
+  if (!entries) {
+    load(lang);
+    panel.append(failed.has(lang)
       ? h('div', { class: 'err', role: 'alert' }, h('p', null, t('about.failed')))
       : h('p', { class: 'dim', role: 'status' }, t('about.loading')));
     return panel;
   }
-  const lang = uiLang();
-  const entries = data[lang]?.length ? data[lang] : data.en;
   const [first, ...rest] = entries;
   if (!first) {
     panel.append(h('p', { class: 'empty' }, t('about.empty')));

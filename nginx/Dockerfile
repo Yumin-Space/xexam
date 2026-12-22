@@ -12,7 +12,7 @@ COPY docs/ja/changelog.md /docs/ja/
 COPY docs/zh-CN/changelog.md /docs/zh-CN/
 RUN npm run build
 
-FROM nginxinc/nginx-unprivileged:1.27-alpine
+FROM nginx/nginx-unprivileged:1.30-alpine
 COPY nginx/nginx.conf /etc/nginx/nginx.conf
 # An https upstream (services on other machines) is verified against the system CA bundle; make sure the image has it
 USER root

@@ -231,6 +231,18 @@ const b = c && c.querySelector('.btn.danger.solid');
 if (!b) return 'no confirm button'; b.click(); return 'ok';"""
 
 
+def js_until(d, code, again, tries=15):
+    """Runs a manager step until its answer is not one of `again` (at most about 6 s): the dialog may still be saving the
+    step before (the server already shows it), and until then the row is in edit mode and its buttons are disabled."""
+    said = js(d, code)
+    for _ in range(tries - 1):
+        if said not in again:
+            break
+        time.sleep(0.4)
+        said = js(d, code)
+    return said
+
+
 def api_names(rc):
     return [c['name'] for c in cat_state(rc)[1]]
 
@@ -273,15 +285,20 @@ def cat2_case(rc, lang, theme, size):
                 if TEST_CAT not in names:
                     p.append('create: the server has no category "%s" (%s)' % (TEST_CAT, names))
                 else:
-                    time.sleep(0.5)
-                    dl = js(d, DLG_JS)
-                    if TEST_CAT not in dl['text'] and not d.js("[...document.querySelectorAll('dialog[open] input')].some((i) => i.value === %s)" % json.dumps(TEST_CAT)):
+                    # the row shows once the dialog has processed the answer; the same redraw empties the create field
+                    if not until(d, "(document.querySelector('dialog[open]') || {textContent: ''}).textContent.includes(%s)" % json.dumps(TEST_CAT), 6.0):
                         p.append('create: the list does not show the new category')
+                    elif d.js("(document.querySelector('#bkc-name') || {value: ''}).value"):
+                        p.append('create: the name field still holds the name just added')
+                    # the same name again is refused: the reason shows and the typed name stays in the field
+                    if js_until(d, CREATE_JS % json.dumps(TEST_CAT), ('no create button',)) == 'ok':
+                        if not until(d, "document.querySelector('.bkc-dlg [role=alert]')", 6.0):
+                            p.append('create: the same name again shows no error')
+                        elif d.js("(document.querySelector('#bkc-name') || {value: ''}).value") != TEST_CAT:
+                            p.append('create: a refused name does not stay in the field')
                     # rename: the inline field (a pencil may open it first), Enter or the row's save button commits
-                    step = js(d, RENAME_JS % (json.dumps(TEST_CAT), json.dumps(TEST_CAT), json.dumps(ICON_PENCIL), json.dumps(TEST_CAT_2)))
-                    if step == 'opened':
-                        time.sleep(0.4)
-                        step = js(d, RENAME_JS % (json.dumps(TEST_CAT), json.dumps(TEST_CAT), json.dumps(ICON_PENCIL), json.dumps(TEST_CAT_2)))
+                    step = js_until(d, RENAME_JS % (json.dumps(TEST_CAT), json.dumps(TEST_CAT), json.dumps(ICON_PENCIL), json.dumps(TEST_CAT_2)),
+                                    ('opened', 'no rename control', 'no row'))
                     if step != 'typed':
                         p.append('rename: ' + step)
                     else:
@@ -297,7 +314,7 @@ def cat2_case(rc, lang, theme, size):
                     # move up: one place before the previous category
                     before = api_names(rc)
                     if len(before) >= 2:
-                        said = js(d, MOVE_JS % (json.dumps(cur), json.dumps(ICON_UP)))
+                        said = js_until(d, MOVE_JS % (json.dumps(cur), json.dumps(ICON_UP)), ('no arrow', 'disabled', 'no row'))
                         if said != 'ok':
                             p.append('move up: ' + said)
                         else:
@@ -305,12 +322,7 @@ def cat2_case(rc, lang, theme, size):
                             if cur not in after or after.index(cur) != before.index(cur) - 1:
                                 p.append('move up: the order is %s, expected "%s" one place earlier than %s' % (after, cur, before))
                     # delete: the confirm dialog, then the row is gone
-                    said = 'disabled'
-                    for _ in range(15):     # the trash button stays disabled while the move is still being saved
-                        said = js(d, DELETE_JS % (json.dumps(cur), json.dumps(ICON_TRASH)))
-                        if said != 'disabled':
-                            break
-                        time.sleep(0.4)
+                    said = js_until(d, DELETE_JS % (json.dumps(cur), json.dumps(ICON_TRASH)), ('disabled',))
                     if said != 'ok':
                         p.append('delete: ' + said)
                     else:

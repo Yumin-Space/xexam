@@ -3,6 +3,22 @@
 // from them: a record saved on another device or tab since the list was loaded would otherwise give a stale time, and the
 // saved assessment (stored with the server's newest time) would never be found again. Pure, so it runs under node --test.
 
+/** v3.5: how long the records read by the app's start count as just read */
+const JUST_READ_MS = 5000;
+let recordsReadAt: number | null = null;
+
+/** The app's start has just read the records: the first dashboard visit right after it need not read them again */
+export function noteRecordsRead(now = Date.now()): void {
+  recordsReadAt = now;
+}
+
+/** Whether the records were read a moment ago by the app's start; answers true once, so every later visit reads them */
+export function takeRecordsRead(now = Date.now()): boolean {
+  const at = recordsReadAt;
+  recordsReadAt = null;
+  return at != null && now >= at && now - at <= JUST_READ_MS;
+}
+
 export interface VisitFetchers<D, R> {
   dashboard: () => Promise<D>;
   records: () => Promise<R>;

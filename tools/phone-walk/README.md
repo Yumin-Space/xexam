@@ -243,7 +243,7 @@ covers a control) next to what the screen must show:
 | W-V13-US | User management: the sign-in info eye closed and open (the server value is shown), the last-active line on every row |
 | W-V13-LG | Logs: the Activity tab (rows, an open row, the settings popover) and the Service tab |
 | W-V13-SI | Sign-in page: "keep me signed in" checkbox and its hint under it |
-| W-V13-RS | Result page: when saving the attempt fails, the retry-save banner and its button |
+| W-V13-RS | Result page: when saving the attempt fails, the retry-save banner and its button, >= 8 px above the score |
 
 The stack's AI is set up the v1.3 way by `tools/screenshots/seed.py`: a connection with the made-up provider and key, a second
 connection that reuses its key, the default model picked and AI+ switched on.
@@ -465,3 +465,19 @@ Crossing out options (`checks_v34_strike.py`; exam cards are played by riley, pr
 Test hooks of the v3.4 checks: `#bk-catpick` (the select), `#bk-catpick-new`, `.catpick`, `.catpick-sel`, `.catpick-new`, `.catpick-hint`,
 `#bk-catpick-err`, `#gen-cat`, `dialog.catpick-dlg`, `#catpick-name`, `#bkc-bmove-<id>`, `.bkc-move`, `#bkc-toggle-<id|0>`, `.opt-row`,
 `.strike-btn`, `.strike-mark`, `.is-struck`. Both groups run in CI (shards "banks and AI import" and "quiz and answer sheet").
+
+## v3.5 checks (`checks_v35.py`)
+
+One group, registered at the end of `checks.py` (`GROUPS_V35`); run alone with `--only 'W-V35-*'`. Each case keeps its own sizes under
+`--full` (`cases`); `--widths` replaces them (not for ACT-1). Made-up data only. Their timings are the default estimate until `ci_plan.py --update-from` writes
+real ones.
+
+| Check | What |
+|---|---|
+| W-V35-REC-1 | Records (riley), 360x740 / 844x390 / 1280x800: the record of a submitted exam with 51 open questions (made through the API, deleted again; nothing answered, so no statistic changes): no sideways scroll, the summary beside the score and >= 150 px wide, `.rec-opennote` there |
+| W-V35-GAP-1 | Admin, 360x740 / 393x852 / 844x390: >= 8 px under the head of Study records and under `.ais-svc-ok` in AI settings; >= 6 px left padding in `.pf-tz`, `.act-sel` and `#bkc-name`; `.dash-doodle` (Home's paper plane) not drawn or >= 50 px wide |
+| W-V35-QZ-1 | Quiz (riley), a practice of 51 questions opened at question 45. 393x852: the closed drawer's `.rail-body` has `content-visibility: hidden`, on opening it shows at once and `.tile.cur` is inside it. 768x1024 / 1280x800: `.meter` and `#qz-rail` have the same right edge |
+| W-V35-LAND-1 | Exam & practice (lee), 844x390: with nothing ticked (both start buttons grey) and with two banks ticked (Start exam grey) `.home-scope` shows the whole reason, on its own line above the buttons, inside the bar and the screen |
+| W-V35-ACT-1 | Banks (admin), one fixed size per language (en 393x852, ja and zh 360x740; `--widths` does not change it): the `.bk-act` buttons of every bank are on one row, inside the card, no label cut, no overlapping tap areas |
+| W-V35-MISS-1 | Home (riley), 393x852 / 1440x900, Most missed. The boards are made once through the API (records deleted again, the statistics stay): five open questions in the biggest bank, a very long one first; two in the bank answered last, a minute later (up to a minute of waiting); none in the third. That last bank is on the board first. Choosing another one, with nothing opened and with the very long question opened: `scrollHeight`, `scrollY`, the card's box and every other block of the page stay the same, the focus is on `#dash-bank-btn`; `#dash-bank-menu` is inside the screen and lists the three banks (phones: rows >= 44 px, and with the menu scrolled off the screen the next tap is not lost). With a mouse the detail region is at most 320 px high. A question leaves after two right answers in a row, not after one |
+| W-V35-SAVE-1 | Quiz (riley), 393x852 / 844x390 / 1280x800, exam and practice of 2 open questions, `POST /api/attempt` held back in the page: every visible finish button (`q-submit`, `q-next`, `rail-submit`) keeps its box to 0.5 px, is grey and `aria-busy`, and `.saving-l` reads `quiz.saving` / `quiz.savingShort` inside it; a tapped answer changes nothing and the toast says `common.saving`; the result page follows; the record is deleted again (the practice's two open questions stay in riley's statistics as wrong) |
