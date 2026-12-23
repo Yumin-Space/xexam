@@ -11,7 +11,7 @@
 flowchart TB
     U["Browser<br/>(desktop / iPhone Safari)"] -->|"HTTP / HTTPS"| N
     subgraph pub["The only container exposed to the outside"]
-        N["xexam-frontend (Nginx)<br/>· Frontend static files (put into the image at build time)<br/>· /api/ and /api/ai/ reverse proxy<br/>· 20 MB limit, security headers, rate limiting, timeouts"]
+        N["xexam-frontend (Nginx)<br/>· Frontend static files (put into the image at build time)<br/>· /api/ and /api/ai/ reverse proxy<br/>· upload limits (Excel 80 MB, AI import 20 MB), security headers, rate limiting, timeouts"]
     end
     subgraph priv["Docker private network internal (internal: true, no published ports, no internet access)"]
         B["backend (xexam-backend, Rust / Axum)<br/>· REST API, sign-in and sessions<br/>· XLSX parsing<br/>· Import flow (preview → confirm)<br/>· Host / Origin guard<br/>· the AI auth step and /internal/ai/* (v0.9: also the study data routes)<br/>· System log (in memory)"]
@@ -79,7 +79,7 @@ backend/        Rust (Axum 0.8 + Tokio + rusqlite), toolchain pinned to 1.99.1
   src/services/   per-user pending imports (PendingStore) with a shared memory budget, parser engine interface, import flow
   src/parser/     .xlsx parsing: ZIP protection, XML, question recognition (the six-column layout; the 3- and 4-column layouts
                   only to tell them apart and refuse them), question id
-  src/database/   schema (v1 verbatim + v2 to v13 additions), journal mode (journal.rs), Store, legacy progress.json, timestamps
+  src/database/   schema (v1 verbatim + v2 to v14 additions), journal mode (journal.rs), Store, legacy progress.json, timestamps
     store/          banks (viewers, owners), records, settings, users (accounts, sessions, AI+), study (v0.9: what the AI service may
                     read of one question or record), migrate (v1 → v6, backups, fix-ups)
   src/models/     shared types: questions, import targets, Viewer and BankScope
@@ -139,6 +139,16 @@ backend/src/database/store/  devices, push (subscriptions, outbox, saved session
 ai-service/src/push/     allow, client (the HTTPS client with the DNS guard), worker (the courier loop)
 ```
 
+v3.7 added the pictures:
+
+```
+backend/src/parser/figures.rs         which picture belongs to which cell, the limits, the notes of the preview; pixels are never decoded
+backend/src/export/                   both downloads now write the pictures (mod.rs: the shared parts)
+frontend/src/domain/figures.ts        which pictures to show in which language, the arithmetic of the full-screen view
+frontend/src/components/figure.ts     the picture on the page and the full-screen view (styles/figure.css)
+tools/phone-walk/                     checks_v37.py, seed_pictures.py (made-up drawings)
+```
+
 ## 3. Data model (v0.9)
 
 The full table reference is in [database.md](database.md). The ideas behind it:
@@ -159,6 +169,7 @@ The full table reference is in [database.md](database.md). The ideas behind it:
 - **Bank-scoped ids.** Every other bank stores its questions under `sha1("xexam-bank:{bank_id}\n{parser id}")`, first 12 hex digits. The same workbook can therefore be imported twice as two independent banks, and their ids and study data never mix. Bank ids are never reused.
 - **Owners.** Every bank has an owner: the user who imported it as a new bank. Banks from before v0.7, and banks created without a signed-in user (the command-line `import`), belong to the first administrator. When a user is deleted, the banks they own move to the administrator who deletes them.
 - **One layout.** Since v0.7 only the six-column layout can be imported (A–C the question in English, Chinese and Japanese, D–F the answers and explanations). English is authoritative: the question type, the options, the identity and the answer key come from A and D, and the question stores the explanation of each language (`lang`, `ja`, `explain`, see section 4.7 of [database.md](database.md)). *(v3.5)* The escapes Excel writes for characters in cell text (`_x000D_` for a carriage return, `_x005F_` for `_`) are decoded (by the AI file import too), and the Excel download escapes text that looks like one. The parser still recognises the 3- and 4-column layouts of earlier versions, so that the upload, the import confirm and the command-line `import` can refuse them (`services::check_layout`, 400) before anything is staged or written. Questions imported from them earlier are retired at every start (`Store::retire_old_layout_questions`, section 4.2 of [database.md](database.md)); the banks and their study data stay.
+- **Pictures (v3.7).** A picture lying over a cell of columns A to F belongs to that row's question or explanation. The parser finds the cell and the size, the import stores each different picture of a bank once (`bank_figures`), and the question keeps only a reference. `GET /api/bank` never carries a picture: the page loads each one from `GET /api/figure`, under the access rule of the bank, and reserves its room from the size it already knows, so nothing jumps. Explanation pictures are put on the page only together with the explanation text, so never during an exam.
 - Deleting a bank removes its questions, its import history, who may see it and the bank itself. Its study data is removed only on request (`withRecords`, an unchecked box in the confirm dialog): an administrator removes it for every user, a bank manager only their own.
 
 ### Who sees and manages which bank: Viewer and BankScope
@@ -242,9 +253,9 @@ All routes go through one dispatch function, so the guard order is the same for 
 |---|---|
 | rusqlite is synchronous | One connection sits behind `Arc<Mutex<Connection>>`; database calls run inside `spawn_blocking`, and the lock is never held across an `.await`. This maps one to one onto the old version's "one connection + RLock" |
 | Journal mode | WAL with `synchronous=FULL` since v0.7 (`database/journal.rs`); `XEXAM_SQLITE_JOURNAL=delete` keeps the old rollback journal. A mode SQLite refuses is logged as a warning, never an error. The mode in effect is logged once at start-up; a graceful shutdown runs `wal_checkpoint(TRUNCATE)`. See section 2.1 of [database.md](database.md) |
-| Request body limit | A hand-written streaming reader: it counts the real bytes as it reads and returns 413 the moment 20 MiB is exceeded, **without trusting `Content-Length`** (the same applies to chunked uploads) |
+| Request body limit | A hand-written streaming reader: it counts the real bytes as it reads and returns 413 the moment the limit (80 MiB for an Excel upload since v3.7, 20 before) is exceeded, **without trusting `Content-Length`** (the same applies to chunked uploads) |
 | Can parsing stall the service? | Parsing runs on a blocking thread with a cooperative deadline (`XEXAM_PARSE_TIMEOUT_SECS`, 30 seconds by default; when it expires, the parser stops by itself), and at most 2 parses run at a time; there are limits on the number of ZIP entries, the size after decompression, XML depth / node count / attributes per element, and the total number of cells and total bytes; shared strings are stored only once |
-| Pending imports | A preview is held in memory only and never written to the database. **Each uploading user has their own slot** (keyed by user id): one bank manager's upload never replaces, confirms or cancels another user's preview. All slots together share a memory budget of **128 MiB** (estimated from the parsed questions): staging an upload drops the oldest previews of other users while the total is above it, and their confirm then says the preview expired, as after the 30-minute limit. The newest upload is always kept |
+| Pending imports | A preview is held in memory only and never written to the database. **Each uploading user has their own slot** (keyed by user id): one bank manager's upload never replaces, confirms or cancels another user's preview. All slots together share a memory budget of **192 MiB** (128 before v3.7; estimated from the parsed questions and their pictures): staging an upload drops the oldest previews of other users while the total is above it, and their confirm then says the preview expired, as after the 30-minute limit. The newest upload is always kept |
 | Import atomicity | Confirmation runs `BEGIN IMMEDIATE … COMMIT` and rolls back as a whole on failure; the owner check is part of that transaction; the confirmation code is single-use, 128 bits of randomness, and compared in constant time; if several confirmations arrive at once, only one can succeed |
 | A commit being interrupted | The import commit is a separate task and runs to completion even if the client disconnects; `docker stop` waits at most 15 seconds, and the backend shuts down gracefully within 8 seconds |
 | Schema upgrade | When the backend opens a database of an older schema that holds data, it first writes a copy with `VACUUM INTO` to `backups/` next to `xexam.db`, then migrates in one transaction, and only then switches to WAL. If the copy cannot be written, it does not start. Opening an up-to-date database writes nothing (see section 6 of [database.md](database.md)) |
@@ -296,7 +307,7 @@ The owner's rule, which the code and the compose files follow:
 - **No SQLite file is ever opened by both containers.** `xexam_backend_data` (with `xexam.db`) is mounted only by the backend, `xexam_ai_data` (with `xexam-ai.db` and the key file `secret.key`) only by `xexam-ai-service`. The frontend mounts no volume.
 - **ai-service reaches main-app data only through the backend's API**: the token routes `/internal/ai/introspect`, `/internal/ai/users`, `/internal/ai/log` and `/internal/ai/heartbeat` (who a session belongs to, which users exist and who has the AI+ feature, its lines for the System log, its own state) and, since v0.9, `/internal/ai/question`, `/internal/ai/record` and `/internal/ai/record-info`. Those three hand over **one question the caller may see, or the caller's own record, only when asked with the caller's live session**: the backend binds the session to the user and answers nothing for another user's session, a question of a bank the user may not see, or a record that is not the caller's (one identical "not found" answer for all of them). It still never reads question banks, records or settings by itself, and it never gets more than the three projections (section "AI+ study help" below).
 - **The backend reaches AI data only through ai-service's API**, and in v0.8 it never does: it does not call ai-service at all. The heartbeat goes the other way (ai-service tells the backend, see below); what the backend knows about AI is the last report it received, kept in memory only.
-- **Each database is migrated only by its own service**: the backend migrates `xexam.db` (schema 13 since v3.1), ai-service creates and opens `xexam-ai.db` (schema 11 since v2.1, see section 8 of [database.md](database.md)).
+- **Each database is migrated only by its own service**: the backend migrates `xexam.db` (schema 14 since v3.7), ai-service creates and opens `xexam-ai.db` (schema 11 since v2.1, see section 8 of [database.md](database.md)).
 - **The only shared volume, `xexam_ai_auth`, holds one file, `internal.token`**, never a database. The backend writes it; ai-service mounts it read only.
 
 So a backup of `xexam_backend_data` holds no AI secrets and no chats, and a backup of `xexam_ai_data` holds no question banks, passwords or study records.
@@ -561,7 +572,7 @@ sequenceDiagram
     participant D as SQLite
     You->>F: Choose an .xlsx file and the target (new bank or one you manage)
     F->>N: POST /api/upload (raw bytes, X-Bank-Target: new or a bank id)
-    N->>B: Forward (Host unchanged, anything over 20 MB gets a 413 here)
+    N->>B: Forward (Host unchanged, anything over 80 MB gets a 413 here)
     B->>B: Guards · bank-manager access · may you update the target? · content checks · parse · compare with the target bank
     B-->>F: Preview + one-time confirmation code, kept in your own slot (nothing written to the database)
     F-->>You: Added / updated / retired / restored / unreadable rows, warnings

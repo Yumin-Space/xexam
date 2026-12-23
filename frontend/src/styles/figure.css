@@ -1,0 +1,64 @@
+/* v3.7: pictures of a question / an explanation and the full-screen viewer (components/figure.ts).
+   Every picture stands on white in both themes: a transparent PNG with black lines would vanish on the dark card. */
+.figs { --pad: 8px; margin: 14px 0 16px; }
+.fig-no { margin: 12px 0 6px; font-size: 13px; font-weight: 600; color: var(--ink3); text-align: center; }
+.fig-no:first-child { margin-top: 0; }
+.fig {
+  --room: 70vh;
+  position: relative; display: block; box-sizing: border-box; margin: 0 auto; padding: var(--pad); border: 0; border-radius: 10px;
+  background: #fff; box-shadow: 0 0 0 1px var(--line-soft); cursor: zoom-in; touch-action: pan-y; overflow: hidden; min-height: 44px;
+  /* a very small picture: the plate stays wide enough for the line under it, the picture keeps its own size */
+  min-width: min(100%, 132px);
+  /* the smallest of: the card, 560 px, the picture's own size, and the width at which it is 70 % of the screen high - but text
+     must stay readable, so that last limit never goes below the card or 320 px */
+  width: min(100%, 560px, calc(var(--fw) * 1px), max(320px, calc(var(--room) * var(--fw) / var(--fh))));
+}
+@supports (height: 1svh) { .fig { --room: 70svh; } }
+.fig + .fig-no { margin-top: 18px; }
+/* The ratio is written out: without it a picture that failed would take the room of its description until the box below takes its place */
+.fig img { display: block; width: 100%; max-width: calc(var(--fw) * 1px); height: auto; aspect-ratio: var(--fw) / var(--fh); min-height: 0; overflow: hidden; margin: 0 auto; background: #fff; }
+/* Under the picture, not on it: a mark in the corner would cover words of the drawing on a phone */
+.fig-mag { display: flex; align-items: center; justify-content: center; gap: 4px; padding: 3px 0 5px; background: #fff; color: #57606a; font-size: 12px; line-height: 1.4; pointer-events: none; }
+.fig-mag .mi { width: 13px; height: 13px; }
+.fig-wait { position: absolute; inset: 0; display: grid; place-items: center; color: #57606a; font-size: 14px; }
+.fig-wait[hidden] { display: none; }
+.fig.failed { cursor: pointer; }
+/* As high as the picture; only a very flat or tiny one grows, so that the words and the button fit. A long description is cut */
+.fig-err {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; box-sizing: border-box; width: 100%; padding: 8px 12px;
+  aspect-ratio: var(--fw) / var(--fh); min-height: 134px; overflow: hidden; color: #1f2328; font-size: 14px; line-height: 1.5;
+}
+.fig-err > * { flex: none; }
+.fig-err > [lang] { flex: 0 1 auto; min-height: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; }
+.fig-err .fig-again { background: #fff; color: #1f2328; border-color: #d0d7de; }
+.pfeed .figs { margin: 14px 0; }
+@media (max-width: 600px), (max-height: 500px) { .figs { --pad: 0px; } .fig { border-radius: 8px; } }
+/* A long press offers "save picture" also in the installed app (app.css switches the callout off for buttons) */
+html.installed .figs .fig, html.installed .figs .fig img { -webkit-touch-callout: default; }
+
+dialog.fig-view {
+  position: fixed; inset: 0; width: 100vw; max-width: none; height: 100vh; max-height: none; margin: 0; padding: 0; border: 0; border-radius: 0; box-shadow: none;
+  background: var(--sheet, var(--card)); color: var(--ink); overflow: hidden;
+}
+@supports (height: 100dvh) { dialog.fig-view { height: 100dvh; } }
+.fig-stage { position: absolute; inset: 0; overflow: hidden; touch-action: none; cursor: zoom-in; user-select: none; -webkit-user-select: none; }
+.fig-stage.large { cursor: grab; }
+.fig-stage img { position: absolute; left: 0; top: 0; max-width: none; height: auto; background: #fff; transform-origin: 0 0; will-change: transform; }
+.fig-stage img.smooth { transition: transform .18s ease-out; }
+@media (prefers-reduced-motion: reduce) { .fig-stage img.smooth { transition: none; } }
+.fig-ctl {
+  display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 22px; cursor: pointer;
+  background: rgba(31, 35, 40, .82); color: #fff; box-shadow: 0 0 0 1px rgba(255, 255, 255, .35);
+}
+.fig-ctl .mi { width: 20px; height: 20px; }
+.fig-x { position: absolute; top: calc(10px + env(safe-area-inset-top, 0px)); right: calc(10px + env(safe-area-inset-right, 0px)); }
+.fig-zoom { position: absolute; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); right: calc(10px + env(safe-area-inset-right, 0px)); display: flex; gap: 10px; }
+
+/* Dark theme: a little less white, the same in the page and in the viewer (no flash on a tap); never inverted */
+:root[data-theme="dark"] :is(.fig img, .fig-mag, .fig-stage img) { filter: brightness(var(--fig-dim, .92)); }
+:root[data-theme="dark"] .fig { background: rgb(235, 235, 235); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) :is(.fig img, .fig-mag, .fig-stage img) { filter: brightness(var(--fig-dim, .92)); }
+  :root:not([data-theme="light"]) .fig { background: rgb(235, 235, 235); }
+}
+

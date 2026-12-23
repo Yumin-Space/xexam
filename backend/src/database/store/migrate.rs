@@ -1,4 +1,4 @@
-//! Schema v1 → v2 (v0.5), run by `Store::open` (the whole chain below ends at schema 13).
+//! Schema v1 → v2 (v0.5), run by `Store::open` (the whole chain below ends at schema 14).
 //!
 //! - `meta.schema` missing or `"1"`: if the database holds any data, first write a consistent copy with `VACUUM INTO` to
 //!   `<dir of the database>/backups/xexam-schema1-<YYYYmmdd-HHMMSS>.db` (never overwriting: `-2`, `-3`, … suffixes). If that fails,
@@ -107,19 +107,24 @@
 //! Every open of a schema-13 file also drops `idx_questions_sheet` again when an older binary re-created it. A v3.0 binary
 //! opens a v13 file unchanged.
 //!
+//! Schema v13 -> v14 (v3.7): the v14 step adds the table `bank_figures` (the pictures of the questions) and nothing else, after
+//! the v13 step in the same transaction and with the same single backup (`xexam-schema13-...`). The `system.migrate` row now
+//! says `"to": 14`. A v3.6 binary opens a v14 file unchanged.
+//!
 //! Any surprise rolls the whole transaction back: the file is unchanged, the backup stays, `meta.schema` is unchanged and the
 //! next start tries again (with a new backup; when that start fails too, its copy is removed again, so a restart loop keeps
 //! one copy per schema: [`drop_repeated_copy`]). A v1.9 binary opens a v11 file as it is (it treats a newer schema as
 //! current), but it re-creates an empty `stats` on every open; the every-open checks drop it again.
 use super::super::pyjson;
 use super::super::schema::{
-    Rebuild, MIGRATE_V13_CATEGORIES, MIGRATE_V13_DEVICES, MIGRATE_V13_PUSH, MIGRATE_V2_INDEXES,
-    MIGRATE_V2_TABLES, MIGRATE_V3_INDEXES, MIGRATE_V3_TABLES, MIGRATE_V4_INDEXES,
-    MIGRATE_V4_TABLES, MIGRATE_V7_INDEXES, MIGRATE_V8_INDEXES, MIGRATE_V8_TABLES, SCHEMA_VERSION,
-    V10_COLUMNS, V11_REBUILDS, V11_USERS_UID_INDEX, V12_COLUMNS, V12_DISPLAY_NAME_INDEX,
-    V13_BANK_COLUMNS, V13_BANK_INDEX, V13_DROP_INDEXES, V13_EXTRA_INDEXES, V13_EXTRA_INDEX_NAMES,
-    V13_SESSION_COLUMNS, V13_SESSION_INDEX, V2_COLUMNS, V3_COLUMNS, V4_COLUMNS, V5_COLUMNS,
-    V6_COLUMNS, V7_COLUMNS, V8_COLUMNS, V8_HEAL_INDEXES, V8_HEAL_INDEX_NAMES, V9_COLUMNS,
+    Rebuild, MIGRATE_V13_CATEGORIES, MIGRATE_V13_DEVICES, MIGRATE_V13_PUSH, MIGRATE_V14_FIGURES,
+    MIGRATE_V2_INDEXES, MIGRATE_V2_TABLES, MIGRATE_V3_INDEXES, MIGRATE_V3_TABLES,
+    MIGRATE_V4_INDEXES, MIGRATE_V4_TABLES, MIGRATE_V7_INDEXES, MIGRATE_V8_INDEXES,
+    MIGRATE_V8_TABLES, SCHEMA_VERSION, V10_COLUMNS, V11_REBUILDS, V11_USERS_UID_INDEX, V12_COLUMNS,
+    V12_DISPLAY_NAME_INDEX, V13_BANK_COLUMNS, V13_BANK_INDEX, V13_DROP_INDEXES, V13_EXTRA_INDEXES,
+    V13_EXTRA_INDEX_NAMES, V13_SESSION_COLUMNS, V13_SESSION_INDEX, V2_COLUMNS, V3_COLUMNS,
+    V4_COLUMNS, V5_COLUMNS, V6_COLUMNS, V7_COLUMNS, V8_COLUMNS, V8_HEAL_INDEXES,
+    V8_HEAL_INDEX_NAMES, V9_COLUMNS,
 };
 use super::super::timefmt::{local_file_stamp, Clock};
 use super::{banks, get_meta, run_tx, users};
@@ -144,7 +149,7 @@ pub(super) struct Upgrade {
     pub report: MigrationReport,
 }
 
-/// Brings the database opened at `db_path` up to schema v13.
+/// Brings the database opened at `db_path` up to schema v14.
 pub(super) fn upgrade(
     conn: &Connection,
     db_path: &Path,
@@ -165,12 +170,13 @@ pub(super) fn upgrade(
         Some("10") => 10,
         Some("11") => 11,
         Some("12") => 12,
-        // "13", or a newer schema written by a later version: nothing to migrate
-        Some(_) => 13,
+        Some("13") => 13,
+        // "14", or a newer schema written by a later version: nothing to migrate
+        Some(_) => 14,
     };
     // Read-only check, before anything is written
     let pre = from == 4 && is_prerelease_v4(conn)?;
-    if from < 13 || pre {
+    if from < 14 || pre {
         // ONE backup of the state before this open, named after the schema the file had
         let had_data = has_any_data(conn)?;
         if had_data {
@@ -213,6 +219,7 @@ pub(super) fn upgrade(
                 };
                 migrate_v12(c)?;
                 migrate_v13(c)?;
+                migrate_v14(c)?;
                 if had_data {
                     write_migrate_row(c, from, report.orphans_removed(), clock.unix())?;
                 }
@@ -1175,12 +1182,18 @@ fn migrate_v13(c: &Connection) -> Result<(), DbError> {
     c.execute_batch(MIGRATE_V13_PUSH)?;
     c.execute_batch(V13_DROP_INDEXES)?;
     c.execute_batch(V13_EXTRA_INDEXES)?;
+    set_schema(c, "13")
+}
+
+/// The v14 step (v3.7): the pictures of the questions; stamps the schema.
+fn migrate_v14(c: &Connection) -> Result<(), DbError> {
+    c.execute_batch(MIGRATE_V14_FIGURES)?;
     set_schema(c, SCHEMA_VERSION)
 }
 
 /// The one `system.migrate` activity row of an upgrade of a file that held data.
 fn write_migrate_row(c: &Connection, from: u32, removed: i64, unix: i64) -> Result<(), DbError> {
-    let to: u32 = SCHEMA_VERSION.parse().unwrap_or(13);
+    let to: u32 = SCHEMA_VERSION.parse().unwrap_or(14);
     let detail = if removed > 0 {
         json!({ "from": from, "to": to, "orphansRemoved": removed })
     } else {

@@ -98,6 +98,7 @@ pub fn single(sheet: &str, id: &str, stem: &str, row: i64) -> Question {
         mnemonic: "口诀".into(),
         note: String::new(),
         explain: None,
+        figures: Vec::new(),
         id: id.to_string(),
         sheet: sheet.to_string(),
         row,
@@ -137,6 +138,8 @@ pub fn sheet(name: &str, usable: i64) -> ParsedSheet {
         usable,
         skipped: vec![],
         warnings: vec![],
+        figures: [0; 6],
+        figure_notes: Vec::new(),
     }
 }
 
@@ -168,7 +171,7 @@ fn add_columns(c: &rusqlite::Connection, list: &[(&str, &str, &str)], skip: &[&s
 
 fn build_historic(path: &Path, n: u32, prerelease_v4: bool) {
     use xexam_backend::database::schema as sc;
-    assert!((1..=12).contains(&n), "schema {n}");
+    assert!((1..=13).contains(&n), "schema {n}");
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).expect("create dir");
     }
@@ -242,6 +245,22 @@ fn build_historic(path: &Path, n: u32, prerelease_v4: bool) {
         c.execute_batch(sc::V12_DISPLAY_NAME_INDEX)
             .expect("v12 index");
     }
+    if n >= 13 {
+        // The order of `migrate_v13`
+        c.execute_batch(sc::MIGRATE_V13_CATEGORIES).expect("v13");
+        add_columns(&c, &sc::V13_BANK_COLUMNS, &[]);
+        c.execute_batch(sc::V13_BANK_INDEX).expect("v13 bank index");
+        c.execute_batch(sc::MIGRATE_V13_DEVICES).expect("v13");
+        add_columns(&c, &sc::V13_SESSION_COLUMNS, &[]);
+        c.execute_batch(sc::V13_SESSION_INDEX).expect("v13");
+        for part in [
+            sc::MIGRATE_V13_PUSH,
+            sc::V13_DROP_INDEXES,
+            sc::V13_EXTRA_INDEXES,
+        ] {
+            c.execute_batch(part).expect("v13");
+        }
+    }
     // schema 1 files may have no stamp at all; a stamp "1" is read the same way
     c.execute(
         "INSERT INTO meta(key, value) VALUES('schema', ?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -250,7 +269,7 @@ fn build_historic(path: &Path, n: u32, prerelease_v4: bool) {
     .expect("stamp");
 }
 
-/// A genuine, empty schema-`n` file (1..=12) built from the public schema constants in chain order, with `meta.schema = n`.
+/// A genuine, empty schema-`n` file (1..=13) built from the public schema constants in chain order, with `meta.schema = n`.
 /// No default administrator and no `meta` marks: tests add self-made rows with raw rusqlite (the bundled SQLite has foreign keys ON on a raw
 /// connection: switch them off first to plant orphans).
 pub fn historic(path: &Path, n: u32) {

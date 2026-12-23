@@ -446,6 +446,7 @@ pub fn build_question(q: &AiQuestion) -> Question {
         explanation: q.explanation.zh.clone(),
         mnemonic: String::new(),
         note: String::new(),
+        figures: Vec::new(),
         explain: Some(Explain {
             en: Some(text(&q.explanation.en)),
             zh: Some(text(&q.explanation.zh)),

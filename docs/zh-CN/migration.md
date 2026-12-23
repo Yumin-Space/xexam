@@ -4,6 +4,7 @@
 
 > 本文覆盖每一条升级路径，最新的在前。从 v0.8 → v0.9 起，每一节的名字就是下面这一条的名字（例如 **v3.0 → v3.1**）；更早的各节用编号：
 >
+> - **v3.6 → v3.7**：三个镜像 `docker compose pull` 和 `docker compose up -d`。主库启动时先写副本 `backups/xexam-schema13-<日期-时间>.db`，再升到 schema 14（多一张存图片的表）；AI 库仍是 schema 11。没有新变量，也不用改 `docker-compose.yml`。如果你自己在 Xexam 前面放了反向代理，请让它允许 80 MB 的上传。回退到 v3.6 不需要恢复数据。
 > - **v3.5 → v3.6**：三个镜像 `docker compose pull` 和 `docker compose up -d`，不用做别的。schema 没有变化（主库 schema 13，AI 库 schema 11），没有新变量，也不用改 `docker-compose.yml` 或 Nginx。回退到 v3.5 不需要恢复数据。
 > - **v3.1 → v3.5**（从 v3.1.1、v3.2、v3.3、v3.4 升级也一样）：只需要 `docker compose pull` 和 `docker compose up -d`，不必做别的。schema 没有变化（主库 schema 13，AI 库 schema 11），没有新变量。只有在 `.env` 里设置了 `XEXAM_PUSH_SUBJECT` 或 `XEXAM_PUSH_VAPID_KEY`，或者使用自带的 `cloudflared` 时，才需要新的 `docker-compose.yml`。回退不需要恢复数据。
 > - **v3.0 → v3.1**：只需要 `docker compose pull` 和 `docker compose up -d`，不必做别的。主库在启动时先写备份 `backups/xexam-schema12-<日期-时间>.db`，然后升到 schema 13（5 张新表、3 个新列：题库分类、登录设备、通知、未完成练习的标记）；AI 库仍是 schema 11。有两个可选的新变量（`XEXAM_PUSH_SUBJECT`、`XEXAM_PUSH_VAPID_KEY`），标准安装不必改 `docker-compose.yml` 或 Nginx。回退到 v3.0 不需要恢复数据；回退之后如果要删除用户，需要 “回退到 v3.0”里的那段 SQL。
@@ -38,6 +39,34 @@
 > **从更早的版本直接升级到 v1.0**，用当前的镜像会一次做完下面各节的每一步：写一份以数据库原来的 schema 命名的备份，然后迁移到当前的 schema（主数据库是 6，AI 数据库是 4）。下面各节是为它们升级到的那个版本写的，所以某一节写 schema 5 的地方，v1.0 最后停在 schema 6，日志里会写 `Upgraded the database to schema 6`，`/api/info` 显示 `1.0`，ai-service 创建的数据库是 schema 4。
 >
 > **从 v0.6 或更早的版本升级，都会下架你所有的题。** 从 v0.7 起只能导入六列 Excel 格式，每次启动都会下架从以前版本的三列和四列格式导入的题；v0.6 及更早版本的每道题都是这两种格式之一。题库、学习记录和统计保留。升级之前请为每份工作簿准备好六列格式的版本（见 [usage.md](usage.md) 第 12 节），升级之后用它更新每个题库（第 2.4 节）。
+
+## v3.6 → v3.7
+
+### 有什么变化
+
+- **图片**：题目和解析可以带图片，图片来自 Excel 工作簿。在你导入带图片的工作簿之前，题库看起来和以前一样（见 [usage.md](usage.md) 第 12.6 节）。
+- **主库**从 schema 13 升到 schema 14：只多一张表 `bank_figures`，现有的行都不变。升级前会先写一份备份副本 `/data/backups/xexam-schema13-<日期-时间>.db`。**AI 库**仍是 schema 11。
+- **上传的 Excel 最大 80 MB**（以前是 20 MB）。AI 导入的上限不变。
+- **内存**：只有大的工作簿才需要更多内存。上传并读取一份约 80 MB 的文件时，三个容器一共约需要 250 MB，两份同时进行约 560 MB（估计值）。建议服务器有 2 GB 内存，最少 1 GB。
+- **磁盘**：数据库会增大，增大的量就是图片的大小（一张简单的示意图约 35 KB），每份备份副本也一样。
+- **调用 API 的脚本**照常工作。带图片的题多一个键 `figures`（[api.md](api.md)）。
+
+### 升级之前
+
+- 留出大约和数据库一样大的可用磁盘空间，给备份副本用。
+- **如果你自己在 Xexam 前面放了反向代理**，请把它的请求体上限提高到 80 MB，至少对 `/api/upload` 提高；否则大的工作簿会被它以 413 拒绝。Nginx 里是 `client_max_body_size 80m;`。Xexam 自带的 Nginx 不用你改；Cloudflare Tunnel 的上限（Free 和 Pro 套餐是 100 MB）也够用。
+
+### 升级
+
+先 `docker compose pull`，再 `docker compose up -d`；三个镜像要一起升级。`docker-compose.yml`、`.env` 和数据卷都原样不动。后端日志会写 `Upgraded the database to schema 14. A copy of the previous version was saved first: /data/backups/xexam-schema13-….db …`。
+
+### 检查
+
+应用菜单里显示 **Xexam v3.7**。题库管理页面的 Excel 写法说明里有 **图片** 这一部分。导入带图片的工作簿时，预览里会有 **图片** 小标签和张数。
+
+### 回退到 v3.6
+
+把三个镜像的 `:latest` 改成 `:v3.6`，再 `docker compose up -d`。**不需要恢复数据**：v3.6 可以原样打开数据库，题目照常显示，只是没有图片。v3.6 只接受 20 MB 以内的工作簿，用 v3.6 导入过的题库会失去图片；再次升级后把工作簿重新导入一次就行。详见 [database.md](database.md) 第 6.24 节。想回退得更早，请接着看下一节。
 
 ## v3.5 → v3.6
 

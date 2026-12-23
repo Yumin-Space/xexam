@@ -62,8 +62,8 @@ What is checked:
   9. Volumes (v0.8): the AI volume holds secret.key (mode 600, uid 10001) and xexam-ai.db; the main volume holds no AI
      secret and no AI table, and users has ai_enabled and uid; the ai_auth volume holds internal.token (mode 600)
   D. Database shape (v2.0, the last step): backend and ai-service are stopped and both volumes are read through a throw-away
-     python container (immutable=1, read-only): main meta.schema 13, foreign_key_check empty, the foreign keys of the nine
-     rebuilt tables and the v13 tables (all ON DELETE NO ACTION) and of no other table, no stats / settings table, idx_users_uid /
+     python container (immutable=1, read-only): main meta.schema 14, foreign_key_check empty, the foreign keys of the nine
+     rebuilt tables, the v13 tables (all ON DELETE NO ACTION) and bank_figures (CASCADE) and of no other table, no stats / settings table, idx_users_uid /
      idx_users_display_name / idx_user_stats_question / idx_imports_bank present; AI meta.schema 11, no secrets table, settings and limits hold none
      of the retired columns (settings columns exactly id, enabled, retention_days, updated_at, updated_by, features_off)
 """
@@ -688,8 +688,8 @@ try:
     ok(st == 403, 'POST with a foreign Origin → 403')
     st, _, e = jreq('POST', '/api/import/cancel', {}, headers={'Origin': 'http://localhost:%d' % PORT})
     ok(st == 200, 'Same-origin POST → 200')
-    st, h, b = req('POST', '/api/upload', {'Content-Type': 'application/octet-stream', 'X-Filename': 'big.xlsx'}, b'x' * (20 * 1024 * 1024 + 1))
-    ok(st == 413 and 'json' in h.get('content-type', ''), 'Over 20 MB → 413 JSON')
+    st, h, b = req('POST', '/api/upload', {'Content-Type': 'application/octet-stream', 'X-Filename': 'big.xlsx'}, b'x' * (80 * 1024 * 1024 + 1))
+    ok(st == 413 and 'json' in h.get('content-type', ''), 'Over 80 MB → 413 JSON')
     st, _, e = jreq('POST', '/api/shutdown', {})
     ok(st == 403, '/api/shutdown is always 403 inside the container')
     st, h, b = req('GET', '/')
@@ -1858,11 +1858,13 @@ try:
                 'devices': [['user_id', 'users', 'id', NA]],
                 'push_subscriptions': [['device_id', 'devices', 'id', NA]],
                 'saved_sessions': [['device_id', 'devices', 'id', NA], ['user_id', 'users', 'id', NA]],
-                'push_outbox': [['subscription_id', 'push_subscriptions', 'id', NA]]}
-    ok(main_db.get('schema') == '13', 'D. The main database is schema 13 (v3.1). Actual %r' % main_db)
+                'push_outbox': [['subscription_id', 'push_subscriptions', 'id', NA]],
+                # v3.7 (schema 14): the only CASCADE, so an older version can still delete a bank with pictures
+                'bank_figures': [['bank_id', 'banks', 'id', 'CASCADE']]}
+    ok(main_db.get('schema') == '14', 'D. The main database is schema 14 (v3.7). Actual %r' % main_db)
     ok(main_db.get('fk_check') == [], 'D. PRAGMA foreign_key_check on the main database is empty. Actual %r' % main_db.get('fk_check'))
     ok(main_db.get('fks') == want_fks,
-       'D. The nine rebuilt tables and the v13 tables have exactly the expected foreign keys (all ON DELETE NO ACTION) and no other table has one. Actual %r' % main_db.get('fks'))
+       'D. The nine rebuilt tables, the v13 tables and bank_figures have exactly the expected foreign keys (all ON DELETE NO ACTION, bank_figures CASCADE) and no other table has one. Actual %r' % main_db.get('fks'))
     ok('stats' not in main_db.get('tables', ['stats']) and 'settings' not in main_db.get('tables', ['settings']),
        'D. The legacy tables stats and settings are gone from the main database. Actual %r' % main_db.get('tables'))
     ok(all(i in main_db.get('indexes', []) for i in ('idx_users_uid', 'idx_users_display_name', 'idx_user_stats_question', 'idx_imports_bank')),

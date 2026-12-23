@@ -53,6 +53,7 @@ FUNCTIONS = [
     ('AI badges and buttons', ['W-AB-1', 'W-AI-BTN', 'W-BT-1']),
     ('quiz and answer sheet', ['W-QZ-*', 'W-AS-1v', 'W-L60', 'W-V22-QT', 'W-V27-QD', 'W-V27-QT', 'W-FX-2', 'W-FX-3', 'W-FX-4', 'W-V34-ST-*', 'W-V35-QZ-1',
                                'W-V35-SAVE-1']),
+    ('pictures', ['W-FG-*']),
     ('home dashboard', ['W-HM-1', 'W-V25-DASH', 'W-V25-RS', 'W-V25-ST', 'W-V25-MN', 'W-V26-RANK', 'W-V26-POD', 'W-V26-CAP',
                         'W-V26-TL', 'W-V26-DSK', 'W-V31-GD-*', 'W-V311-*', 'W-V35-LAND-1', 'W-V35-MISS-1']),
     ('result pages', ['W-RS-*', 'W-RC-*', 'W-V13-RS', 'W-V25-RB']),

@@ -14,6 +14,7 @@ use crate::error::ImportError;
 use crate::models::ParsedWorkbook;
 
 mod digits_table;
+mod figures;
 mod id;
 pub mod py_space;
 mod question;

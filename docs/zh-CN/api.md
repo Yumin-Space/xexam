@@ -28,6 +28,7 @@
 | POST | `/api/auth/name` | 登录 | 设置或修改自己的用户名（显示名）*(v2.6)* | 是 |
 | GET | `/api/bank` | 登录 | 用户能看到的所有题库的题目（只含上架的题） | 否 |
 | GET | `/api/banks` | 登录 | 用户能看到的题库，带工作表和数量 *(v0.5)* | 否 |
+| GET | `/api/figure?bank=<int>&hash=<32 位十六进制>` | 登录 | 题目或解析的一张图片 *(v3.7)* | 否 |
 | GET | `/api/progress` | 登录 | 用户的学习记录 | 否 |
 | GET | `/api/dashboard` | 登录 | 主页仪表盘：排行 *(v2.5)* 和调用者自己最常错的题 *(v2.6)* | 否 |
 | GET | `/api/records` | 登录 | 用户保留的全部学习记录，最新的在前 *(v0.5)* | 否 |
@@ -76,7 +77,7 @@
 
 ## 2. 所有响应的共同点
 
-- `Cache-Control: no-store` 和 `X-Content-Type-Options: nosniff`，没有 `Server` 头。
+- `Cache-Control: no-store` 和 `X-Content-Type-Options: nosniff`，没有 `Server` 头。唯一的例外是图片 *(v3.7)*：`GET /api/figure` 的 200 回答可以由浏览器保存。
 - JSON 是 UTF-8，日文和中文不转义成 `\uXXXX`。分隔符是 `", "` 和 `": "`（冒号后面有一个空格），键的顺序固定（就是本文和 [openapi.yaml](../en/openapi.yaml) 里的顺序）。**这是约定的一部分**：黄金测试（`backend/tests/api_golden.rs`）把 JSON 和旧版的响应逐字节比较。
 - 错误的形式是 `{"error": "<原因>"}`。原因是一句可以直接给用户看的中文（前端会把它翻译成界面语言）；第 4 节列出了每一条及其英文意思。只有请求层的底层回答保留旧版简短的英文：`bad content type`（415）、`too large`（413）、`bad json`（400）、`not found`（404）和 `method not allowed`（405）。登录锁定时的 429 回答多一个键 `retryAfter`。
 - *(v3.1)* 新的错误响应多一个键：`{"error": "<中文提示>", "code": "<代码>"}`（例如 `banks.categoryTaken`、`devices.current`、`push.staleKey`）。`code` 是稳定的，给程序用；提示是给人看的句子。这些代码连同提示一起列在第 4 节里。
@@ -99,7 +100,7 @@ flowchart LR
     S -->|"通过（GET）"| R["路由"]
     S -->|"通过（POST）"| D["Content-Type 对吗？<br/>JSON 接口：application/json<br/>上传：application/octet-stream"]
     D -->|否| X3["415"]
-    D -->|是| E["请求体在上限以内吗？<br/>JSON 1,000,000 字节<br/>上传 20 MiB"]
+    D -->|是| E["请求体在上限以内吗？<br/>JSON 1,000,000 字节<br/>上传 Excel 80 MiB"]
     E -->|否| X4["413"]
     E -->|是| F["JSON 能解析，而且是对象吗？"]
     F -->|否| X5["400"]
@@ -307,13 +308,15 @@ flowchart LR
 登录。`file` / `mtime` 是最近一次导入（用户能看到的题库）的文件名和时间；`questions` 只包含上架的题，来自用户能看到的所有题库，按题库 id（升序）分组，每个题库内按它自己的顺序；`sheets` 里每个工作表名带可用题数和已下架题数（不同题库里同名的工作表合在一起计数；每个题库各自的数字见 `GET /api/banks`）。题目的各个字段见 [openapi.yaml](../en/openapi.yaml) 里的 `Question`。
 从 v0.5 起，每道题最后多一个键 `"bank": <题库 id>`（在 `row` 之后）。
 
-一道题的键的顺序是 `kind, tag, stem, options, items, answer, translation, zh, [english, en,] [lang, ja,] explanation, mnemonic, note, [explain,] id, sheet, row, bank`。方括号里的键只在有它们的格式里出现，所以旧文件的输出和以前逐字节相同。从 v0.7 起只能导入六列格式，旧格式的题在每次启动时都会被下架，所以 `GET /api/bank` 里通常只有六列格式的题；旧的形式仍会出现在 `GET /api/record` 里，用于以前记录中已下架的题：
+一道题的键的顺序是 `kind, tag, stem, options, items, answer, translation, zh, [english, en,] [lang, ja,] explanation, mnemonic, note, [explain,] [figures,] id, sheet, row, bank`。方括号里的键只在有它们的题里出现，所以旧文件的输出和以前逐字节相同。从 v0.7 起只能导入六列格式，旧格式的题在每次启动时都会被下架，所以 `GET /api/bank` 里通常只有六列格式的题；旧的形式仍会出现在 `GET /api/record` 里，用于以前记录中已下架的题：
 
 - **三列格式**（A 题目，B 中文，C 答案）：一个都没有。
 - **四列格式**（A 英语，B 中文，C 日语，D 答案）：`english`（A 列的原文）和 `en`（按日语的结构拆开的英语）。`stem`、`options`、`items` 和 `answer` 来自 C 列的日语。
 - **六列格式** *(v0.7)*（A 英语、B 中文、C 日语题目；D 英语、E 中文、F 日语答案和解析）：以英语为准，所以 `stem`、`options`、`items` 和 `answer` 是英语的，`"lang": "en"` 表明这一点；`zh`（B 列）和 `ja`（C 列）是按英语的结构拆开的另外两种语言（对不上时是 `null` 或没有）；`explain` 存每种语言的解析、记忆口诀和答案备注：`{"en": {"explanation", "mnemonic", "note"}, "zh": {…}, "ja": {…}}`，三样都没有的语言不出现。`explanation` / `mnemonic` / `note` 为旧客户端保留（有中文就用中文，否则用日语，再否则用英语）。热点题的 `tag` 是 `HOTSPOT`（旧格式里是 `ホットスポット`）。
 
 `zh` / `en` / `ja` 里的热点题多一个键 `choices`：每个小项的选项，用这种语言写。
+
+**图片** *(v3.7)*：题目或解析带图片的题有 `figures`，它是 `{"at", "lang", "hash", "w", "h"[, "alt"]}` 的列表：`at` 是 `stem`（题目）或 `explain`（解析），`lang` 是 `en`、`zh` 或 `ja`，`w` 和 `h` 是像素大小，`alt` 是 Excel 里写的替代文字（没有就不写）。图片本身不在这个回答里，要用题目的 `bank` 和这个 `hash` 向 `GET /api/figure` 取。没有图片的题没有这个键。`GET /api/record` 和 `GET /api/users/record` 里的题也带同样的列表。
 
 ### `GET /api/banks` *(v0.5)*
 登录。一个题库就是一份导入的工作簿。用户能看到的题库，按 `id` 排序：
@@ -331,6 +334,14 @@ flowchart LR
 - `categoryId` 和 `sort` *(v3.1)*，在 `manageable` 之后：题库所属的分类（`null` = 未分类）和它在所在分组里的位置（排好位置后是 1 到 n，`0` = 尚未排位）。一个分组里的题库按 `((sort = 0), sort, id)` 排序，所以从没排过位的题库排在已排位的后面。移动题库从不改变 `updatedAt`。AI 题库的键 `ai`（见下）依然排在最后。
 - `categories` *(v3.1)*，顶层的键，在 `banks` 之后：`[{"id": 1, "name": "Everyday life", "sort": 0}]`，按 `(sort, id)` 排序。管理员得到每个分类；其他人只得到至少包含一个自己能看到的题库的分类（一个分类都没有时为空，这时每个页面都和以前一样）。见 [database.md](database.md) 第 4.11 节。
 - 这个回答的 `ETag`（第 4 节的 `GET /api/bank`）也随分类和每个题库的位置变化，所以只改了顺序时已打开的页面也会刷新；`library` 戳不变（它只跟着题目）。
+
+### `GET /api/figure?bank=<int>&hash=<32 位十六进制>` *(v3.7)*
+登录。题目或解析的一张图片，和工作簿里的完全一样；`HEAD` 返回同样的头，不带正文。`bank` 和 `hash` 用题目里的（`GET /api/bank` 的 `figures`），各写一次；`hash` 是 32 位小写十六进制。
+
+- **200**：图片的内容，带 `Content-Type: image/png`、`image/jpeg` 或 `image/gif`，以及 `Cache-Control: private, max-age=2592000, immutable`（30 天）和 `Cross-Origin-Resource-Policy: same-origin`。地址里有内容的哈希，所以图片换了，地址也会变。
+- **400** `请求的格式不对。`：参数缺失、格式不对或写了两次。
+- **404** `这张图不存在。`：题库不存在、用户不能看这个题库、题库里没有这张图，回答都一样。用户能不能看，每次请求都从数据库读取。
+- 这个路由不算活动（不会延长会话），也不设置 Cookie。同时最多从数据库读取 8 张图片。
 
 ### `GET /api/dashboard`
 *(v2.5；v2.6)* 已登录；只读（不写任何东西，也没有请求体）。主页仪表盘的两个块，来自两条查询：
@@ -372,6 +383,12 @@ flowchart LR
 
 **提醒** *(v0.7)*：中文（E 列）或日文（F 列）答案和英文答案（D 列）不一致的行仍然会导入，用的是英文答案，并作为提醒列出来。只有这时才会出现这些键，所以没有提醒的预览和以前版本的键完全一样：有提醒的工作表多一个 `warnings`（最多 30 个 `{"row", "reason"}`，紧接在 `restored` 之后），并在最后多 `warningsMore` 和 `warningsCount`；整个预览在 `removed_stats` 之后多一个提醒总数 `warnings`。原因是 `E 列的中文答案和 D 列的英文答案不一致（已按英文答案导入）`，F 列的日文答案也是同样的写法。
 
+**图片** *(v3.7)*：预览还会说明工作簿里哪些图片会用上。和提醒一样，有内容时才出现这些键。
+
+- 带图片的工作表多一个 `figures`，是 A 到 F 列各有几张图的六个数，例如 `[2, 0, 0, 15, 15, 15]`。有说明的工作表多一个 `figureNotes`（最多 30 个 `{"cell", "code"[, "w"]}`），还有更多时再加 `figureNotesMore`，以及 `figureNotesRefused`：这个工作表一共有多少张图不会导入。`cell` 例如 `E12`；说的不是某一个单元格时为空。
+- **不会导入的**（排在前面）：`format`、`tooLarge`、`pixels`、`tooMany`、`total`、`outside`、`noCell`、`inCell`、`hidden`、`linked`、`broken`、`drawn`。**会导入、但最好看一眼的**：`cropped`、`small`（带宽度 `w`）、`several`。各自的意思见 [usage.md](usage.md) 第 12.6 节。题目本身总会导入。
+- 整个预览在 `removed_stats` 和 `warnings` 之后多 `figures`（会用上的图片数）和 `figuresLost`（至少在一种语言里，题目或解析的图会全部失去的题数）。确认导入的回答也有同样的键。
+
 **目标题库** *(v0.5)*：可选请求头 `X-Bank-Target` 说明文件导入到哪个题库。不管哪种情况，预览的键都一样；它只和目标题库比较。
 
 | `X-Bank-Target` | 意思 |
@@ -383,9 +400,9 @@ flowchart LR
 
 这个请求头在守卫和大小限制之后、解析文件之前读取。可管理题库的用户只能更新自己的题库 *(v0.7)*：别人的现存题库（对不带这个请求头的上传来说，也包括旧题库） → 在解析文件之前就回答 **403** `这个题库不是你上传的，只能更新或删除你自己上传的题库。`。被拒绝的上传不碰待确认槽位。
 
-**内存额度** *(v0.7)*：每个管理员和可管理题库的用户都有一个槽位，而一份接近解析器上限的工作簿解析后会占用超过 100 MB，所以所有暂存的预览共用一个 128 MiB 的额度（按内容估算）。暂存新的上传时，先丢掉过期的预览，总量仍超过额度时，再丢掉别的用户最早的预览。最新的上传总会保留。预览被丢掉的用户在确认时得到 **409**，和过了 30 分钟一样。
+**内存额度** *(v0.7)*：每个管理员和可管理题库的用户都有一个槽位，而一份接近解析器上限的工作簿解析后会占用超过 100 MB，所以所有暂存的预览共用一个 192 MiB 的额度（按内容估算，包括图片；v3.7 之前是 128 MiB）。暂存新的上传时，先丢掉过期的预览，总量仍超过额度时，再丢掉别的用户最早的预览。最新的上传总会保留。预览被丢掉的用户在确认时得到 **409**，和过了 30 分钟一样。
 
-其他回答：**413** `文件太大了（最大 20 MB）。…`；**400** 加上文件被拒绝的原因（不是 .xlsx、已损坏、解压后太大、解析时间太长、旧格式等）。
+其他回答：**413** `文件太大了（最大 80 MB）。…`（v3.7 之前是 20 MB）；**400** 加上文件被拒绝的原因（不是 .xlsx、已损坏、解压后太大、解析时间太长、旧格式等）。
 
 ### `POST /api/import/confirm`
 可管理题库。请求体是 `{"token": "…"}`，或 *(v3.4)* `{"token": "…", "categoryId": <int>|null}`。
@@ -410,6 +427,7 @@ flowchart LR
 
 - `format=xlsx`：六列的导入格式，每个工作表一个 sheet；再导入得到相同的题目。
 - `format=docx`：标题，然后英语 → 每个工作表，中文 → 每个工作表，日语 → 每个工作表（每种语言另起一页），使用内置的标题样式，标出正确选项，并写出答案、解析、助记和备注。
+- **图片** *(v3.7)*：两种文件都带题目和解析的图片，内容不变。在 Excel 里，每张图缩小（最大 80 × 40 像素）放在原来的单元格上，里面还是原图，所以再导入时全部显示「没变化」。在 Word 里，图片放在题目文字之后、解析之前，最大 12 × 14 厘米。用 `langs` 选语言时，其他语言的图片不放进去；选的语言都没有图时，放入程序会显示的那一张。没有图片的题库，下载的文件和以前一样。
 
 错误：**400**（`id` 或 `format` 缺失或不对，键重复也算）；**403** `你没有下载题库的权限，请联系管理员。`；**404**（题库不存在，和看不到的题库一样）；**500**（生成文件失败）。文件在数据库锁之外、在一个占用解析名额的阻塞任务里生成。成功的下载（`HEAD` 不算）写系统日志事件 `bank.download`（`object` 是题库名，`detail` 带 `format`、`sheets`、`questions`）。
 
@@ -602,6 +620,7 @@ flowchart LR
 | 404 | `这个题库不存在（可能已被删除），请刷新页面后再试。` | This question bank does not exist (it may have been deleted). Reload the page and try again. | `X-Bank-Target`、确认导入、删除题库 |
 | 404 | `这条考试记录不存在（可能已被删除），请刷新页面后再试。` | This exam record does not exist (it may have been deleted). Reload the page and try again. | `/api/record`、`/api/records/delete` |
 | 404 | `这个用户不存在（可能已被删除），请刷新页面后再试。` | This user does not exist (it may have been deleted). Reload the page and try again. | 用户相关的路由 |
+| 404 | `这张图不存在。` | This picture does not exist. | `GET /api/figure` *(v3.7)* |
 | 409 | `这次上传的预览已经过期或已被处理，请重新上传。` | The preview of this upload has expired or has already been handled. Please upload the file again. | 确认导入 |
 | 409 | `这场考试的题目已经被删除，成绩没有保存。` | The questions of this exam have been deleted, so the result was not saved. | `POST /api/attempt` *(v0.7)* |
 | 409 | `这个邮箱已经有人用了。` | This e-mail is already in use. | 用户：创建、修改（登录名是别的账户的登录名或显示名）*(v2.6)* |
@@ -991,7 +1010,7 @@ data: {"status":"done","tokensIn":38,"tokensOut":112,"truncated":false}
 
 按这个顺序：先验证，然后是 `send` 的访问检查（403 `ai.disabled` / `ai.notAllowed` / `ai.suspended`，503 `ai.backendDown`，409 `ai.keyProblem`）；然后从后端取题目（后端连不上或它的回答读不懂时 503 `ai.backendDown`；后端说会话已经不在、或用户没有 AI+ 功能时 403 `ai.notAllowed`；题目不存在、属于用户不能看到的题库、或不在指明的记录里时 404 `ai.notFound`）；然后是对话；然后是名额：409 `ai.busy`（带 `running`）、409 `ai.chatLimit` / `ai.messageLimit`（`limit`），这些都在保存任何东西之前。之后回答开始流式输出。
 
-模型拿到什么：**提示**拿到不带答案的题目（从不给正确答案、它的解析或它的备注）；**解析**拿到题目、答案、以及保存的解析，在结果页上（`source` 为 `result`）还有用户当时的作答，或者这道题没有作答。题目有 `qlang` 这种语言的翻译时，就用它显示。保存的用户消息是不带任何答案部分的题目文字，截到 4000 个字符。
+模型拿到什么：**提示**拿到不带答案的题目（从不给正确答案、它的解析或它的备注）；**解析**拿到题目、答案、以及保存的解析，在结果页上（`source` 为 `result`）还有用户当时的作答，或者这道题没有作答。题目有 `qlang` 这种语言的翻译时，就用它显示。保存的用户消息是不带任何答案部分的题目文字，截到 4000 个字符。*(v3.7)* 图片从不发送；带图片的题，文字里会说明这一点。
 
 *(v0.9.1)* **再问一次。** 对话里已经有同一道题、`kind` 和 `source` 都相同的回答时（不论状态：完成、失败、停止或被扣下），这次提问就是重新生成：发给服务商的请求以 `retry`（5.2）那样的带编号备注结尾，N 是 1 加上已有回答的数量；在 Cloudflare AI Gateway 上还带 `cf-aig-skip-cache: true`。`summary/ask` 对它的对话里已有的总结也这样做。第一次提问两样都不带，所以会缓存的网关可能用缓存来回答。备注从不保存也不显示。
 
@@ -1244,7 +1263,7 @@ data: {"chatId":12,"chatTitle":"2026-11-12 09:30","userMessageId":41,"assistantM
   - **`POST /internal/ai/record`** `{"sid", "id", "recordId", "max": 1..70, "elang"}` → `{"ok": true, "uiLang", "record": {"id", "at", "kind", "mode", "total", "correct", "answered": n|null, "detail": bool, "key": str|null, "startedAt": n|null}, "wrong": n, "usable": n, "items": [{"seq": n, "answer": [str|n|null], "question": StudyQuestion, "solution": Solution}], "budgetCut": bool}`。`wrong` 是答错的条目数；`usable` 是其中题目仍然存在并且看得到的条目数；`items` 最多放 `max` 道可用的，随机选取、不重复，按 `seq` 顺序返回，每段文字的上限比单题路由更短，文字合计最多 120 000 个字符（`budgetCut` 说明这是否截掉了什么）。没有详情的记录给出 `detail: false`、`wrong: 0`、`usable: 0`，没有条目。
   - **`POST /internal/ai/record-info`** `{"sid", "id", "recordId"}` → `{"ok": true, "uiLang", "record": {"id", "at", "kind", "key": str|null, "startedAt": n|null}}`，或者 `reason` 为 `session` / `notFound`。
   - **`POST /internal/ai/assess`** *(v2.5)* 只有 `{"sid", "id"}` → {"ok": true, "uiLang", "today": "YYYY-MM-DD", "latestAt": "YYYY-MM-DD HH:MM", "basis": {"days": 30, "records", "practice", "exams", "answered", "correct", "unanswered", "activeDays", "daysSinceLast", "longestGapDays", "avgSecPerItem", "medianMinutes", "examAvgPercent": n|null, "timedExams", "timeUps", "weekdays": [7 counts, Mon..Sun], "dayparts": [4 counts: 0-5, 6-11, 12-17, 18-23 h], "weeks": [4 x {"answered", "correct"}, oldest first], "modes": {"<mode>": n}, "allTime": {"records", "seen", "answers", "correct", "notebookOpen", "mastered"}}}。这是调用者自己最近 30 天（`attempts.at` 从 29 天前零点起）学习记录的投影；`unanswered` 按未作答规则（`answer` 为 null 且答错）；`allTime` 统计已保存的记录（最多 500 条），以及从逐题统计得出的见过的题数、答题数、答对数、错题本里的题（`wrong > 0` 且连对少于 2）和已掌握的题（连对 2 以上）。已保存的记录不足 3 条时返回 `{"ok": false, "reason": "few"}`；会话方面的拒绝同上。**发出的**：只有计数和平均数。**从不读取也不发出的**：每条记录的工作表列表、题库、题目编号和文字、用户名。
-  - `StudyQuestion` 是 `{"id": str, "kind": "single"|"multi"|"hotspot", "lang": "en"|"zh"|"ja", "stem": str, "options": [{"key": "A".."H", "text": str}], "items": [{"text": str, "choices": [str]}], "active": bool, "cut": bool}`（`options` 用于单选和多选，`items` 用于热点题；`lang` 是文字真正所用的语言，题目没有 `qlang` 的翻译时就是基础语言；`cut` 表示某段文字或某个数量被截到了上限）。它从不包含答案或解析。`Solution` 是 `{"answer": [str] | [n], "explanation": str, "mnemonic": str, "note": str, "explainLang": "en"|"zh"|"ja"|"", "keyTexts": [str]}`：答案（字母，或热点题每个条目选中的一个序号）、首选语言里有文字时用首选语言的解析、否则用它有的另一种语言的解析（`explainLang` 写出是哪种，没有按语言分开的解析的题是 `""`），以及 `keyTexts`，即正确选项在这道题有的每种语言里的文字。在记录路由里，`mnemonic` 和 `note` 是 `""`，`keyTexts` 是 `[]`。每段文字都截到一个包含最后那个 `…` 的上限。
+  - `StudyQuestion` 是 `{"id": str, "kind": "single"|"multi"|"hotspot", "lang": "en"|"zh"|"ja", "stem": str, "options": [{"key": "A".."H", "text": str}], "items": [{"text": str, "choices": [str]}], "active": bool, "cut": bool}`（`options` 用于单选和多选，`items` 用于热点题；`lang` 是文字真正所用的语言，题目没有 `qlang` 的翻译时就是基础语言；`cut` 表示某段文字或某个数量被截到了上限）。它从不包含答案或解析。*(v3.7)* 带图片的题，`stem` 最后有一行，写明有几张图、这里没有附上、以及图的替代文字；解析的图从不提到。`Solution` 是 `{"answer": [str] | [n], "explanation": str, "mnemonic": str, "note": str, "explainLang": "en"|"zh"|"ja"|"", "keyTexts": [str]}`：答案（字母，或热点题每个条目选中的一个序号）、首选语言里有文字时用首选语言的解析、否则用它有的另一种语言的解析（`explainLang` 写出是哪种，没有按语言分开的解析的题是 `""`），以及 `keyTexts`，即正确选项在这道题有的每种语言里的文字。在记录路由里，`mnemonic` 和 `note` 是 `""`，`keyTexts` 是 `[]`。每段文字都截到一个包含最后那个 `…` 的上限。
 
 ### v1.3 的内部路由 *(v1.3)*
 
@@ -1283,7 +1302,7 @@ Web 推送由 ai-service 投递。和位置查询一样，是 ai-service **来�
 | 畸形 `Content-Length`（非数字、负数、重复） | 按 0 处理或 413 | 400，关闭连接 | HTTP 层在进处理器前就拒绝；浏览器和 Nginx 不会发出这种请求 |
 | `Content-Type: Application/JSON`（大小写） | 415 | 接受 | MIME 类型不区分大小写 |
 | `Content-Type: text/plain;application/json` | 接受 | 415 | 必须真的是 `application/json`（Python 版 v0.2 也已经这样改了） |
-| 分块上传 | 当作空文件（400） | 流式计数，超 20 MiB 回 413 | 不信任 `Content-Length` |
+| 分块上传 | 当作空文件（400） | 流式计数，超过上限（v3.7 起 80 MiB）回 413 | 不信任 `Content-Length` |
 | DOCTYPE / 实体声明 | 只扫小写 `.xml` / `.rels` 的 ASCII 字节；UTF-16、`.dat`、`.XML` 能绕过并被展开 | 任何扩展名、任何编码都拒绝，XML 解析层也拒绝任何 DOCTYPE | 安全加固 |
 | 重复的 ZIP 条目名 | 用最后一份 | 拒绝（损坏） | 避免检查和读取看到不同内容 |
 | ZIP 条目数 | 不限 | 最多 10,000 | 资源上限 |
@@ -1483,6 +1502,12 @@ Web 推送由 ai-service 投递。和位置查询一样，是 ai-service **来�
 - **变化**：`GET /api/dashboard` 的 `wrongTop` 多了 `banks`，练习过的每个题库各有一份列表；连续答对两次的题会从列表里移出。`wrongTop.items` 的格式不变，但现在是最近答过的那个题库的列表，不再是所有题库合在一起的一份。
 - **变化**：登录超过 20 个会话的上限时，新的会话总是保留；没有任何文字的提示、解析或总结以 `ai.up.protocol` 或 `ai.up.tooLong` 结束，不再是 `done`；`AdminUserRow` 的 `lastUsedAt`、`tokensIn` 和 `tokensOut` 包括 AI 出题和文件导入；活动记录完整保存国家名称。
 - **不变**：其他所有路由、字段和提示。不改表结构。
+
+### v3.7 的变化（相对 v3.6）
+
+- **新增**：`GET /api/figure`；带图片的题里的 `figures`；导入预览和确认回答里的 `figures`、`figureNotes`、`figureNotesMore`、`figureNotesRefused` 和 `figuresLost`；404 `这张图不存在。`。
+- **变化**：上传上限是 80 MiB（以前 20），Nginx 同时最多接收同一个地址的 4 个上传，所有地址加起来 6 个（超过回 429）。下载的 Excel 和 Word 带图片。上传的工作簿里，A 到 F 列中放着图片而不是文字的单元格（Excel 的「放置在单元格中」，或 WPS 的单元格图片）按空单元格处理。
+- **不变**：其他所有路由、字段和提示；没有图片的题和工作簿的回答；AI 导入（默认 20 MB）。主数据库是 schema 14（见 [database.md](database.md) 第 6.23 节）；AI 数据库仍是 schema 11。
 
 ## 8. 调用示例
 

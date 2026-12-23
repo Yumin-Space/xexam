@@ -420,7 +420,7 @@ let authBusy = false;
  * click, not only at the next request that needs data. It also notices when the shared question banks changed (an
  * administrator imported or deleted one) and reads them again.
  */
-function checkSession(): void {
+export function checkSession(): void {
   if (checking || authBusy) return;
   if (S.authView) {
     void recheckAuthPage();
@@ -997,6 +997,8 @@ function timeIsUp(se: Session): boolean {
 
 let timeUpRunning = false;
 let prevLeft: { se: Session; left: number } | null = null;
+/** v3.7: the session whose 30-minute notice came while a full-screen picture covered the page */
+let coveredNotice: Session | null = null;
 
 /**
  * TL-5 steps 1 - 4: marks the session, saves it at once, closes every dialog, locks the page (the overlay is drawn by the quiz
@@ -1032,10 +1034,8 @@ export function examTick(): number | null {
   if (noticeDue(se.limit, left, se.warned)) {
     se.warned = true;
     persistSession();
-    const text = t('quiz.notice30');
-    toast(text, 6000);
-    const live = document.getElementById('quiz-sr-alert');
-    if (live) live.textContent = text;
+    if (document.querySelector('dialog.fig-view[open]')) coveredNotice = se;
+    showNotice30();
   }
   const before = prevLeft && prevLeft.se === se ? prevLeft.left : left;
   const due = srDue(se.limit, before, left);
@@ -1045,6 +1045,24 @@ export function examTick(): number | null {
   }
   prevLeft = { se, left };
   return left;
+}
+
+function showNotice30(): void {
+  const text = t('quiz.notice30');
+  toast(text, 6000);
+  const live = document.getElementById('quiz-sr-alert');
+  if (live) live.textContent = text;
+}
+
+/** v3.7: the full-screen picture was closed: a 30-minute notice that it covered is shown again (once, only in the same exam) */
+export function repeatExamNotice(): void {
+  const se = coveredNotice;
+  coveredNotice = null;
+  if (!se || se !== S.session || se.timeUp || S.route.name !== 'quiz') return;
+  // The same words again are announced only when the region was empty before
+  const live = document.getElementById('quiz-sr-alert');
+  if (live) live.textContent = '';
+  window.setTimeout(showNotice30, 50);
 }
 
 /** After a session is opened or resumed (a reload, a resume, the sign-in page leaving): a timed exam whose time is up ends now (TL-5) */

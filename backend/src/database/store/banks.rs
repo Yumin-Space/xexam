@@ -22,13 +22,14 @@
 use super::records::snapshot_ids;
 use super::{run_tx, users, Store, IN_CHUNK};
 use crate::error::DbError;
-use crate::models::{BankScope, DeletedBank, Question, Viewer};
+use crate::models::{figure_mime, BankScope, DeletedBank, FigureData, Question, Viewer};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 /// Name of a legacy bank whose workbook name is unknown (no import row).
 pub const FALLBACK_BANK_NAME: &str = "Question bank";
@@ -579,6 +580,21 @@ fn exec_in_chunks(c: &Connection, sql: &str, ids: &[String]) -> Result<(), DbErr
     Ok(())
 }
 
+/// v3.7: one stored picture of bank `id` with its bytes, for a download.
+fn figure_data(
+    st: &mut rusqlite::Statement<'_>,
+    id: i64,
+    hash: &str,
+) -> Result<Option<Arc<FigureData>>, DbError> {
+    let found: Option<(String, Vec<u8>)> = st
+        .query_row(params![id, hash], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    Ok(found.and_then(|(mime, bytes)| {
+        let mime = figure_mime(&mime)?;
+        Some(Arc::new(FigureData { mime, bytes }))
+    }))
+}
+
 impl Store {
     /// The number of question banks (active questions or not).
     pub fn bank_count(&self) -> Result<i64, DbError> {
@@ -592,7 +608,8 @@ impl Store {
     }
 
     /// v1.6: the bank `id` as the download exports it, if `v` may see it (`v.scope.allows(Some(id))`); `None` when the bank
-    /// does not exist or is not visible (answered alike). Only active questions; sheets in order of their first `seq`.
+    /// does not exist or is not visible (answered alike). Only active questions; sheets in order of their first `seq`. v3.7:
+    /// every entry of `figures` has its `data`; an entry whose picture is not stored is left out.
     pub fn export_bank_as(
         &self,
         v: &Viewer,
@@ -605,6 +622,10 @@ impl Store {
         let Some(bank) = bank_by_id(&g, id)? else {
             return Ok(None);
         };
+        // Only the pictures these questions name, each read once: retired questions keep theirs, and they can be many
+        let mut picture =
+            g.prepare("SELECT mime, bytes FROM bank_figures WHERE bank_id=?1 AND hash=?2")?;
+        let mut pictures: HashMap<String, Option<Arc<FigureData>>> = HashMap::new();
         let mut st = g.prepare(
             "SELECT sheet, row_no, data FROM questions WHERE bank_id=?1 AND active=1 ORDER BY seq",
         )?;
@@ -624,6 +645,17 @@ impl Store {
             q.sheet = sheet.clone();
             q.row = row_no;
             q.id = String::new();
+            for f in &mut q.figures {
+                f.data = match pictures.get(&f.hash) {
+                    Some(known) => known.clone(),
+                    None => {
+                        let read = figure_data(&mut picture, id, &f.hash)?;
+                        pictures.insert(f.hash.clone(), read.clone());
+                        read
+                    }
+                };
+            }
+            q.figures.retain(|f| f.data.is_some());
             let at = *index.entry(sheet.clone()).or_insert_with(|| {
                 sheets.push(crate::export::ExportSheet {
                     name: sheet,
@@ -925,6 +957,8 @@ impl Store {
                     del.execute(params![attempt])?;
                 }
             }
+            // The pictures only the deleted questions named
+            super::drop_unused_figures(c, id)?;
             Ok(Some(DeletedBank {
                 id,
                 legacy: bank.legacy,
@@ -941,7 +975,7 @@ impl Store {
     }
 
     /// Deletes bank `id` in one transaction: its questions (active and retired), its import history, who may see it
-    /// (`user_banks`) and the bank row. With `with_records` also its study data: the `user_stats` and `attempt_items` rows of
+    /// (`user_banks`), its pictures and the bank row. With `with_records` also its study data: the `user_stats` and `attempt_items` rows of
     /// those questions, and every exam record whose `banks` snapshot names only this bank or banks deleted earlier (with the
     /// rest of its detail) — of every user when an administrator deletes it, of the viewer only otherwise (other users'
     /// records stay; their questions then show as deleted). `Ok(None)` = no such bank; [`DbError::NotBankOwner`] = the viewer
@@ -972,6 +1006,7 @@ impl Store {
             c.execute("DELETE FROM questions WHERE bank_id=?1", params![id])?;
             c.execute("DELETE FROM imports WHERE bank_id=?1", params![id])?;
             c.execute("DELETE FROM user_banks WHERE bank_id=?1", params![id])?;
+            c.execute("DELETE FROM bank_figures WHERE bank_id=?1", params![id])?;
             c.execute("DELETE FROM banks WHERE id=?1", params![id])?;
             if with_records {
                 match only_user {

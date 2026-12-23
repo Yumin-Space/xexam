@@ -194,6 +194,7 @@ fn six(stem: &str) -> Question {
             zh: None,
             ja: None,
         }),
+        figures: Vec::new(),
         id: String::new(),
         sheet: String::new(),
         row: 0,

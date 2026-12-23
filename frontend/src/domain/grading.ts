@@ -94,6 +94,8 @@ export function shuffle<T>(arr: readonly T[], random: () => number = Math.random
 /**
  * The questions of one exam: when fewer than the whole scope are wanted, they are picked at random (every question of the
  * scope has the same chance); `shuffleOrder` only decides whether they are then asked in random order or in bank order.
+ * Only the order of the questions changes, never the order of a question's options: the pictures of an explanation (v3.7) name
+ * the options by their letters, so mixing the options would make those letters wrong.
  */
 export function pickQuestions<T>(pool: readonly T[], count: number, shuffleOrder: boolean, random: () => number = Math.random): T[] {
   const n = Math.max(0, Math.min(Math.floor(count), pool.length));

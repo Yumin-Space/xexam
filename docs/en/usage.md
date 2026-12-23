@@ -154,8 +154,13 @@ The screenshot in [section 1](#1-your-first-exam) shows it.
 - **Submit** asks for confirmation. An unanswered question is **not completed** in every exam, timed or not: it is not wrong, it does not go into the wrong-answer notebook, it is listed under **Not completed** on the result page and in the record, and the score counts all questions. When some questions are open or marked, the dialog lists their numbers; **Keep answering** jumps to the first open question (or, when none is open, to the first marked one). While the result is being saved (v3.5; the same in a practice), the finish buttons are grey and read **Saving…** (**Saving** in the top row of a phone), and answers and marks cannot be changed.
 - Grading: a single-choice or multiple-choice question is correct only when you chose exactly the correct options; a hotspot question is correct only when every item is right.
 - **Cross out (v3.4)**: in a single- or multiple-choice question, the small blue **ab** link at the end of each option's text (struck through, like a link) crosses out an option you think is wrong, in exams and in practice; tap it again to bring the option back. Tapping anywhere else on the option still chooses it. A crossed-out option turns grey with a line through its text and a slashed letter (its border stays as it was), and its **ab** turns grey too. It is only your own mark: it is not an answer and is not graded. Crossing out a chosen option unchooses it, and choosing a crossed-out option brings it back. The marks are kept with **Save and exit**; checking a practice question clears its marks.
+- **Pictures (v3.7)**: when a question has a picture, it stands under the question text, before the options. Tap or click it to see it on the full screen; tap it again to enlarge it at that spot, or use the plus and minus buttons, two fingers or the mouse. Move an enlarged picture with a finger, the mouse or the arrow keys. It closes with the X, a tap beside the picture, `Esc` or Back, and you are at the same question again. If a picture cannot be loaded, a box says so and offers **Load again**; you can answer the question all the same. The picture of an explanation is never shown during an exam. How pictures get into a bank: [section 12.6](#126-pictures-v37).
 - Keyboard (desktop): `←` `→` previous / next question, `A`–`H` choose an answer (choice questions), `Shift`+`A`–`H` cross out an option or bring it back (v3.4), `M` mark to revisit.
 - **No AI help while an exam runs**, for anybody: the exam page has none of the AI buttons or icons of [section 5.1](#51-ai-hint-ai-analysis-and-the-ai-panel). An exam gets AI only after you have submitted it, on its [result page](#61-ai-analysis) and in its study record.
+
+![An exam question with a picture: the question text, a drawing of a circuit with a lamp and two switches, the line Tap to enlarge, and the options below](screenshots/desktop-31-question-picture.png)
+
+A made-up question with a picture.
 
 ![Finishing an exam with open questions: the dialog "5 questions are not completed" says they are not counted as wrong, lists the open numbers and offers Keep answering and Submit](screenshots/desktop-23-exam-submit.png)
 
@@ -173,6 +178,7 @@ A practice uses the same page as the exam, but checks every answer right away. S
   - the options marked as in the answers and explanations: the correct ones solid green, a wrongly chosen one solid orange (light theme; the dark theme shows tinted cards, see Settings > Appearance);
   - your answer and the correct answer;
   - the explanation and the memory aid, in the language of the page's **English** / **中文** / **日本語** switch.
+  - the picture of the explanation, if there is one (v3.7), above the explanation text. Before **Check answer** it is not on the page.
 - Auto-advance never applies in a practice: you move on with **Next**.
 - **Effects** (v3.0, if **Answer effects** is on in Settings, [section 9](#9-settings)): checking a right answer throws confetti from the bottom corners with a soft chime; checking a wrong one draws two claw marks across the screen with a short red flash, a shake of the question card and a low buzzer. Taps go through to the page and do not end it; it fades out by itself (the confetti after about 7 seconds, the claw marks after about 3) or ends when you move to another question. They never appear in an exam.
 - The answer sheet fills checked questions green (correct) or orange (wrong), and says, for example, **Checked 4 of 12 · 3 correct**.
@@ -183,6 +189,10 @@ A practice uses the same page as the exam, but checks every answer right away. S
 ![The practice page after Check answer on a multiple-choice question answered wrongly: the Practice tag, the verdict, the chosen wrong option solid orange, the correct options solid green, the explanation and the memory aid](screenshots/desktop-11-practice.png)
 
 A multiple-choice question after **Check answer**: the **Practice** tag, the verdict **Wrong**, the wrongly chosen option in solid orange, the correct options in solid green, then the explanation and the memory aid.
+
+<img src="screenshots/iphone-15-explanation-picture.png" width="320" alt="Practice on a phone after Check answer: Correct, then a drawing with two circuits, above the open switch in a red ring, below the closed switch in a green ring and the lamp on, then the explanation text">
+
+A made-up question on a phone after **Check answer**: the picture of the explanation stands above its text.
 
 ### 5.1 AI hint, AI analysis and the AI+ panel
 
@@ -199,6 +209,8 @@ Users with the **AI+ feature** can ask an AI model for help on any question of a
 **AI hint** says how to approach the question and lists the knowledge points behind it, **without telling you the answer**: the request to the model contains the question and its options, never the answer, and the model is told not to point at, rule out or quote any option. If a hint gives the answer away anyway, Xexam hides it, shows **This hint gave the answer away, so it was hidden. Regenerate to get a new hint.** and does not keep it. That check is a safeguard that catches most, not every, way of putting it, and it can also hide a harmless hint; press **Regenerate** to get another.
 
 **AI analysis** answers the question: the correct answer first (in bold), the knowledge the question tests, why it is right and why each other option is wrong. It uses the question bank's own answer and explanation, so it is only as right as the bank.
+
+**Pictures (v3.7).** The AI does not get the pictures. When a question has one, the AI is told so, with the picture's alt text if it has any. A hint is never told about the picture of the explanation, because that could give the answer away; the analysis is not told either.
 
 **Switching and changing questions.** One panel shows one answer at a time: **AI analysis** replaces the hint in the panel. When you go to another question (**Previous**, **Next**, a tile of the answer sheet or the arrow keys), the panel stays open or closed as it was and shows that question's saved answer of the same kind. If there is none yet, the panel says so and points to the button that creates one; nothing is asked by moving between questions. Closing the panel does not stop a running answer: it goes on, is saved, and the state text keeps saying so.
 
@@ -224,6 +236,7 @@ The score, the number right and wrong, and a strip with one box per question (a 
 - the line **Your answer** / **Correct answer**: in a multiple-choice answer each letter of yours is green when it is one of the correct answers and orange when it is not, so a partly right answer shows both colours;
 - its own **English** / **中文** / **日本語** switch. It starts at your default question language and changes only that card: the question, the options, the explanation, the memory aid and the note. Languages the question does not have are greyed out;
 - the explanation and the memory aid, in each language the workbook has them; if one language lacks them, another language's text is shown;
+- the pictures of the question and of the explanation (v3.7), also in **Study records** and in the wrong-answer review; the one of the explanation stands above the explanation text;
 - how often you have answered the question so far.
 
 If questions were deleted (with their bank) while you took the exam, a note says so: the score and the saved record cover only the other questions.
@@ -373,6 +386,7 @@ Every bank row on **Question banks** has a **Download** button (first of the row
 - **Languages (v1.9)**: above the format buttons the dialog has the checkboxes **中文**, **English** and **日本語**, all ticked, at least one required (not remembered). **Excel** keeps all six columns in place and leaves the cells of unticked languages empty, so without English the file can no longer be imported again (the dialog says so); **Word** holds only the ticked languages, always English, then Chinese, then Japanese. With all three the file name is unchanged; with fewer it ends with the codes in that order, for example `Garden_en-zh.docx`.
 - **Excel (.xlsx)** is the six-column layout of [section 12](#12-excel-question-bank-format), one worksheet per sheet of the bank, so **downloading a bank and importing the file again gives the same questions**.
 - **Word (.docx)** is made for reading and printing: the bank name as the title, then the whole bank in **English**, then in **Chinese**, then in **Japanese**, each language starting on a new page and listing every sheet in turn. The headings use Word's built-in heading styles (so the navigation pane and a table of contents work); every question shows its options with the correct ones marked, the answer, the explanation, the mnemonic and the note.
+- **Pictures (v3.7)**: both files contain the pictures. In Excel they lie small at the top right of their cell, so that they cover little text; the file inside is the original in full size, and importing the file again changes nothing. Word shows them up to 12 × 14 cm, which makes it the quickest way to look through all pictures of a bank. A download with many pictures can take a while.
 - The file holds the bank's current questions; retired ones are left out. The file name is the bank name with `.xlsx` or `.docx`.
 - **Who may download**: administrators, and plain users with the **Download banks** right (a box in the bank dialog of **User management**, right after **Manage banks**, off by default; administrators always have it). A user may download only the banks they can see. A plain user who has the right but is not a bank manager sees **Question banks** as a list of their banks with **Download** buttons, with no import, history or format guide; a bank manager with the right also keeps the management tools. The server checks the right on every download: without it the answer is **You do not have permission to download question banks. Please contact an administrator.**, and a bank the user cannot see is answered like a missing one. The files contain every answer, so give the right only to people who may see them.
 - Every download is written to the **Activity** tab of the System log (`bank.download`: user, bank, format, number of sheets and questions).
@@ -450,6 +464,53 @@ English headings may be written in any case, and a longer heading that contains 
 
 Questions that cannot be read are **never guessed**: they are listed in the preview with the reason (usually column D does not contain an answer with its heading, or the answer letter is not among the options), and they are never silently marked wrong.
 
+### 12.6 Pictures (v3.7)
+
+A question and its explanation can have pictures. They come from the Excel file, like the text; they cannot be added or changed in the app itself. The **AI import** takes over no pictures.
+
+**Where a picture belongs.** It belongs to the cell under its **top-left corner**:
+
+| Column | Picture of | Language |
+|---|---|---|
+| **A**, **B**, **C** | the question | English, Chinese, Japanese |
+| **D**, **E**, **F** | the explanation | English, Chinese, Japanese |
+
+- Place the picture **over** the cell, not in the cell. A picture *in* the cell (**Place in Cell** in Excel, a cell picture in WPS) takes the place of the cell's text and is not imported.
+- A picture may reach over other rows and columns; only the top-left corner counts. When the corner sticks out into the previous column or row by a hair only, Xexam takes the next one. Between C and D it is more careful, so that no solution shows during an exam: a picture that starts in the right third of column C and reaches into D counts as a picture of the explanation. Start a Japanese question's picture further left. In merged cells the first cell counts.
+- **One column is enough** for a drawing without words. When a language has no picture for the question (or for the explanation), the page shows the one of another language.
+- **Several pictures in one cell** (at most 4) are shown one below the other, in reading order, with **Figure 1**, **Figure 2** above them. The text can simply say "see figure 2".
+
+**What is accepted:**
+
+| | |
+|---|---|
+| Format | PNG, JPEG or GIF. Save anything else (WebP, BMP, TIFF, EMF) as PNG first |
+| One picture | up to 2 MB, each side 16 to 5,000 pixels, at most 10 million pixels in all |
+| One cell | 4 pictures |
+| One workbook | up to 78 MB for all different pictures together (the same picture used twice counts once); the whole file up to 80 MB |
+
+**Making a picture that helps:**
+
+1. **Make it readable on a phone**: 1080 pixels wide, up to about 1600 high, upright or square, on a white background. The smallest text should be 48 pixels high at that width. A simple drawing with few colours then has about 35 KB.
+2. **Show it, do not write it.** Draw how the parts are connected, what happens in which order and where the problem is. Use few words; the explanation text has the details. A plain fact needs no picture.
+3. **Mark the spot**: the problem with a red cross or ring, the solution in green with a tick, right on the part it is about. Never use colour alone.
+4. **Option letters are safe to use.** Xexam changes only the order of the questions, never the order of the options.
+5. **Finish the drawing first**, then insert it as one picture. Arrows, text boxes, charts and groups drawn in Excel are not imported. Cropping and turning in Excel have no effect: the app shows the original.
+6. **Sort and delete rows before you insert the pictures.** A picture does not always move along with its row, and Xexam cannot notice that.
+7. **Keep Excel from shrinking your pictures.** When you make a picture smaller by hand, Excel saves it small, and it can no longer be read. First turn on **File** > **Options** > **Advanced** > **Do not compress images in file**. Pictures that a script puts into the file (for example with openpyxl) keep their size.
+8. **Use exported drawings, not phone photos**: hidden data in a photo, such as the place, is not removed.
+
+**Alt text** (right-click the picture in Excel) is read out by screen readers, shown when the picture cannot be loaded, and, for a picture of the question, sent to the AI with a hint, an analysis or a summary. Up to 300 characters are kept; file names and texts that Excel writes by itself are left out. The alt text of a question's picture can be read **during an exam**: say what the picture shows, never what is right or wrong.
+
+**What the preview tells you.** The chip **Pictures** and a line with the number of pictures per column show at once when a column has slipped. Below them, two lists name the sheet and the cell (up to 30 entries for each sheet; the headings give the full numbers):
+
+- **Pictures that will not be imported**, with the reason and what to do: a wrong format, too large or too small, too many, not over a cell of columns A to F, placed in the cell, only a link to a file, drawn in Excel, in a hidden row or column, or damaged. The questions are imported all the same.
+- **Pictures that will be imported, but please look at them first**: narrower than 480 pixels (probably hard to read on a phone), cropped or turned in Excel, or one picture lying on another (often left over from a deleted row).
+
+When you update a bank, the preview also says how many questions have pictures now that the new file does not have. The import removes them; to keep them, cancel and use the file with the pictures. A retired question keeps its pictures.
+
+**To check all pictures at once** after the import, download the **Word** version of the bank ([section 11.1](#111-downloading-a-bank-v16)).
+
 ## 13. Importing question banks
 
 ### 13.1 Who may import
@@ -473,12 +534,15 @@ A new bank is visible to the person who imported it, to the administrators, and 
 
 ### 13.3 Preview, then confirm
 
-After the upload Xexam reads and checks the file and shows a preview: small chips with how many questions will be **Added**, **Updated**, **Restored** or **Retired** and how many are **Unchanged** and **Unreadable** (counts of zero are hidden), one line per sheet with its numbers, and for every row that could not be read, the row number and the reason, folded under the line of its sheet (for example **2 unreadable**). **Nothing is written until you confirm** (**Create the question bank** or **Confirm import**; **Cancel, do not import** drops it). The preview also warns you when:
+After the upload Xexam reads and checks the file and shows a preview: small chips with how many questions will be **Added**, **Updated**, **Restored** or **Retired** and how many are **Unchanged** and **Unreadable** and how many **Pictures** will be imported (counts of zero are hidden), one line per sheet with its numbers, and for every row that could not be read, the row number and the reason, folded under the line of its sheet (for example **2 unreadable**). **Nothing is written until you confirm** (**Create the question bank** or **Confirm import**; **Cancel, do not import** drops it). The preview also warns you when:
 
 - you create a new bank from a file with the same name as the file an existing bank was imported from (it offers to update that bank instead);
 - you update a bank with a file whose name differs from the last import;
 - questions would be retired. It lists some of them, and asks once more before the import;
 - the Chinese or Japanese answer of a row differs from the English one (the row is imported with the English answer).
+- pictures cannot be used, or should be looked at first (v3.7, [section 12.6](#126-pictures-v37)), and when questions would lose the pictures they have now.
+
+The Excel file may have up to **80 MB** (20 MB before v3.7). A bank without pictures usually has 1 to 2 MB.
 
 Every person who imports has their own preview, kept in memory for 30 minutes. All open previews share a memory budget: when several large files are being previewed at the same time, the oldest preview of another person can be dropped. Confirming a preview that was dropped or is older than 30 minutes says that it has expired: upload the file again.
 
@@ -489,7 +553,7 @@ The file is treated as the **complete content of the bank** it goes to. Other ba
 | Case | Result |
 |---|---|
 | A question is in the file but not in the bank | **Added** |
-| Same question, but other content (other options, answer, explanation, Chinese or Japanese text) changed | **Updated** (answer history is not affected) |
+| Same question, but other content (other options, answer, explanation, Chinese or Japanese text, pictures) changed | **Updated** (answer history is not affected) |
 | A question is in the bank but cannot be found in the file | **Retired**: it stays saved with its answer history, but no longer appears in exams or practice |
 | A question that was retired earlier appears again | **Restored**, and its wrong-answer notebook entries come back with it |
 | The sheet name, the English question or the first option changed | Counts as **a new question**: the old one is retired, and the new one starts without answer history |
@@ -673,6 +737,7 @@ Answer with the file (or the table) only, and no other text in the cells.
 
 - The outside AI’s terms and costs are your own business. Do not send material that you may not share.
 - AI can make mistakes: check the answers before you study from them.
+- The prompt asks for text only. Put pictures in yourself afterwards, over the cells ([section 12.6](#126-pictures-v37)).
 
 ## 14. Users and sign-in
 

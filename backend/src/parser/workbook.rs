@@ -6,6 +6,7 @@ use std::time::Instant;
 use crate::error::ImportError;
 use crate::models::{ParsedSheet, ParsedWorkbook, Question, SkippedRow};
 
+use super::figures::{grid_of, FigureReader, Grid, SheetFigures, MAX_IN_CELL};
 use super::py_space::{char_len, py_int, py_strip};
 use super::question::{
     classify_heading, has_answer_heading, parse_question_with_english, parse_six_columns,
@@ -14,9 +15,9 @@ use super::question::{
 use super::xml::{self, Element, XmlError};
 use super::zip_guard::{OpenError, Package, ReadError};
 
-const NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
-const RNS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-const PKG: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+pub(super) const NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+pub(super) const RNS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+pub(super) const PKG: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 
 /// Upper limits on shared-string entries and total cell count (not in the legacy version; required by the spec).
 const MAX_SHARED_STRINGS: usize = 1_000_000;
@@ -29,7 +30,7 @@ const MAX_CELL_BYTES: usize = 64 * 1024 * 1024;
 /// so files of the 3 / 4-column layouts hit the A-D limit exactly as before.
 const MAX_EXTRA_CELL_BYTES: usize = 64 * 1024 * 1024;
 /// Number of columns kept per row: A-F (the six-column layout; the older layouts use the first three or four).
-const COLUMNS: usize = 6;
+pub(super) const COLUMNS: usize = 6;
 
 const HEADER_WORDS: [&str; 5] = ["题目", "題目", "问题", "問題", "Question"];
 
@@ -182,12 +183,13 @@ fn col_index(reference: &str) -> Option<u64> {
     any.then(|| n.saturating_sub(1))
 }
 
-/// `_part_path`: if the target starts with `/`, strip all leading slashes; otherwise `posixpath.normpath('xl/' + target)`.
-fn part_path(target: &str) -> String {
+/// `_part_path`: if the target starts with `/`, strip all leading slashes; otherwise `posixpath.normpath(folder + '/' + target)`.
+/// `folder` is the one of the part that names the target ("xl" for the workbook).
+pub(super) fn part_path(folder: &str, target: &str) -> String {
     if target.starts_with('/') {
         return target.trim_start_matches('/').to_string();
     }
-    let mut stack: Vec<&str> = vec!["xl"];
+    let mut stack: Vec<&str> = folder.split('/').filter(|c| !c.is_empty()).collect();
     for comp in target.split('/') {
         match comp {
             "" | "." => {}
@@ -208,6 +210,20 @@ fn part_path(target: &str) -> String {
     }
 }
 
+/// "Place in cell" of Excel and the cell pictures of WPS replace the text of the cell with an error value or this formula.
+fn is_cell_picture(value: &str) -> bool {
+    value.starts_with("=DISPIMG(") || value.starts_with("_xlfn.DISPIMG(")
+}
+
+/// What [`read_sheet`] reads of one worksheet.
+struct SheetCells {
+    rows: Vec<SheetRow>,
+    nonempty_rows: usize,
+    /// v3.7: (row, column) of the cells of A-F that hold a picture instead of text; they count as empty
+    in_cell: Vec<(i64, i64)>,
+    grid: Grid,
+}
+
 fn read_sheet(
     pkg: &mut Package<'_>,
     member: &str,
@@ -215,8 +231,9 @@ fn read_sheet(
     cell_budget: &mut usize,
     byte_budget: &mut [usize; 2],
     deadline: Option<Instant>,
-) -> Result<(Vec<SheetRow>, usize), ImportError> {
+) -> Result<SheetCells, ImportError> {
     let root = parse_part(pkg, member, deadline)?;
+    let mut in_cell: Vec<(i64, i64)> = Vec::new();
     let mut rows: Vec<SheetRow> = Vec::new();
     let mut nonempty_rows = 0usize;
     for (row_no, row) in root.iter_tag(NS, "row").into_iter().enumerate() {
@@ -240,6 +257,13 @@ fn read_sheet(
                 continue;
             };
             let t = c.attr(None, "t");
+            let formula = c.find(NS, "f").and_then(|f| f.text.as_deref());
+            if (t == Some("e") && c.attr(None, "vm").is_some())
+                || formula.is_some_and(|f| is_cell_picture(f) || f.starts_with("DISPIMG("))
+            {
+                note_in_cell(&mut in_cell, number, col);
+                continue;
+            }
             let val: Rc<str> = if t == Some("inlineStr") {
                 Rc::from(c.find(NS, "is").map(si_text).unwrap_or_default())
             } else {
@@ -265,6 +289,10 @@ fn read_sheet(
                     }
                 }
             };
+            if is_cell_picture(&val) {
+                note_in_cell(&mut in_cell, number, col);
+                continue;
+            }
             if !py_strip(&val).is_empty() {
                 any = true;
                 let index = usize::try_from(col).ok();
@@ -285,13 +313,27 @@ fn read_sheet(
             rows.push(SheetRow { number, cols });
         }
     }
-    Ok((rows, nonempty_rows))
+    Ok(SheetCells {
+        rows,
+        nonempty_rows,
+        in_cell,
+        grid: grid_of(&root),
+    })
+}
+
+fn note_in_cell(list: &mut Vec<(i64, i64)>, row: i64, col: u64) {
+    let col = i64::try_from(col).unwrap_or(i64::MAX);
+    if col < COLUMNS as i64 && list.len() < MAX_IN_CELL {
+        list.push((row, col));
+    }
 }
 
 struct RawSheet {
     name: String,
     rows: Vec<SheetRow>,
     nonempty_rows: usize,
+    in_cell: Vec<(i64, i64)>,
+    figures: SheetFigures,
 }
 
 fn read_workbook(
@@ -321,6 +363,7 @@ fn read_workbook(
         );
     }
     let mut out = Vec::new();
+    let mut reader = FigureReader::default();
     let mut cell_budget = MAX_CELLS;
     let mut byte_budget = [MAX_CELL_BYTES, MAX_EXTRA_CELL_BYTES];
     let Some(sheets) = wb.find(NS, "sheets") else {
@@ -340,11 +383,11 @@ fn read_workbook(
         if tgt.is_empty() {
             continue;
         }
-        let member = part_path(tgt);
+        let member = part_path("xl", tgt);
         if !pkg.contains(&member) {
             continue;
         }
-        let (rows, nonempty_rows) = read_sheet(
+        let cells = read_sheet(
             pkg,
             &member,
             &shared,
@@ -354,8 +397,10 @@ fn read_workbook(
         )?;
         out.push(RawSheet {
             name: s.attr(None, "name").unwrap_or("").to_string(),
-            rows,
-            nonempty_rows,
+            figures: reader.read(pkg, &member, &cells.grid, deadline)?,
+            rows: cells.rows,
+            nonempty_rows: cells.nonempty_rows,
+            in_cell: cells.in_cell,
         });
     }
     Ok(out)
@@ -476,13 +521,15 @@ pub(super) fn parse_workbook_until(
     let mut seen: HashSet<String> = HashSet::new();
     // Next suffix to try for each base id: when an id repeats many times, do not re-probe from -2 each time (otherwise it is quadratic). Generated ids are the same as in the legacy version.
     let mut next_suffix: HashMap<String, u64> = HashMap::new();
-    for sheet in raw {
+    for mut sheet in raw {
         let mut info = ParsedSheet {
             name: sheet.name.clone(),
             total: 0,
             usable: 0,
             skipped: Vec::new(),
             warnings: Vec::new(),
+            figures: [0; 6],
+            figure_notes: Vec::new(),
         };
         // Which layout is this worksheet? Six-column (A-C questions in English / Chinese / Japanese, D-F answers in the
         // same languages), four-column (A English, B Chinese, C Japanese, D answer...) or the old three-column
@@ -559,6 +606,9 @@ pub(super) fn parse_workbook_until(
                         }
                     }
                     seen.insert(q.id.clone());
+                    if six_columns {
+                        q.figures = sheet.figures.take(row.number, &mut info.figures);
+                    }
                     questions.push(*q);
                     info.usable += 1;
                     info.warnings
@@ -568,6 +618,11 @@ pub(super) fn parse_workbook_until(
                         }));
                 }
             }
+        }
+        // A sheet without any question (a cover sheet) keeps its pictures to itself
+        if six_columns && info.total > 0 {
+            let unreadable: HashSet<i64> = info.skipped.iter().map(|s| s.row).collect();
+            info.figure_notes = sheet.figures.finish(&unreadable, &sheet.in_cell);
         }
         if info.total > 0 || sheet.nonempty_rows == 0 {
             sheets.push(info);
@@ -583,16 +638,31 @@ mod tests {
     #[test]
     fn part_paths_match_posixpath() {
         assert_eq!(
-            part_path("worksheets/sheet1.xml"),
+            part_path("xl", "worksheets/sheet1.xml"),
             "xl/worksheets/sheet1.xml"
         );
-        assert_eq!(part_path("/xl/worksheets/a.xml"), "xl/worksheets/a.xml");
-        assert_eq!(part_path("///a.xml"), "a.xml");
-        assert_eq!(part_path("../xl/worksheets/x.xml"), "xl/worksheets/x.xml");
-        assert_eq!(part_path("../../x"), "../x");
-        assert_eq!(part_path("./a//b/./c.xml"), "xl/a/b/c.xml");
-        assert_eq!(part_path(""), "xl");
-        assert_eq!(part_path(".."), ".");
+        assert_eq!(
+            part_path("xl", "/xl/worksheets/a.xml"),
+            "xl/worksheets/a.xml"
+        );
+        assert_eq!(part_path("xl", "///a.xml"), "a.xml");
+        assert_eq!(
+            part_path("xl", "../xl/worksheets/x.xml"),
+            "xl/worksheets/x.xml"
+        );
+        assert_eq!(part_path("xl", "../../x"), "../x");
+        assert_eq!(part_path("xl", "./a//b/./c.xml"), "xl/a/b/c.xml");
+        assert_eq!(part_path("xl", ""), "xl");
+        assert_eq!(part_path("xl", ".."), ".");
+        assert_eq!(
+            part_path("xl/worksheets", "../drawings/drawing1.xml"),
+            "xl/drawings/drawing1.xml"
+        );
+        assert_eq!(
+            part_path("xl/drawings", "/xl/media/image1.png"),
+            "xl/media/image1.png"
+        );
+        assert_eq!(part_path("", "_rels/a.rels"), "_rels/a.rels");
     }
 
     #[test]

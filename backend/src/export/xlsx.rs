@@ -6,8 +6,11 @@
 //! What cannot round-trip is accepted: option or item text that itself looks like an option or number line, a hotspot
 //! choice that contains `/ ( ) ; ,`, a note that contains parentheses, text that holds a recognised `【…】` heading, and a
 //! sheet name that had to be changed for Excel (its questions then get new ids on a re-import).
-use super::{xml_text, ExportBank, ExportError, Langs};
-use crate::models::{Answer, Kind, Question, Zh};
+//!
+//! v3.7: the pictures of a question lie small over the cell of their side and language, at the right end of its upper edge,
+//! where they cover the least text; the file inside is the original in full size.
+use super::{figures_of, xml_text, ExportBank, ExportError, Langs, Media};
+use crate::models::{Answer, Figure, Kind, Question, Zh};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io::{Cursor, Write};
@@ -350,7 +353,149 @@ pub fn question_cells_for(q: &Question, langs: Langs) -> [String; 6] {
     cells
 }
 
-fn sheet_xml(questions: &[Question], langs: Langs, first: bool, cut: &mut bool) -> String {
+// ------------------------------------------------------------------ Pictures
+
+/// Column width in characters (A-C, D-F), written into `<cols>`; one character of the default font is 7 px wide.
+const COL_CHARS: [i64; 2] = [60, 50];
+/// The box a picture is fitted into, in px. Four of them (the most a cell can have) fit beside each other in column D-F.
+const PIC_W: f64 = 80.0;
+const PIC_H: f64 = 40.0;
+/// Distance to the upper edge of the row, between two pictures, and to the right edge of the column. The last one leaves
+/// room for programs that draw columns a little narrower: a picture must never reach into the next cell.
+const PIC_TOP: i64 = 4;
+const PIC_GAP: i64 = 4;
+const PIC_RIGHT: i64 = 12;
+/// The least room of one picture: the importer counts narrower ones as this wide
+const PIC_SLOT: i64 = 24;
+const EMU_PER_PX: i64 = 9525;
+
+const NS_DRAWING: &str = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
+const NS_A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+
+/// The language whose explanation text the app shows to a reader of `want`.
+fn shown_explanation(q: &Question, want: &'static str) -> &'static str {
+    let has_text = |lang: &str| {
+        let e = q.explain.as_ref().and_then(|e| match lang {
+            "en" => e.en.as_ref(),
+            "zh" => e.zh.as_ref(),
+            _ => e.ja.as_ref(),
+        });
+        e.is_some_and(|t| !t.explanation.is_empty())
+    };
+    [want, "zh", "ja", "en"]
+        .into_iter()
+        .find(|l| has_text(l))
+        .unwrap_or(want)
+}
+
+/// The pictures of the six cells of `q`. Pictures of unticked languages are left out like their text; when that would leave
+/// a side without any, its first ticked column gets the pictures the app shows to a reader of that language, so a drawing
+/// without words is not lost.
+fn cell_figures(q: &Question, langs: Langs) -> [Vec<&Figure>; 6] {
+    let mut cells: [Vec<&Figure>; 6] = Default::default();
+    if q.figures.is_empty() {
+        return cells;
+    }
+    let ticked = langs.codes();
+    let column = |lang: &str| Langs::ALL.codes().iter().position(|l| *l == lang);
+    for (at, side) in [("stem", 0), ("explain", 3)] {
+        for lang in &ticked {
+            if let Some(i) = column(lang) {
+                cells[side + i] = figures_of(q, at, &[lang]);
+            }
+        }
+        let Some(want) = ticked.first() else { continue };
+        if cells[side..side + 3].iter().all(Vec::is_empty) {
+            let order = if at == "stem" {
+                ["en", "zh", "ja", ""]
+            } else {
+                [shown_explanation(q, want), "zh", "ja", "en"]
+            };
+            cells[side + column(want).unwrap_or(0)] = figures_of(q, at, &order);
+        }
+    }
+    cells
+}
+
+/// Width and height in px of `f` fitted into the box, in proportion and never enlarged.
+#[allow(clippy::cast_possible_truncation)]
+fn stamp_size(f: &Figure) -> (i64, i64) {
+    let (w, h) = (f64::from(f.w.max(1)), f64::from(f.h.max(1)));
+    let k = (PIC_W / w).min(PIC_H / h).min(1.0);
+    let px = |v: f64| ((v * k).round() as i64).max(1);
+    (px(w), px(h))
+}
+
+/// The drawing part of one worksheet and the pictures it names.
+#[derive(Default)]
+struct Drawing<'a> {
+    anchors: String,
+    count: usize,
+    media: Media<'a>,
+}
+
+impl<'a> Drawing<'a> {
+    fn of(questions: &'a [Question], langs: Langs) -> Drawing<'a> {
+        let mut d = Drawing::default();
+        for (i, q) in questions.iter().enumerate() {
+            for (col, figures) in cell_figures(q, langs).into_iter().enumerate() {
+                d.add_cell(i + 1, col, &figures);
+            }
+        }
+        d
+    }
+
+    /// The pictures of one cell (zero-based row and column), side by side in their order. Both corners of an anchor lie in
+    /// the same cell, so Excel moves, sorts and deletes the picture with its row.
+    fn add_cell(&mut self, row: usize, col: usize, figures: &[&'a Figure]) {
+        let sizes: Vec<(i64, i64)> = figures.iter().map(|f| stamp_size(f)).collect();
+        let slot = |w: i64| w.max(PIC_SLOT) + PIC_GAP;
+        let all: i64 = sizes.iter().map(|(w, _)| slot(*w)).sum();
+        let mut x = COL_CHARS[col / 3] * 7 - PIC_RIGHT + PIC_GAP - all;
+        for (f, (w, h)) in figures.iter().zip(sizes) {
+            self.count += 1;
+            let corner = |tag: &str, x: i64, y: i64| {
+                format!(
+                    "<xdr:{tag}><xdr:col>{col}</xdr:col><xdr:colOff>{}</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>{}</xdr:rowOff></xdr:{tag}>",
+                    x * EMU_PER_PX,
+                    y * EMU_PER_PX
+                )
+            };
+            let descr = if f.alt.is_empty() {
+                String::new()
+            } else {
+                format!(r#" descr="{}""#, xml_text(&f.alt))
+            };
+            self.anchors.push_str(&format!(
+                r#"<xdr:twoCellAnchor editAs="twoCell">{}{}<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="{}" name="Figure {}"{descr}/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="{}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:twoCellAnchor>"#,
+                corner("from", x, PIC_TOP),
+                corner("to", x + w, PIC_TOP + h),
+                self.count + 1,
+                self.count,
+                Media::rid(&f.hash)
+            ));
+            self.media.add(f);
+            x += slot(w);
+        }
+    }
+
+    fn xml(&self) -> String {
+        format!(
+            r#"{XML_DECL}<xdr:wsDr xmlns:xdr="{NS_DRAWING}" xmlns:a="{NS_A}" xmlns:r="{NS_REL}">{}</xdr:wsDr>"#,
+            self.anchors
+        )
+    }
+}
+
+// ------------------------------------------------------------------ Worksheets and package
+
+fn sheet_xml(
+    questions: &[Question],
+    langs: Langs,
+    first: bool,
+    has_drawing: bool,
+    cut: &mut bool,
+) -> String {
     let mut s = String::new();
     s.push_str(XML_DECL);
     s.push_str(&format!(r#"<worksheet xmlns="{NS_MAIN}">"#));
@@ -358,16 +503,21 @@ fn sheet_xml(questions: &[Question], langs: Langs, first: bool, cut: &mut bool) 
         r#"<sheetViews><sheetView{} workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft"/></sheetView></sheetViews>"#,
         if first { r#" tabSelected="1""# } else { "" }
     ));
-    s.push_str(
-        r#"<cols><col min="1" max="3" width="60" customWidth="1"/><col min="4" max="6" width="50" customWidth="1"/></cols>"#,
-    );
+    s.push_str(&format!(
+        r#"<cols><col min="1" max="3" width="{}" customWidth="1"/><col min="4" max="6" width="{}" customWidth="1"/></cols>"#,
+        COL_CHARS[0], COL_CHARS[1]
+    ));
     s.push_str("<sheetData>");
     let header: [String; 6] = HEADER.map(str::to_string);
     s.push_str(&row_xml(1, &header, cut));
     for (i, q) in questions.iter().enumerate() {
         s.push_str(&row_xml(i + 2, &question_cells_for(q, langs), cut));
     }
-    s.push_str("</sheetData></worksheet>");
+    s.push_str("</sheetData>");
+    if has_drawing {
+        s.push_str(&format!(r#"<drawing xmlns:r="{NS_REL}" r:id="rId1"/>"#));
+    }
+    s.push_str("</worksheet>");
     s
 }
 
@@ -384,17 +534,24 @@ const STYLES_XML: &str = concat!(
     r#"</styleSheet>"#
 );
 
-fn content_types(sheet_count: usize) -> String {
+/// `drawings`: per worksheet; `media`: the pictures of all of them.
+fn content_types(drawings: &[Drawing], media: &Media) -> String {
     let mut s = String::new();
     s.push_str(XML_DECL);
     s.push_str(r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">"#);
     s.push_str(r#"<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>"#);
     s.push_str(r#"<Default Extension="xml" ContentType="application/xml"/>"#);
+    s.push_str(&media.content_types());
     s.push_str(r#"<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>"#);
-    for n in 1..=sheet_count {
+    for (n, d) in (1..).zip(drawings) {
         s.push_str(&format!(
             r#"<Override PartName="/xl/worksheets/sheet{n}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>"#
         ));
+        if d.count > 0 {
+            s.push_str(&format!(
+                r#"<Override PartName="/xl/drawings/drawing{n}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>"#
+            ));
+        }
     }
     s.push_str(r#"<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>"#);
     s.push_str(r#"<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>"#);
@@ -421,7 +578,14 @@ const APP_XML: &str = concat!(
     r#"<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>Xexam</Application></Properties>"#
 );
 
-fn workbook_xml(names: &[String]) -> String {
+/// "Do not compress images in file" for this workbook: without it Excel shrinks a picture that someone puts in by hand and
+/// makes small to that small size when it saves.
+const KEEP_PICTURES: &str = concat!(
+    r#"<extLst><ext uri="{79F54976-1DA5-4618-B147-4CDE4B953A38}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">"#,
+    r#"<x14:workbookPr defaultImageDpi="32767"/></ext></extLst>"#
+);
+
+fn workbook_xml(names: &[String], has_pictures: bool) -> String {
     let mut s = format!(
         r#"{XML_DECL}<workbook xmlns="{NS_MAIN}" xmlns:r="{NS_REL}"><bookViews><workbookView/></bookViews><sheets>"#
     );
@@ -432,7 +596,11 @@ fn workbook_xml(names: &[String]) -> String {
             xml_text(name)
         ));
     }
-    s.push_str("</sheets></workbook>");
+    s.push_str("</sheets>");
+    if has_pictures {
+        s.push_str(KEEP_PICTURES);
+    }
+    s.push_str("</workbook>");
     s
 }
 
@@ -455,7 +623,8 @@ pub fn write_xlsx(bank: &ExportBank) -> Result<Vec<u8>, ExportError> {
     write_xlsx_langs(bank, Langs::ALL)
 }
 
-/// The whole workbook; the header row is always complete, the cells of unticked languages are empty.
+/// The whole workbook; the header row is always complete, the cells of unticked languages are empty (their pictures: see
+/// [`cell_figures`]). The parts for pictures are written only for a worksheet that has some.
 pub fn write_xlsx_langs(bank: &ExportBank, langs: Langs) -> Result<Vec<u8>, ExportError> {
     let mut cut = false;
     // A bank without sheets still gets one worksheet (the header row only)
@@ -473,26 +642,49 @@ pub fn write_xlsx_langs(bank: &ExportBank, langs: Langs) -> Result<Vec<u8>, Expo
             bank.sheets.iter().map(|s| s.questions.as_slice()).collect(),
         )
     };
-    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    let drawings: Vec<Drawing> = sheets.iter().map(|qs| Drawing::of(qs, langs)).collect();
+    let mut media = Media::default();
+    for d in &drawings {
+        media.0.extend(&d.media.0);
+    }
+    let mut zip = ZipWriter::new(Cursor::new(media.buffer()));
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     let mut put = |name: &str, body: &str| -> Result<(), ExportError> {
         zip.start_file(name, opts)?;
         zip.write_all(body.as_bytes())?;
         Ok(())
     };
-    put("[Content_Types].xml", &content_types(names.len()))?;
+    put("[Content_Types].xml", &content_types(&drawings, &media))?;
     put("_rels/.rels", &root_rels())?;
     put("docProps/core.xml", &core_xml(&bank.name))?;
     put("docProps/app.xml", APP_XML)?;
-    put("xl/workbook.xml", &workbook_xml(&names))?;
+    put("xl/workbook.xml", &workbook_xml(&names, !media.is_empty()))?;
     put("xl/_rels/workbook.xml.rels", &workbook_rels(names.len()))?;
     put("xl/styles.xml", STYLES_XML)?;
-    for (i, questions) in sheets.iter().enumerate() {
+    for (i, (questions, d)) in sheets.iter().zip(&drawings).enumerate() {
+        let n = i + 1;
         put(
-            &format!("xl/worksheets/sheet{}.xml", i + 1),
-            &sheet_xml(questions, langs, i == 0, &mut cut),
+            &format!("xl/worksheets/sheet{n}.xml"),
+            &sheet_xml(questions, langs, i == 0, d.count > 0, &mut cut),
         )?;
+        if d.count > 0 {
+            put(
+                &format!("xl/worksheets/_rels/sheet{n}.xml.rels"),
+                &format!(
+                    r#"{XML_DECL}<Relationships xmlns="{NS_PKG_REL}"><Relationship Id="rId1" Type="{NS_REL}/drawing" Target="../drawings/drawing{n}.xml"/></Relationships>"#
+                ),
+            )?;
+            put(&format!("xl/drawings/drawing{n}.xml"), &d.xml())?;
+            put(
+                &format!("xl/drawings/_rels/drawing{n}.xml.rels"),
+                &format!(
+                    r#"{XML_DECL}<Relationships xmlns="{NS_PKG_REL}">{}</Relationships>"#,
+                    d.media.relationships("../media")
+                ),
+            )?;
+        }
     }
+    media.write(&mut zip, "xl/media")?;
     if cut {
         tracing::warn!(
             "bank {:?}: a cell is longer than {MAX_CELL_UNITS} characters and was cut in the Excel download",

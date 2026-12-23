@@ -172,6 +172,7 @@ pub fn dummy_question(i: usize) -> Question {
         mnemonic: String::new(),
         note: String::new(),
         explain: None,
+        figures: Vec::new(),
         id: format!("id{i}"),
         sheet: "s".into(),
         row: i as i64,
@@ -186,6 +187,8 @@ pub fn workbook(n: usize) -> ParsedWorkbook {
             usable: n as i64,
             skipped: vec![],
             warnings: vec![],
+            figures: [0; 6],
+            figure_notes: Vec::new(),
         }],
         questions: (0..n).map(dummy_question).collect(),
     }

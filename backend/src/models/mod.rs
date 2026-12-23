@@ -121,6 +121,10 @@ pub struct Question {
     /// Six-column layout only: the explanation / memory aid / note of each language (see [`Explain`]).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub explain: Option<Explain>,
+    /// v3.7: the pictures of the question and its explanation (see [`Figure`]); left out of the JSON when there is none, so a
+    /// question without pictures stays byte-identical to v3.6.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub figures: Vec<Figure>,
     // -- The following three exist only in memory / in the outgoing output; they are not written into data when stored --
     #[serde(default)]
     pub id: String,
@@ -142,6 +146,65 @@ impl Question {
     }
 }
 
+/// The bytes of a picture, kept only between the parser and the import (never part of any JSON).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FigureData {
+    pub mime: &'static str,
+    pub bytes: Vec<u8>,
+}
+
+/// The three picture types that are stored and served; any other stored text is no picture.
+pub fn figure_mime(stored: &str) -> Option<&'static str> {
+    ["image/png", "image/jpeg", "image/gif"]
+        .into_iter()
+        .find(|m| *m == stored)
+}
+
+/// v3.7: one picture of a question: `{"at": "stem"|"explain", "lang": "en"|"zh"|"ja", "hash", "w", "h"[, "alt"]}`. The bytes
+/// are in `bank_figures` under the bank and the hash.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Figure {
+    pub at: String,
+    pub lang: String,
+    pub hash: String,
+    pub w: u32,
+    pub h: u32,
+    #[serde(skip_serializing_if = "String::is_empty", default)]
+    pub alt: String,
+    /// Present after parsing and in a bank read for a download; shared, so cloning a question copies no bytes
+    #[serde(skip)]
+    pub data: Option<std::sync::Arc<FigureData>>,
+}
+
+/// v3.7: a picture that was not imported, or was imported but deserves a look: the cell ("E12", "" = none) and a code (the
+/// texts are the frontend's and, for the `import` command, `main.rs`'s).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FigureNote {
+    pub cell: String,
+    pub code: String,
+    /// `small`: the width in pixels
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub w: Option<u32>,
+}
+
+impl FigureNote {
+    pub fn new(cell: String, code: &str, w: Option<u32>) -> Self {
+        Self {
+            cell,
+            code: code.to_string(),
+            w,
+        }
+    }
+    /// Whether the picture was imported all the same (the note only asks for a look)
+    pub fn used(&self) -> bool {
+        matches!(self.code.as_str(), "small" | "cropped" | "several")
+    }
+}
+
+fn no_figures(n: &[i64; 6]) -> bool {
+    n.iter().all(|x| *x == 0)
+}
+
 /// Statistics for one sheet at parse time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkippedRow {
@@ -159,6 +222,12 @@ pub struct ParsedSheet {
     /// English one). Same shape as `skipped`; left out of the JSON when empty, so older outputs stay byte-identical.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub warnings: Vec<SkippedRow>,
+    /// v3.7: how many pictures are used, per column A-F; left out when there is none
+    #[serde(skip_serializing_if = "no_figures", default)]
+    pub figures: [i64; 6],
+    /// v3.7: the pictures that were not imported first, then the ones to look at
+    #[serde(skip_serializing_if = "Vec::is_empty", default, rename = "figureNotes")]
+    pub figure_notes: Vec<FigureNote>,
 }
 
 /// Parse result for the whole workbook.

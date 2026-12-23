@@ -40,7 +40,8 @@ pub struct Config {
     pub push_subject: Option<String>,
 }
 
-pub const MAX_UPLOAD: usize = 20 * 1024 * 1024;
+/// Largest workbook, in bytes (v3.7: 80 MiB, before 20). Nginx has the same limit on this route.
+pub const MAX_UPLOAD: usize = 80 * 1024 * 1024;
 pub const MAX_JSON: usize = 1_000_000;
 pub const PENDING_TTL_SECS: u64 = 30 * 60;
 pub const SKIP_SHOWN: usize = 30;

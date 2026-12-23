@@ -92,6 +92,25 @@ impl<'a> Package<'a> {
         Ok(buf)
     }
 
+    /// v3.7: reads a member of at most `max` bytes (pictures); nothing beyond the limit is unpacked.
+    pub(super) fn read_capped(&mut self, name: &str, max: u64) -> Result<Vec<u8>, ReadError> {
+        let idx = self
+            .archive
+            .index_for_name_raw(name.as_bytes())
+            .ok_or(ReadError::Missing)?;
+        let f = self.archive.by_index(idx).map_err(|_| ReadError::Corrupt)?;
+        let mut buf = Vec::new();
+        f.take(max + 1)
+            .read_to_end(&mut buf)
+            .map_err(|_| ReadError::Corrupt)?;
+        if buf.len() as u64 > max {
+            return Err(ReadError::TooBig);
+        }
+        // Many pictures are kept until the import is confirmed: give back the room `read_to_end` reserved for more
+        buf.shrink_to_fit();
+        Ok(buf)
+    }
+
     /// Reads a whole member by name (bounded).
     pub(super) fn read(&mut self, name: &str) -> Result<Vec<u8>, ReadError> {
         if !self.contains(name) {
@@ -149,6 +168,11 @@ pub(super) fn check_xlsx(data: &[u8]) -> Result<(), ImportError> {
         actual_total = actual_total.saturating_add(blob.len() as u64);
         if actual_total > MAX_TOTAL_BYTES {
             return Err(ImportError::TooBigUncompressed);
+        }
+        // v3.7: an SVG picture may carry a DOCTYPE. It is never served, and `xml::parse_until` refuses every DOCTYPE itself
+        // should a crafted relationship name it as a sheet or drawing
+        if lower.starts_with("xl/media/") && !is_xml_part {
+            continue;
         }
         if xml::looks_like_xml(&blob) && xml::contains_dtd(&blob) {
             return Err(ImportError::EntityDeclaration);

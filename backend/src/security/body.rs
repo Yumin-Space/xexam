@@ -52,11 +52,13 @@ pub async fn read_limited(
             return Err(BodyError::TooLarge);
         }
     }
+    // The declared length (at most the limit) is reserved at once: growing step by step would copy a large upload several
+    // times and hold up to twice its size. Memory that no byte arrives for is never touched
     let mut buf: Vec<u8> = Vec::with_capacity(
         declared
             .and_then(|n| usize::try_from(n).ok())
             .unwrap_or(0)
-            .min(64 * 1024),
+            .min(limit),
     );
     loop {
         match body.frame().await {

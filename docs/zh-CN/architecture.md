@@ -11,7 +11,7 @@
 flowchart TB
     U["浏览器<br/>（电脑 / iPhone Safari）"] -->|"HTTP / HTTPS"| N
     subgraph pub["唯一对外的容器"]
-        N["xexam-frontend（Nginx）<br/>· 前端静态文件（构建时放进镜像）<br/>· /api/ 和 /api/ai/ 反向代理<br/>· 20 MB 上限、安全头、限流、超时"]
+        N["xexam-frontend（Nginx）<br/>· 前端静态文件（构建时放进镜像）<br/>· /api/ 和 /api/ai/ 反向代理<br/>· 上传上限（Excel 80 MB，AI 导入 20 MB）、安全头、限流、超时"]
     end
     subgraph priv["Docker 私有网络 internal（internal: true，不发布端口，不能访问互联网）"]
         B["backend（xexam-backend，Rust / Axum）<br/>· REST API、登录和会话<br/>· XLSX 解析<br/>· 导入流程（预览 → 确认）<br/>· Host / Origin 守卫<br/>· AI 认证步骤和 /internal/ai/*（v0.9：还有学习数据路由）<br/>· 系统日志（内存里）"]
@@ -79,9 +79,9 @@ backend/        Rust（Axum 0.8 + Tokio + rusqlite），工具链固定为 1.99.
   src/services/   每个用户各自的待确认导入（PendingStore）及共用的内存额度、解析引擎接口、导入流程
   src/parser/     .xlsx 解析：ZIP 防护、XML、题目识别（六列格式；三列和四列格式只用来把它们认出来并拒绝）、
                   题目 id
-  src/database/   schema（v1 原文 + v2 到 v13 的新增）、日志模式（journal.rs）、Store、旧的 progress.json、时间戳
+  src/database/   schema（v1 原文 + v2 到 v14 的新增）、日志模式（journal.rs）、Store、旧的 progress.json、时间戳
     store/          题库（谁能看、所有者）、记录、设置、用户（账户、会话、AI+）、study（v0.9：AI 服务能读到的
-                    一道题或一条记录的内容）、migrate（v1 → v13、备份、修正）
+                    一道题或一条记录的内容）、migrate（v1 → v14、备份、修正）
   src/models/     共用类型：题目、导入目标、Viewer 和 BankScope
   src/logs.rs     系统日志：环形缓冲区、tracing 层、BurstLog
   src/security/   Host / Origin 判断、限长读取请求体、令牌
@@ -137,6 +137,16 @@ backend/src/database/store/  devices、push（订阅、发件箱、暂存会话�
 ai-service/src/push/     allow、client（带 DNS 检查的 HTTPS 客户端）、worker（投递员循环）
 ```
 
+v3.7 新增了图片相关的文件：
+
+```
+backend/src/parser/figures.rs         哪张图属于哪个单元格、各种上限、预览里的说明；从不解码像素
+backend/src/export/                   两种下载都会写入图片（共用部分在 mod.rs）
+frontend/src/domain/figures.ts        哪种语言显示哪几张图，以及全屏查看的计算
+frontend/src/components/figure.ts     页面上的图片和全屏查看（styles/figure.css）
+tools/phone-walk/                     checks_v37.py、seed_pictures.py（虚构的图）
+```
+
 ## 3. 数据模型（v0.9）
 
 完整的表说明见 [database.md](database.md)。背后的思路：
@@ -157,6 +167,7 @@ ai-service/src/push/     allow、client（带 DNS 检查的 HTTPS 客户端）�
 - **限定在题库内的 id。** 其他每个题库都用 `sha1("xexam-bank:{bank_id}\n{解析器 id}")` 的前 12 位十六进制数字保存题目。所以同一份工作簿可以导入两次，成为两个独立的题库，它们的 id 和学习数据永远不会混在一起。题库 id 永远不会重复使用。
 - **所有者。** 每个题库都有一个所有者：把它作为新题库导入的用户。v0.7 之前的题库，以及没有登录用户时新建的题库（命令行的 `import`），属于第一个管理员。删除一个用户时，他拥有的题库转到删除他的那位管理员名下。
 - **一种格式。** 从 v0.7 起只能导入六列格式（A–C 是英语、中文和日语的题目，D–F 是它们的答案和解析）。以英语为准：题型、选项、题目的身份和答案都来自 A 列和 D 列，题目里保存每种语言的解析（`lang`、`ja`、`explain`，见 [database.md](database.md) 第 4.7 节）。*（v3.5）* Excel 在单元格文字里写的转义（回车写成 `_x000D_`，`_` 写成 `_x005F_`）会还原成原来的字符（AI 文件导入也一样）；下载 Excel 时，看起来像这种转义的文字会被转义。解析器仍然能认出以前版本的三列和四列格式，这样上传、导入确认和命令行的 `import` 就能在暂存或写入任何东西之前拒绝它们（`services::check_layout`，400）。以前从这些格式导入的题在每次启动时都会被下架（`Store::retire_old_layout_questions`，见 [database.md](database.md) 第 4.2 节）；题库和它们的学习数据保留。
+- **图片（v3.7）。** 浮在 A 到 F 列某个单元格上面的图片，属于那一行的题目或解析。解析器找出单元格和图片大小，导入时每个题库里不同的图各存一份（`bank_figures`），题目里只留一个引用。`GET /api/bank` 从不带图片：页面从 `GET /api/figure` 逐张加载，权限规则和题库一样；图片大小事先就知道，位置先留好，所以页面不会跳动。解析的图只和解析文字一起放到页面上，所以考试中不会出现。
 - 删除题库会删掉它的题目、导入记录、谁能看到它的设置以及题库本身。只有明确要求时才删除它的学习数据（`withRecords`，确认对话框里一个默认不勾选的复选框）：管理员删除所有用户的，可管理题库的用户只删除自己的。
 
 ### 谁能看到和管理哪个题库：Viewer 和 BankScope
@@ -240,9 +251,9 @@ flowchart LR
 |---|---|
 | rusqlite 是同步的 | 一个连接放在 `Arc<Mutex<Connection>>` 后面；数据库调用在 `spawn_blocking` 里运行，锁从不跨 `.await` 持有。这和旧版的「一个连接 + RLock」一一对应 |
 | 日志模式 | 从 v0.7 起是 WAL 加 `synchronous=FULL`（`database/journal.rs`）；`XEXAM_SQLITE_JOURNAL=delete` 保留以前的回滚日志。SQLite 拒绝的模式记为警告，从不当成错误。启动时记一次实际生效的模式；平稳关闭时执行 `wal_checkpoint(TRUNCATE)`。见 [database.md](database.md) 第 2.1 节 |
-| 请求体上限 | 一个手写的流式读取器：边读边数真实的字节数，一超过 20 MiB 就返回 413，**不信任 `Content-Length`**（分块上传也一样） |
+| 请求体上限 | 一个手写的流式读取器：边读边数真实的字节数，一超过上限（上传 Excel 从 v3.7 起是 80 MiB，以前是 20）就返回 413，**不信任 `Content-Length`**（分块上传也一样） |
 | 解析会不会卡住服务？ | 解析在阻塞线程上运行，带一个协作式的截止时间（`XEXAM_PARSE_TIMEOUT_SECS`，默认 30 秒；到时解析器自己停下），同一时间最多 2 个解析；ZIP 条目数、解压后的大小、XML 深度 / 节点数 / 每个元素的属性数、单元格总数和总字节数都有上限；共享字符串只存一份 |
-| 待确认的导入 | 预览只保存在内存里，从不写进数据库。**每个上传的用户都有自己的槽位**（按用户 id）：一个可管理题库的用户的上传，永远不会替换、确认或取消别的用户的预览。所有槽位共用一个 **128 MiB** 的内存额度（按解析出的题目估算）：暂存一次上传时，总量超过额度就丢掉别的用户最早的预览，他们确认时会提示预览已过期，和超过 30 分钟一样。最新的上传总会保留 |
+| 待确认的导入 | 预览只保存在内存里，从不写进数据库。**每个上传的用户都有自己的槽位**（按用户 id）：一个可管理题库的用户的上传，永远不会替换、确认或取消别的用户的预览。所有槽位共用一个 **192 MiB** 的内存额度（v3.7 之前是 128；按解析出的题目和图片估算）：暂存一次上传时，总量超过额度就丢掉别的用户最早的预览，他们确认时会提示预览已过期，和超过 30 分钟一样。最新的上传总会保留 |
 | 导入的原子性 | 确认时执行 `BEGIN IMMEDIATE … COMMIT`，失败就整体回滚；所有者检查也在这个事务里；确认码只能用一次，128 位随机，按常量时间比较；同时到达好几个确认时，只有一个能成功 |
 | 提交被打断 | 导入的提交是一个单独的任务，即使客户端断开也会完成；`docker stop` 最多等 15 秒，后端在 8 秒内平稳关闭 |
 | schema 升级 | 后端打开一个有数据的旧 schema 数据库时，先用 `VACUUM INTO` 往 `xexam.db` 旁边的 `backups/` 写一份副本，再在一个事务里迁移，之后才切换到 WAL。副本写不出来就不启动。打开一个已经是最新的数据库什么都不写（见 [database.md](database.md) 第 6 节） |
@@ -294,7 +305,7 @@ AI 对话、AI 记忆和 AI 设置由第三个容器 `xexam-ai-service`（镜像
 - **没有任何 SQLite 文件会被两个容器同时打开。** `xexam_backend_data`（里面是 `xexam.db`）只挂载到后端，`xexam_ai_data`（里面是 `xexam-ai.db` 和密钥文件 `secret.key`）只挂载到 `xexam-ai-service`。前端不挂载任何卷。
 - **ai-service 只通过后端的 API 访问主程序的数据**：带令牌的路由 `/internal/ai/introspect`、`/internal/ai/users`、`/internal/ai/log` 和 `/internal/ai/heartbeat`（某个会话属于谁、有哪些用户、谁有 AI+ 功能，它要写进系统日志的行，以及它自己的状态），从 v0.9 起还有 `/internal/ai/question`、`/internal/ai/record` 和 `/internal/ai/record-info`。这三个路由交出的是**调用者能看到的一道题，或者调用者自己的一条记录，而且只在带着调用者的有效会话来问时才交**：后端把会话绑定到用户，对另一个用户的会话、用户看不到的题库里的题、或不是调用者自己的记录，一律不回答（这几种情况都是同一个「未找到」）。它仍然不会自己去读题库、记录或设置，也不会拿到这三种投影之外的东西（见下面的「AI+ 学习帮助」一节）。
 - **后端只通过 ai-service 的 API 访问 AI 数据**，而在 v0.8 里它从不这样做：它根本不调用 ai-service。心跳是反方向的（ai-service 告诉后端，见下文）；后端对 AI 所知的，只是它收到的最后一次报告，而且只保存在内存里。
-- **每个数据库只由它自己的服务迁移**：后端迁移 `xexam.db`（v3.1 起是 schema 13），ai-service 创建并打开 `xexam-ai.db`（v2.1 起是 schema 11，见 [database.md](database.md) 第 8 节）。
+- **每个数据库只由它自己的服务迁移**：后端迁移 `xexam.db`（v3.7 起是 schema 14），ai-service 创建并打开 `xexam-ai.db`（v2.1 起是 schema 11，见 [database.md](database.md) 第 8 节）。
 - **唯一共用的卷 `xexam_ai_auth` 里只有一个文件 `internal.token`**，从不放数据库。后端写入它；ai-service 以只读方式挂载它。
 
 所以 `xexam_backend_data` 的备份里没有 AI 机密，也没有对话；`xexam_ai_data` 的备份里没有题库、密码或学习记录。
@@ -559,7 +570,7 @@ sequenceDiagram
     participant D as SQLite
     Y->>F: 选一个 .xlsx 文件和目标（新题库或你管理的题库）
     F->>N: POST /api/upload（原始字节，X-Bank-Target：new 或题库 id）
-    N->>B: 转发（Host 原样，超过 20 MB 的在这里得到 413）
+    N->>B: 转发（Host 原样，超过 80 MB 的在这里得到 413）
     B->>B: 守卫 · 可管理题库权限 · 你能更新这个目标吗 · 检查内容 · 解析 · 和目标题库比对
     B-->>F: 预览 + 一次性确认码，放在你自己的槽位里（不写数据库）
     F-->>Y: 新增 / 更新 / 下架 / 恢复 / 读不出来的行，以及提醒

@@ -22,6 +22,6 @@ export const deleteBank = (id: number, withRecords: boolean): Promise<BankDelete
 export const deleteSheets = (id: number, sheets: readonly string[], withRecords: boolean): Promise<BankDeleted> =>
   postJson<BankDeleted>('/api/banks/sheets/delete', { id, sheets, withRecords, slim: true });
 
-/** v1.6: one bank as .xlsx (import format) or .docx (for reading). Default time limit 120 s. v1.9: `langs` = the ticked languages (missing = all three). */
+/** v1.6: one bank as .xlsx (import format) or .docx (for reading). v3.7: the page waits up to 10 minutes, a bank with pictures can be 80 MB. v1.9: `langs` = the ticked languages (missing = all three). */
 export const downloadBank = (id: number, format: DownloadFormat, langs?: readonly DownloadLang[]): Promise<FileDownload> =>
-  getFile(downloadPath(id, format, langs), { timeoutMs: 120_000 });
+  getFile(downloadPath(id, format, langs), { timeoutMs: 600_000 });

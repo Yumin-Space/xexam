@@ -4,6 +4,9 @@
 export type Shape = { d: string } | { cx: number; cy: number; r: number } | { x: number; y: number; w: number; h: number; rx: number };
 
 export const MINI = {
+  /** v3.7, a magnifier with a plus: enlarge a picture */
+  zoom: [{ cx: 7, cy: 7, r: 4.6 }, { d: 'M10.4 10.4 14 14' }, { d: 'M7 5v4' }, { d: 'M5 7h4' }],
+  minus: [{ d: 'M3 8h10' }],
   /** A phone and a monitor: devices (User management, Settings) */
   devices: [{ x: 9.5, y: 5.5, w: 5, h: 8.5, rx: 1.2 }, { d: 'M11.5 3.5V3a1 1 0 0 0-1-1H2.5a1 1 0 0 0-1 1v6.5a1 1 0 0 0 1 1H7.5' }, { d: 'M4.5 13.5h3' }, { d: 'M6 10.5v3' }],
   /** A bell: notifications */

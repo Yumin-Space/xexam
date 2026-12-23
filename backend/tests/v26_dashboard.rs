@@ -198,6 +198,7 @@ fn sample_question(stem: &str) -> Question {
         mnemonic: String::new(),
         note: String::new(),
         explain: None,
+        figures: Vec::new(),
         id: String::new(),
         sheet: String::new(),
         row: 0,

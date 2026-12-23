@@ -270,6 +270,7 @@ fn six(stem: &str) -> Question {
             }),
             ja: None,
         }),
+        figures: Vec::new(),
         id: String::new(),
         sheet: "SHEET-NEVER-SENT".into(),
         row: 9,

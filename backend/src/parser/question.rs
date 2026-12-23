@@ -777,6 +777,7 @@ pub fn parse_question_with_english(
         mnemonic: secs.mnemonic.unwrap_or_default(),
         note,
         explain: None,
+        figures: Vec::new(),
         sheet: sheet.to_string(),
         row,
     }))
@@ -1129,6 +1130,7 @@ pub fn parse_six_columns(
         mnemonic,
         note,
         explain: Some(explain),
+        figures: Vec::new(),
         sheet: sheet.to_string(),
         row,
     };

@@ -30,6 +30,9 @@
 //!   since schema 11 the nine tables are rebuilt with foreign keys (`ON DELETE NO ACTION`), the legacy `stats` / `settings` tables
 //!   are dropped and every delete path stays child-first.
 //!
+//! - Schema v14 (v3.7): the pictures of a bank's questions (`bank_figures`). The question JSON names them by their hash; an import
+//!   and a sheet deletion drop the ones no question of the bank names any more ([`drop_unused_figures`]).
+//!
 //! Submodules (they extend `impl Store`): `migrate` (v1 → … → v11, backups, fix-ups), `banks` (bank list, delete,
 //! import targets, bank-scoped ids, viewers), `records` (exam records and their per-question detail), `settings`, `users`
 //! (accounts, sessions, the users the AI service asks about).
@@ -39,10 +42,11 @@ use super::pyjson;
 use super::schema::SCHEMA;
 use super::timefmt::{Clock, SystemClock};
 use super::{HISTORY_LIMIT, MASTER_STREAK, RECORD_RETENTION};
+use crate::config::SKIP_SHOWN;
 use crate::error::DbError;
 use crate::models::{
-    is_empty_answer, Attempt, AttemptEnd, AttemptKind, AttemptResult, BankScope, ImportRecord,
-    ImportTarget, ParsedSheet, Question, SessionTag, SkippedRow, Viewer,
+    figure_mime, is_empty_answer, Attempt, AttemptEnd, AttemptKind, AttemptResult, BankScope,
+    FigureNote, ImportRecord, ImportTarget, ParsedSheet, Question, SessionTag, SkippedRow, Viewer,
 };
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::de::Error as _;
@@ -375,6 +379,9 @@ struct SheetAgg {
     updated: i64,
     removed: i64,
     restored: i64,
+    /// v3.7: pictures used per column A-F, and the notes about pictures (see [`ParsedSheet`])
+    figures: [i64; 6],
+    figure_notes: Vec<FigureNote>,
 }
 
 impl SheetAgg {
@@ -389,6 +396,8 @@ impl SheetAgg {
             updated: 0,
             removed: 0,
             restored: 0,
+            figures: [0; 6],
+            figure_notes: Vec::new(),
         }
     }
     fn to_value(&self) -> Result<Value, DbError> {
@@ -411,6 +420,23 @@ impl SheetAgg {
                 );
             }
         }
+        // v3.7: likewise only for sheets with pictures. The list is cut here, so no answer carries thousands of notes
+        if let Value::Object(m) = &mut v {
+            if self.figures.iter().any(|n| *n > 0) {
+                m.insert("figures".to_string(), json!(self.figures));
+            }
+            if !self.figure_notes.is_empty() {
+                let shown = &self.figure_notes[..self.figure_notes.len().min(SKIP_SHOWN)];
+                m.insert("figureNotes".to_string(), serde_json::to_value(shown)?);
+                let more = self.figure_notes.len() - shown.len();
+                if more > 0 {
+                    m.insert("figureNotesMore".to_string(), Value::from(more));
+                    // The list no longer tells how many pictures are left out, so the number is said
+                    let refused = self.figure_notes.iter().filter(|n| !n.used()).count();
+                    m.insert("figureNotesRefused".to_string(), Value::from(refused));
+                }
+            }
+        }
         Ok(v)
     }
 }
@@ -429,6 +455,8 @@ impl Aggregator {
         for s in sheets {
             let mut agg = SheetAgg::new(&s.name, s.total, s.usable, s.skipped.clone());
             agg.warnings.clone_from(&s.warnings);
+            agg.figures = s.figures;
+            agg.figure_notes.clone_from(&s.figure_notes);
             match a.pos.get(&s.name).copied() {
                 Some(i) => {
                     if let Some(slot) = a.aggs.get_mut(i) {
@@ -599,7 +627,45 @@ fn compute_plan(
             m.insert("warnings".to_string(), Value::from(warnings));
         }
     }
+    // v3.7, each only when not zero
+    if let Value::Object(m) = &mut json {
+        let figures = questions.iter().map(|q| len_i64(q.figures.len())).sum();
+        let lost = figures_lost(questions, |id| {
+            index
+                .get(id)
+                .and_then(|&i| rows.get(i))
+                .filter(|r| r.active)
+        })?;
+        for (key, n) in [("figures", figures), ("figuresLost", lost)] {
+            if n > 0 {
+                m.insert(key.to_string(), Value::from(n));
+            }
+        }
+    }
     Ok(PlanOut { json, ..out })
+}
+
+/// How many active questions of the bank lose all pictures of a side in a language (so a file with one language left of three is
+/// noticed too). A question missing from the file is not counted: it is retired and keeps its pictures.
+fn figures_lost<'a>(
+    questions: &[Question],
+    stored: impl Fn(&str) -> Option<&'a StoredQuestion>,
+) -> Result<i64, DbError> {
+    let mut lost = 0;
+    for q in questions {
+        let Some(r) = stored(&q.id).filter(|r| r.data.contains("\"figures\"")) else {
+            continue;
+        };
+        let data = parse_data(&r.data)?;
+        let had = data.get("figures").and_then(Value::as_array);
+        let gone = had.into_iter().flatten().any(|f| {
+            !q.figures
+                .iter()
+                .any(|new| f["at"] == new.at && f["lang"] == new.lang)
+        });
+        lost += i64::from(gone);
+    }
+    Ok(lost)
 }
 
 /// The write part of an import into bank `bank_id` (inside the caller's transaction). `questions` carry the bank's ids.
@@ -654,11 +720,44 @@ fn write_import(
             down.execute(params![len_i64(base + i), t, qid])?;
         }
     }
+    write_figures(c, bank_id, questions, t)?;
     c.execute(
         "INSERT INTO imports(at, filename, added, updated, removed, restored, skipped, total, bank_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
         params![t, filename, plan.added, plan.updated, plan.removed, plan.restored, plan.skipped, len_i64(questions.len()), bank_id],
     )?;
     Ok(plan.json)
+}
+
+/// v3.7: the pictures no question of the bank names any more go first (so their pages are used again), then the new ones come.
+/// Retired questions count too. A row whose data is not valid JSON names nothing instead of failing the import.
+/// Neither does an entry without a hash (`NOT IN` a list with NULL would keep every picture).
+const DROP_FIGURES_SQL: &str = "DELETE FROM bank_figures WHERE bank_id=?1 AND hash NOT IN (\
+    SELECT f.hash FROM (\
+    SELECT CASE WHEN j.type='object' THEN json_extract(j.value, '$.hash') END hash FROM questions q, \
+    json_each(CASE WHEN json_valid(q.data) THEN q.data ELSE '{}' END, '$.figures') j \
+    WHERE q.bank_id=?1) f WHERE f.hash IS NOT NULL)";
+
+pub(super) fn drop_unused_figures(c: &Connection, bank_id: i64) -> Result<(), DbError> {
+    c.execute(DROP_FIGURES_SQL, params![bank_id])?;
+    Ok(())
+}
+
+fn write_figures(
+    c: &Connection,
+    bank_id: i64,
+    questions: &[Question],
+    t: &str,
+) -> Result<(), DbError> {
+    drop_unused_figures(c, bank_id)?;
+    let mut st = c.prepare(
+        "INSERT OR IGNORE INTO bank_figures(bank_id, hash, mime, width, height, added_at, bytes) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+    )?;
+    for f in questions.iter().flat_map(|q| &q.figures) {
+        if let Some(d) = &f.data {
+            st.execute(params![bank_id, f.hash, d.mime, f.w, f.h, t, d.bytes])?;
+        }
+    }
+    Ok(())
 }
 
 fn last_import(conn: &Connection, scope: &BankScope) -> Result<Option<ImportRecord>, DbError> {
@@ -780,6 +879,23 @@ fn progress_from(conn: &Connection, user: i64, scope: &BankScope) -> Result<Valu
 }
 
 impl Store {
+    /// v3.7: one picture of a bank: its type (one of the three of [`figure_mime`]) and bytes.
+    pub fn figure(
+        &self,
+        bank: i64,
+        hash: &str,
+    ) -> Result<Option<(&'static str, Vec<u8>)>, DbError> {
+        let g = self.lock();
+        let found = g
+            .query_row(
+                "SELECT mime, bytes FROM bank_figures WHERE bank_id=?1 AND hash=?2",
+                params![bank, hash],
+                |r| Ok((r.get::<_, String>(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(found.and_then(|(mime, bytes)| Some((figure_mime(&mime)?, bytes))))
+    }
+
     /// Opens (creating it if needed) the database and creates the tables. Timestamps use the system local time (honoring `TZ`).
     ///
     /// A schema-v1 database (v0.4 and older) is migrated to schema v2 once: if it holds any data, a consistent copy is first written
@@ -1735,6 +1851,7 @@ mod tests {
             mnemonic: String::new(),
             note: String::new(),
             explain: None,
+            figures: Vec::new(),
             id: id.to_string(),
             sheet: sheet.to_string(),
             row,
@@ -1748,6 +1865,8 @@ mod tests {
             usable,
             skipped: vec![],
             warnings: vec![],
+            figures: [0; 6],
+            figure_notes: Vec::new(),
         }
     }
 

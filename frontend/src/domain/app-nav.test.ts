@@ -170,6 +170,8 @@ test('quizBackSteps: back over a quiz entry this page load pushed from the targe
   assert.equal(quizBackSteps(m, '#/study', 'doc1'), 1);
   assert.equal(quizBackSteps(quizMark('#/study?x=1', 'doc1'), '#/study/', 'doc1'), 1); // the same route
   assert.equal(quizBackSteps({ ...m, qzSheet: true }, '#/study', 'doc1'), 2); // the answer sheet's entry on top
+  assert.equal(quizBackSteps({ ...m, figView: true }, '#/study', 'doc1'), 2); // v3.7: a full-screen picture's entry on top
+  assert.equal(quizBackSteps({ ...m, qzSheet: true, figView: true }, '#/study', 'doc1'), 3);
   assert.equal(quizBackSteps(quizMark('#/result', 'doc1'), '#/result', 'doc1'), 1);
   assert.equal(quizBackSteps(quizMark('#/result', 'doc1'), '#/study', 'doc1'), 0);
   assert.equal(quizBackSteps(quizMark('', 'doc1'), '#/study', 'doc1'), 0); // pushed from Home

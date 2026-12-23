@@ -4,7 +4,7 @@
 
 > The database is SQLite, **a single file, `xexam.db`**. The Rust backend started from the old Python version's database: the original table definitions (schema v1) were kept character for character, and every later schema only added to them (new tables and new columns); schema 11 also rebuilt nine tables with foreign keys. An existing database is migrated automatically at the first start of a newer version, after a backup copy is written (section 6). Since v0.7 the database runs in **WAL mode** (section 2). The schema number is stored in `meta` (`schema`); the table below says which version brought which schema.
 > Since v0.8 ai-service has a **second, separate database**, `xexam-ai.db`, in its own volume (section 8); its schema is **11** since v2.1. The two services never open each other's database.
-> Evidence: [audit/database.md](../zh-CN/history/audit/database.md); golden tests: `backend/tests/db_golden.rs` (run against `tests/baseline/fixtures/sample.db`, built by the old Python implementation, and the committed snapshots). The migrations and their backups are tested in `backend/tests/v05_banks_records_settings.rs` (v2), `v06_users_and_sign_in.rs` (v3), `v065_bank_access_and_practice.rs` (v4), `v07_bank_access_and_layouts.rs` (the bank access of v4, the conversion of pre-release databases, the retirement of old-layout questions), `v07_wal_and_logs.rs` (WAL mode), `v08_ai_link.rs` (v5), `v09_ai_study.rs` (v6, the study routes of the backend), `v20_db.rs` (v11, the clean-up, and every older schema ending at 13) and `v31_migrate.rs` (v13); the AI database in `ai-service/tests/` (`v09_store.rs` for schema 3, `v20_schema.rs` for schema 10) and the unit tests of `ai-service/src/store/`. **Every diagram in sections 3, 8.2 and 9 is checked against a fresh database by `backend/tests/docs_diagrams.rs` and `ai-service/tests/docs_diagrams.rs`** (tables, columns, types, primary and foreign keys, and the same in all three languages), so a diagram cannot drift from the code.
+> Evidence: [audit/database.md](../zh-CN/history/audit/database.md); golden tests: `backend/tests/db_golden.rs` (run against `tests/baseline/fixtures/sample.db`, built by the old Python implementation, and the committed snapshots). The migrations and their backups are tested in `backend/tests/v05_banks_records_settings.rs` (v2), `v06_users_and_sign_in.rs` (v3), `v065_bank_access_and_practice.rs` (v4), `v07_bank_access_and_layouts.rs` (the bank access of v4, the conversion of pre-release databases, the retirement of old-layout questions), `v07_wal_and_logs.rs` (WAL mode), `v08_ai_link.rs` (v5), `v09_ai_study.rs` (v6, the study routes of the backend), `v20_db.rs` (v11, the clean-up, and every older schema ending at 14), `v31_migrate.rs` (v13) and `v37_pictures.rs` (v14); the AI database in `ai-service/tests/` (`v09_store.rs` for schema 3, `v20_schema.rs` for schema 10) and the unit tests of `ai-service/src/store/`. **Every diagram in sections 3, 8.2 and 9 is checked against a fresh database by `backend/tests/docs_diagrams.rs` and `ai-service/tests/docs_diagrams.rs`** (tables, columns, types, primary and foreign keys, and the same in all three languages), so a diagram cannot drift from the code.
 
 | Schema | App version | What it added |
 |---|---|---|
@@ -21,6 +21,7 @@
 | 11 | v2.0 | clean-up: nine tables rebuilt with foreign keys, the legacy tables dropped |
 | 12 | v2.6 | the user's display name |
 | 13 | v3.1 | categories, devices, push, saved-session markers |
+| 14 | v3.7 | the pictures of questions and explanations |
 
 ## 1. Where the file lives
 
@@ -41,9 +42,9 @@ What is kept where:
 
 | Where | What |
 |---|---|
-| `xexam.db` in the volume (with `-wal` / `-shm` while running) | The question banks with their owners and questions (retired ones included), the import history, the users (password hashes only), their sessions and which banks each user sees, each user's per-question statistics (wrong-answer notebook), study records (exams and practice) with their per-question detail and, since v0.9, the key and start time of the session each was saved from, and settings (theme, interface language, auto-advance, question language) |
+| `xexam.db` in the volume (with `-wal` / `-shm` while running) | The question banks with their owners and questions (retired ones included) and, since v3.7, their pictures, the import history, the users (password hashes only), their sessions and which banks each user sees, each user's per-question statistics (wrong-answer notebook), study records (exams and practice) with their per-question detail and, since v0.9, the key and start time of the session each was saved from, and settings (theme, interface language, auto-advance, question language) |
 | `push-vapid.key` next to `xexam.db` (v3.1) | The private key of the web-push server (VAPID). Not part of the database or of its backups |
-| `backups/` in the volume | The copies of the database written before each schema migration (`xexam-schema1-…` up to `xexam-schema5-…`) |
+| `backups/` in the volume | The copies of the database written before each schema migration (`xexam-schema1-…` up to `xexam-schema13-…`) |
 | Memory of the backend only | The System log, the sign-in locks and the import previews; all of them start empty after a restart |
 | The volume `xexam_ai_auth` (v0.8) | Only `internal.token`, the token the backend and ai-service share; written by the backend, read by ai-service. No database |
 | The volume `xexam_ai_data` of ai-service (v0.8) | `xexam-ai.db` (AI settings, encrypted provider keys, safety limits, chats, memories, usage statistics; since v0.9 the chats include one chat per practice session, per exam and per record summary, with the question texts and the AI answers they hold), the key file `secret.key` and the folder `backups/` with the copies written before an AI schema upgrade (section 8) |
@@ -75,11 +76,11 @@ The backend has only **one connection**, kept behind a mutex. Database calls run
 
 ## 3. Tables
 
-Eighteen tables, drawn in five areas. Each diagram shows **every column exactly as `sqlite_master` stores it** (declared type; `PK` primary key, `FK` foreign key, `UK` unique) and is followed by a table with the keys and indexes, which a diagram cannot show (partial and unique indexes, `COLLATE NOCASE`). A table of another area that a diagram needs is drawn as an empty box. Solid lines are foreign keys (`|o--o{` = the foreign key may be NULL); dotted lines are soft links kept without a foreign key on purpose. Every table also carries `CHECK` constraints for its ranges and enumerations; the full statements are in `backend/src/database/schema.rs`. What a column list cannot say is in section 4; the history of each schema is in section 6; the relations of the whole database on one page are in section 9.1.
+Nineteen tables, drawn in five areas. Each diagram shows **every column exactly as `sqlite_master` stores it** (declared type; `PK` primary key, `FK` foreign key, `UK` unique) and is followed by a table with the keys and indexes, which a diagram cannot show (partial and unique indexes, `COLLATE NOCASE`). A table of another area that a diagram needs is drawn as an empty box. Solid lines are foreign keys (`|o--o{` = the foreign key may be NULL); dotted lines are soft links kept without a foreign key on purpose. Most tables also carry `CHECK` constraints for their ranges and enumerations; the full statements are in `backend/src/database/schema.rs`. What a column list cannot say is in section 4; the history of each schema is in section 6; the relations of the whole database on one page are in section 9.1.
 
 ### 3.1 Banks & categories
 
-A bank is one imported workbook (or one AI-generated bank); a question that leaves a workbook is retired, not deleted (section 4.2). Since v3.1 administrators group banks in one-level categories (`bank_categories`, `banks.category_id`, `banks.sort`; section 4.11).
+A bank is one imported workbook (or one AI-generated bank); a question that leaves a workbook is retired, not deleted (section 4.2). Since v3.1 administrators group banks in one-level categories (`bank_categories`, `banks.category_id`, `banks.sort`; section 4.11). Since v3.7 `bank_figures` holds the pictures of the questions and explanations (section 4.18).
 
 ```mermaid
 erDiagram
@@ -126,10 +127,20 @@ erDiagram
         INTEGER total "Active questions after the import"
         INTEGER bank_id FK "banks.id (v2)"
     }
+    bank_figures {
+        INTEGER bank_id PK,FK "banks.id (v14)"
+        TEXT hash PK "First 32 hex digits of the SHA-256 of the bytes"
+        TEXT mime "image/png, image/jpeg or image/gif"
+        INTEGER width "Pixels, as a browser shows it"
+        INTEGER height "Pixels, as a browser shows it"
+        TEXT added_at "Time of the import that brought it"
+        BLOB bytes "The picture, unchanged"
+    }
     bank_categories |o--o{ banks : "category_id"
     users |o--o{ banks : "owner_id"
     banks |o--o{ questions : "bank_id"
     banks |o--o{ imports : "bank_id"
+    banks ||--o{ bank_figures : "bank_id"
 ```
 
 | Table | Primary key and unique constraints | Foreign keys (all ON DELETE NO ACTION) | Indexes |
@@ -138,6 +149,7 @@ erDiagram
 | `banks` | PK `id` | `category_id` → `bank_categories(id)`; `owner_id` → `users(id)` | `idx_banks_category (category_id, sort)`<br>unique `idx_banks_ai_job (ai_job) WHERE ai_job IS NOT NULL`<br>`idx_banks_owner (owner_id)` |
 | `questions` | PK `id` | `bank_id` → `banks(id)` | `idx_questions_layout (bank_id, sheet, active, seq)`<br>`idx_questions_bank (bank_id, active)`<br>`idx_questions_bank_of (id, bank_id, active, seq)` |
 | `imports` | PK `id` | `bank_id` → `banks(id)` | `idx_imports_bank (bank_id)` |
+| `bank_figures` | PK `(bank_id, hash)` | `bank_id` → `banks(id)` **ON DELETE CASCADE** | — |
 
 ### 3.2 Study
 
@@ -395,7 +407,7 @@ erDiagram
 
 ### 3.6 Foreign keys and what each schema added
 
-Eighteen tables since schema 13 (thirteen before). Since schema 11 (v2.0) nine of them are declared with **foreign keys**, all written out as `ON DELETE NO ACTION` (a delete that would leave a child row behind fails; the code deletes child rows first, in the same transaction, as it always did): `sessions.user_id`, `user_stats.user_id`, `user_settings.user_id`, `user_banks.user_id`, `attempts.user_id` (nullable) and `banks.owner_id` (nullable) to `users(id)`; `attempt_items.attempt_id` to `attempts(id)`; `questions.bank_id` (nullable), `imports.bank_id` (nullable) and `user_banks.bank_id` to `banks(id)`. Deliberately **not** linked, and commented so in the table definitions: `attempt_items.question_id` and `user_stats.question_id` (a record outlives a deleted question, and banks from before v0.5 use unscoped ids), `activity_log.user_id` (the log is an audit snapshot) and `system_settings.updated_by` (a write-only audit field: a link would block deleting an administrator who once changed a site switch). The legacy tables `stats` (the per-question statistics of v0.5 and older) and `settings` (the settings of v0.5) are gone since schema 11; their rows were copied to the first administrator (`user_stats`, `user_settings`) at the v3 migration. The nine rebuilt tables are stored as `CREATE TABLE "banks" (…)` with the name in quotes, which is how SQLite records a renamed table. Schema 13 (v3.1) adds seven foreign keys, all `ON DELETE NO ACTION` as well, so a delete runs the child rows first (section 4.16): `banks.category_id` to `bank_categories(id)`, `devices.user_id` to `users(id)`, `sessions.device_id` to `devices(id)`, `push_subscriptions.device_id` to `devices(id)`, `saved_sessions.user_id` to `users(id)`, `saved_sessions.device_id` to `devices(id)` (nullable) and `push_outbox.subscription_id` to `push_subscriptions(id)`. That makes 17 foreign keys on 13 tables. `banks` and `sessions` were extended with `ALTER TABLE … ADD COLUMN`, so their stored text is the earlier text plus the added columns.
+Nineteen tables since schema 14 (eighteen at schema 13, thirteen before). Since schema 11 (v2.0) nine of them are declared with **foreign keys**, all written out as `ON DELETE NO ACTION` (a delete that would leave a child row behind fails; the code deletes child rows first, in the same transaction, as it always did): `sessions.user_id`, `user_stats.user_id`, `user_settings.user_id`, `user_banks.user_id`, `attempts.user_id` (nullable) and `banks.owner_id` (nullable) to `users(id)`; `attempt_items.attempt_id` to `attempts(id)`; `questions.bank_id` (nullable), `imports.bank_id` (nullable) and `user_banks.bank_id` to `banks(id)`. Deliberately **not** linked, and commented so in the table definitions: `attempt_items.question_id` and `user_stats.question_id` (a record outlives a deleted question, and banks from before v0.5 use unscoped ids), `activity_log.user_id` (the log is an audit snapshot) and `system_settings.updated_by` (a write-only audit field: a link would block deleting an administrator who once changed a site switch). The legacy tables `stats` (the per-question statistics of v0.5 and older) and `settings` (the settings of v0.5) are gone since schema 11; their rows were copied to the first administrator (`user_stats`, `user_settings`) at the v3 migration. The nine rebuilt tables are stored as `CREATE TABLE "banks" (…)` with the name in quotes, which is how SQLite records a renamed table. Schema 13 (v3.1) adds seven foreign keys, all `ON DELETE NO ACTION` as well, so a delete runs the child rows first (section 4.16): `banks.category_id` to `bank_categories(id)`, `devices.user_id` to `users(id)`, `sessions.device_id` to `devices(id)`, `push_subscriptions.device_id` to `devices(id)`, `saved_sessions.user_id` to `users(id)`, `saved_sessions.device_id` to `devices(id)` (nullable) and `push_outbox.subscription_id` to `push_subscriptions(id)`. Schema 14 (v3.7) adds one with another rule: `bank_figures.bank_id` to `banks(id)` is `ON DELETE CASCADE`, the only one in this database, so that v3.6, which does not know the table, can still delete a bank with pictures after a rollback. A later step that rebuilds `banks` must therefore run with foreign keys off, as the upgrade does; otherwise dropping the old table deletes every picture. That makes 18 foreign keys on 14 tables. `banks` and `sessions` were extended with `ALTER TABLE … ADD COLUMN`, so their stored text is the earlier text plus the added columns.
 
 What each schema added:
 
@@ -408,8 +420,9 @@ What each schema added:
 - **v11** (v2.0): no new column. Nine tables rebuilt with the foreign keys above; new indexes `idx_user_stats_question (question_id)`, `idx_imports_bank (bank_id)` and the unique `idx_users_uid ON users(uid) WHERE uid <> ''`; `stats` and `settings` dropped (section 6.17).
 - **v12** (v2.6): the column `users.display_name TEXT` and the unique index `idx_users_display_name` (section 6.19).
 - **v13** (v3.1): the tables `bank_categories`, `devices`, `push_subscriptions`, `saved_sessions` and `push_outbox`; the columns `banks.category_id`, `banks.sort` and `sessions.device_id`; the indexes `idx_banks_category`, `idx_sessions_device`, `idx_saved_sessions_device`, `idx_push_outbox_sub` and `idx_push_outbox_due`; the six indexes `idx_activity_refused`, `idx_saved_sessions_remind`, `idx_activity_action_ts`, `idx_devices_cookie`, `idx_push_outbox_done` and (v3.3) `idx_questions_bank_of` (section 6.21); and `idx_questions_sheet` is dropped (section 6.21).
+- **v14** (v3.7): the table `bank_figures` (section 6.23).
 
-The v1 table-creation statements are kept in `backend/src/database/schema.rs` (`SCHEMA`) as history, with the later additions next to them (`MIGRATE_V2_TABLES`, `V2_COLUMNS`, … `MIGRATE_V4_INDEXES`, `V5_COLUMNS`, `V6_COLUMNS`, and since v2.0 `V11_REBUILDS`, the nine table definitions with their indexes). `SCHEMA` runs on a start only when the file is new or older than schema 11 (so it no longer re-creates `stats` on every open); then the upgrade chain runs. Everything uses `IF NOT EXISTS` or is checked first, so opening an up-to-date database **writes nothing** (tested: the database file together with its `-wal` file stays byte for byte the same). Because SQLite records `ALTER TABLE … ADD COLUMN` by appending the column to the stored `CREATE TABLE` text, the stored text of `users` is the v3 text plus the added columns, while the nine rebuilt tables come from the constants of `V11_REBUILDS` with a normalised column order; a new database and an upgraded one have exactly the same schema (tested in `db_golden.rs` and, from every older schema, in `v20_db.rs`). The v13 statements are `MIGRATE_V13_CATEGORIES`, `V13_BANK_COLUMNS`, `V13_BANK_INDEX`, `MIGRATE_V13_DEVICES`, `V13_SESSION_COLUMNS`, `V13_SESSION_INDEX`, `MIGRATE_V13_PUSH` and `V13_DROP_INDEXES`.
+The v1 table-creation statements are kept in `backend/src/database/schema.rs` (`SCHEMA`) as history, with the later additions next to them (`MIGRATE_V2_TABLES`, `V2_COLUMNS`, … `MIGRATE_V4_INDEXES`, `V5_COLUMNS`, `V6_COLUMNS`, and since v2.0 `V11_REBUILDS`, the nine table definitions with their indexes). `SCHEMA` runs on a start only when the file is new or older than schema 11 (so it no longer re-creates `stats` on every open); then the upgrade chain runs. Everything uses `IF NOT EXISTS` or is checked first, so opening an up-to-date database **writes nothing** (tested: the database file together with its `-wal` file stays byte for byte the same). Because SQLite records `ALTER TABLE … ADD COLUMN` by appending the column to the stored `CREATE TABLE` text, the stored text of `users` is the v3 text plus the added columns, while the nine rebuilt tables come from the constants of `V11_REBUILDS` with a normalised column order; a new database and an upgraded one have exactly the same schema (tested in `db_golden.rs` and, from every older schema, in `v20_db.rs`). The v13 statements are `MIGRATE_V13_CATEGORIES`, `V13_BANK_COLUMNS`, `V13_BANK_INDEX`, `MIGRATE_V13_DEVICES`, `V13_SESSION_COLUMNS`, `V13_SESSION_INDEX`, `MIGRATE_V13_PUSH` and `V13_DROP_INDEXES`; the v14 statement is `MIGRATE_V14_FIGURES`.
 
 ## 4. Details that decide the fate of your study records
 
@@ -433,7 +446,7 @@ During an import, a question of the **target bank** that cannot be found in the 
 
 **Old layouts (v0.7).** Every start of the backend, and of the command-line commands that open the database, retires every active question that is not of the six-column layout (its `data` has no `"lang": "en"`, section 4.7), after the migrations and fix-ups of section 6: `active = 0`, `updated_at` = now, and a `seq` after the bank's other questions (their order kept), exactly as an import retires a question that left its file. Banks, the import history, `user_stats`, `attempts` and `attempt_items` stay; a bank left without active questions stays too, so it can be updated with a six-column file or deleted. It runs in one transaction and logs one warning per bank (`retired 12 questions of bank "Kitchen basics": they use the old 3- / 4-column layout; import the six-column version of the workbook`); when there is nothing to retire, nothing is written. Such questions are never restored by an import, because a three- or four-column file cannot be imported.
 
-Deleting a bank (`POST /api/banks/delete`) is the only way questions leave the database. In one transaction it deletes the bank's questions (active and retired), its `imports` rows, its `user_banks` rows (who may see it) and its `banks` row. With `withRecords` the study data of those questions goes too: their `user_stats` and `attempt_items` rows, and every `attempts` row whose `banks` snapshot names that bank and no bank that still exists (with its remaining detail). An administrator deletes the study data of **every** user this way; a bank manager deleting their own bank deletes only **their own** study data of it, and other users' records stay (their questions then show as deleted). Without `withRecords`, `user_stats`, `attempts` and `attempt_items` stay as they are.
+Deleting a bank (`POST /api/banks/delete`) is the only way questions leave the database. In one transaction it deletes the bank's questions (active and retired), its `imports` rows, its `user_banks` rows (who may see it), its `bank_figures` rows (its pictures, v3.7) and its `banks` row. With `withRecords` the study data of those questions goes too: their `user_stats` and `attempt_items` rows, and every `attempts` row whose `banks` snapshot names that bank and no bank that still exists (with its remaining detail). An administrator deletes the study data of **every** user this way; a bank manager deleting their own bank deletes only **their own** study data of it, and other users' records stay (their questions then show as deleted). Without `withRecords`, `user_stats`, `attempts` and `attempt_items` stay as they are.
 
 ### 4.3 Wrong-answer notebook
 Each user has their own notebook in `user_stats`. A question is in it when `wrong > 0` and `streak < 2`; it is moved out after 2 consecutive correct answers. Exams and practice sessions update it in the same way. A user limited to some banks (section 4.17) sees the statistics of those banks' questions only.
@@ -460,6 +473,10 @@ A **six-column** question (v0.7) has three more keys, and no `english` / `en`, b
 - `"lang": "en"`: the language of the base text (`stem`, `options`, `items`). Questions of the 3- and 4-column layouts have no `lang` key: their base text is Japanese.
 - `"ja"`: the Japanese question (column C), split along the English one, same shape as `zh`. Missing when column C does not line up with the English question (the exam page then greys out the **日本語** button).
 - `"explain"`: the explanation, memory aid and note of each language, `{"en": {"explanation", "mnemonic", "note"}, "zh": {…}, "ja": {…}}`. A language whose answer column has none of the three is left out.
+
+A question with pictures (v3.7) has one more key; a question without any does not have it, so its JSON is the same as in v3.6:
+
+- `"figures"`: `[{"at": "stem", "lang": "en", "hash": "…", "w": 1080, "h": 1350, "alt": "…"}, …]`. `at` is `stem` (the picture stood over column A, B or C) or `explain` (D, E or F), `lang` is `en`, `zh` or `ja`, `hash` names the row of `bank_figures`, `w` and `h` are the size in pixels, and `alt` is the picture's alt text from Excel, left out when there is none. The order is the one the page shows: question, then explanation, each in English, Chinese and Japanese. A new, changed, removed or moved picture, or a new alt text, makes the question "updated" at the next import; its id and its statistics stay.
 
 For clients that know only one explanation, `explanation`, `mnemonic` and `note` of a six-column question hold the Chinese text when column E has one, else the Japanese (F), else the English (D). Questions of the 3- and 4-column layouts, which stay in the database as retired questions, keep exactly the JSON of earlier versions (no new keys); the parser still reads those layouts (that is how an import tells them apart and refuses them), and the parser golden tests check its output byte for byte.
 
@@ -519,7 +536,7 @@ A missing `push` row means **on**: every server-side filter asks "not `false`", 
 - **`system_settings`** holds the site-wide switches: `activity.retention_days` (default 90, 7 to 3650), `activity.user_visits` (`0` or `1`, default `0`), `users.signin_info` (`0` or `1`, default `0`: the eye), `push.enabled` (`0` or `1`, default `1`: the notification feature; v3.1), `push.required` (`0` or `1`, default `0`: notifications required for plain users, only while `push.enabled` is on, turned off together with it; v3.1; no schema change) `push.kind.<kind>.enabled` (`0` or `1`, default `1`) and `push.kind.<kind>.window` (`H-H`, whole hours `from`-`to` of the user's time zone, `from` 0-23, `to` 1-24, never equal, `from` > `to` over midnight; default `8-24` for `remind`, `0-24` for `bank`, `grant` and `version`; v3.2; no schema change) for those four kinds (the test is never stored: always on, always all day), and `geo.source` (`cloudflare`, default, or `api`). `updated_by` is a user id kept for audit only, without a foreign key.
 
 ### 4.16 Delete orders (child rows first)
-Every foreign key is `ON DELETE NO ACTION`, so each delete runs in one transaction, children before parents:
+Every foreign key except the one of `bank_figures` (section 3.6) is `ON DELETE NO ACTION`, so each delete runs in one transaction, children before parents:
 
 | Operation | Order |
 |---|---|
@@ -529,13 +546,21 @@ Every foreign key is `ON DELETE NO ACTION`, so each delete runs in one transacti
 | Delete a device (30 days unused, no session) | its push subscription (outbox first), its `saved_sessions`, the `devices` row |
 | Delete a push subscription | its `push_outbox` rows, then the subscription |
 | Delete a category | its banks become uncategorised and appended to the uncategorised group, the groups are renumbered, then the `bank_categories` row |
-| Delete a bank | unchanged (section 4.2); `push_outbox` has no foreign key to `banks`: a queued bank message for a deleted bank is dropped when it would be sent |
+| Delete a bank | as in section 4.2, its pictures (`bank_figures`) before the `banks` row; `push_outbox` has no foreign key to `banks`: a queued bank message for a deleted bank is dropped when it would be sent |
 
 ### 4.17 Who sees which bank (v0.7)
 - **Administrators** see and manage every bank.
 - **Plain users** see exactly the banks listed for them in `user_banks` (the existing banks an administrator ticked). `users.new_banks = 1` (**Include banks imported later**) only adds rows: whenever a bank is created (an import as a new bank, by anyone, or the command-line `import` creating the legacy bank), every user with the flag gets a row for it in the same transaction. It never adds an existing bank, and unticking a bank removes only that row. A new user starts with no row and the flag off. Every user that existed at the v4 migration got a row for every existing bank and the flag, so nobody lost a bank at the upgrade.
 - **Bank managers** (`users.can_manage_banks = 1`) also see the banks they own (`banks.owner_id`) while they have the permission, and may update and delete only those. A bank imported as a new bank belongs to the user who imported it; banks from before v0.7, and banks created without a signed-in user (the command-line `import`), belong to the first administrator.
 - Deleting a user deletes their sessions, devices (with their push subscriptions and saved-session markers), study records (with their detail), statistics, settings and `user_banks` rows; the banks they own move to the administrator who deletes them. Their AI chats and memories are in the AI database: the AI service removes them at its next reconcile (section 8.3).
+
+### 4.18 Pictures (v3.7)
+`bank_figures` holds the pictures of the questions and explanations exactly as they were in the workbook. `questions.data` names them (section 4.7), and `GET /api/figure` serves them (section 4 of [api.md](api.md)).
+
+- **Once per bank.** The same picture used in several cells of a bank is stored once. Two banks with the same picture each have their own.
+- **When pictures go.** An import, and the deletion of sheets, remove the pictures that no question of the bank uses any more. Retired questions count, so they keep theirs. Deleting a bank deletes its pictures.
+- **How much room.** The database grows by the size of the pictures: a simple drawing 1080 pixels wide has about 35 KB, so a thousand of them are about 35 MB. The copy that a later upgrade writes to `backups/` contains them too.
+- **Free disk space.** After an import `xexam.db-wal` can stay as large as that import until the backend stops normally. Keep free at least the size of the database (for the copy of the next upgrade) plus twice the size of your largest workbook (its pictures are in both files for that time). After you delete a bank the file does not get smaller; SQLite uses the free room again.
 
 ## 5. Backup and restore
 
@@ -575,10 +600,10 @@ The files in `backups/` are part of the volume, so a volume backup includes them
 
 ## 6. Schema migrations and going back
 
-`meta.schema` says which schema a database has (`1` up to v0.4, `2` in v0.5, `3` in v0.6, `4` in v0.7 and v0.7.5, `5` in v0.8, `6` in v0.9 and v1.0, up to `11` since v2.0 and `12` since v2.6: sections 6.12 to 6.19). When a version opens a database with an older schema, it brings it up to its own schema in one go:
+`meta.schema` says which schema a database has (`1` up to v0.4, `2` in v0.5, `3` in v0.6, `4` in v0.7 and v0.7.5, `5` in v0.8, `6` in v0.9 and v1.0, up to `11` since v2.0, `12` since v2.6, `13` since v3.1 and `14` since v3.7: sections 6.12 to 6.23). When a version opens a database with an older schema, it brings it up to its own schema in one go:
 
 1. **Backup.** If the database contains any data, a consistent copy is written with SQLite's `VACUUM INTO` to `backups/xexam-schema<N>-<YYYYmmdd-HHMMSS>.db` next to `xexam.db`, where `<N>` is the schema the file had before this start (an existing file is never overwritten; `-2`, `-3`, … are appended instead). There is always **one** backup, also when several steps follow. The copy is one self-contained file in the old schema; changes that were still in the `-wal` file are in it too. `VACUUM INTO` writes a complete file, so **keep free disk space of about the size of the database** before you upgrade (**about twice** for the upgrade to schema 11, which also rebuilds tables, 6.17); the copy is not cleaned up with time (only the repeated copy of an upgrade that failed again is removed, 6.17), and it keeps what you delete later (records, banks, users), so remove old copies yourself when that matters. **If the copy cannot be written** (disk full, no permission), the program refuses to start and changes nothing; the log says why.
-2. **Migration**, in **one** `BEGIN IMMEDIATE` transaction: every step from the old schema to the current one (6.1, 6.4, 6.5, 6.8, 6.10, 6.17, 6.19, and the conversion of a pre-release v4 database), then `meta.schema` is set.
+2. **Migration**, in **one** `BEGIN IMMEDIATE` transaction: every step from the old schema to the current one (6.1, 6.4, 6.5, 6.8, 6.10, 6.12 to 6.23, and the conversion of a pre-release v4 database), then `meta.schema` is set.
 3. **Journal mode.** Only after that does the backend switch the file to WAL (section 2.1).
 
 The log names the copy: `Upgraded the database to schema 6. A copy of the previous version was saved first: /data/backups/xexam-schema5-….db (restore it if you ever go back to an older version).` A brand-new database goes through the same steps (without a backup, and without a legacy bank), so new and migrated databases have the same structure.
@@ -633,7 +658,7 @@ On every start, after any migration, the backend checks (read-only) for rows tha
 
 - **Legacy tables re-created by an older version** (schema 11 or newer): a v1.9 backend runs the v1 `SCHEMA` on every open and so re-creates an empty `stats` table after a rollback. An empty `stats` or `settings` table is dropped again; one that holds rows is kept, and the log says `Warning: the legacy table <t> was re-created by an older version and holds <n> rows; it was kept.`
 - **The unique index on `users.uid`**: if `idx_users_uid` is missing (it was skipped because of duplicates, 6.17) and there are no duplicate stamps any more, it is created.
-- **Missing indexes**: a schema-13 file that lacks one of the extra indexes of 6.21 gets it (v3.1). *(v3.4)* A file that lacks one of the four non-unique `activity_log` indexes of schema 8 (`idx_activity_ts`, `idx_activity_user`, `idx_activity_action`, `idx_activity_prune`) gets them, with the same SQL text as a new database. The v8 step runs only once and no later step rebuilds the table, so a database that a pre-release v1.3 build upgraded to schema 8 never had `idx_activity_prune`; from v3.1.1 to v3.3 the activity retention, which names that index in `INDEXED BY`, then failed with `no such index`, and the 500 000-row cap and the deletion of refused sign-ins never ran. If adding the indexes fails, a warning is logged and the start goes on; the retention also runs without the index, only slower. No schema change, no backup copy, and a complete file is not written to.
+- **Missing indexes**: a file of schema 13 or later that lacks one of the extra indexes of 6.21 gets it (v3.1). *(v3.4)* A file that lacks one of the four non-unique `activity_log` indexes of schema 8 (`idx_activity_ts`, `idx_activity_user`, `idx_activity_action`, `idx_activity_prune`) gets them, with the same SQL text as a new database. The v8 step runs only once and no later step rebuilds the table, so a database that a pre-release v1.3 build upgraded to schema 8 never had `idx_activity_prune`; from v3.1.1 to v3.3 the activity retention, which names that index in `INDEXED BY`, then failed with `no such index`, and the 500 000-row cap and the deletion of refused sign-ins never ran. If adding the indexes fails, a warning is logged and the start goes on; the retention also runs without the index, only slower. No schema change, no backup copy, and a complete file is not written to.
 - There is no full `foreign_key_check` on every start: enforcement prevents new orphans, and the check would cost more as the records grow. An up-to-date file is never written to.
 
 Then the questions of the old layouts are retired (section 4.2).
@@ -777,7 +802,7 @@ The main database moves from schema 12 to **schema 13** once, on the first start
 
 No row is changed: every bank gets `category_id` NULL and `sort` 0, every session `device_id` NULL. On every later open of a schema-13 file the start-up check drops `idx_questions_sheet` again if a v1.9 binary re-created it; an up-to-date file stays byte-identical (tested). The log row is `system.migrate` with `{"from": 12, "to": 13}` (one row, written with the time of the store's clock, only when the file held data; `"to": 13` also when upgrading from an older schema), and the log says `Upgraded the database to schema 13. A copy of the previous version was saved first: <path> …`. Like every upgrade it runs in one transaction; any surprise leaves the file at schema 12 with the backup written. The new settings keys `push` and `tz` and the `meta` marks need no migration (sections 4.14 and 4.15).
 
-Tested in `backend/tests/v31_migrate.rs` (a fresh schema-13 file equals an upgraded schema-12 file down to the stored SQL; the backup and the log row; a second open is byte-identical; a newer schema number opens unchanged; the dropped index is dropped again; the plan of the sheet query; the delete orders of 4.16), `backend/tests/db_golden.rs` (the list of 62 schema objects), `backend/tests/v33_db.rs` (v3.3: the query plans use `idx_questions_bank_of` as a covering index, a file stamped 13 without it gets it at the next open, the leaderboard cache follows every write, and `PRAGMA cache_size`), `backend/tests/v34_activity_heal.rs` (v3.4: a schema-13 file without `idx_activity_prune` gets it back and the retention runs, each healed index comes back on its own, the retention runs while the index is missing, an up-to-date file is not written, the heal list equals the schema-8 script), `backend/tests/v20_db.rs` (every older schema now ends at 13, 17 foreign keys) and `tests/integration/migrate_check.py` (the upgrade from every older shape, in CI).
+Tested in `backend/tests/v31_migrate.rs` (a fresh schema-13 file equals an upgraded schema-12 file down to the stored SQL; the backup and the log row; a second open is byte-identical; a newer schema number opens unchanged; the dropped index is dropped again; the plan of the sheet query; the delete orders of 4.16), `backend/tests/db_golden.rs` (the list of the schema objects, 64 since schema 14), `backend/tests/v33_db.rs` (v3.3: the query plans use `idx_questions_bank_of` as a covering index, a file stamped 13 without it gets it at the next open, the leaderboard cache follows every write, and `PRAGMA cache_size`), `backend/tests/v34_activity_heal.rs` (v3.4: a schema-13 file without `idx_activity_prune` gets it back and the retention runs, each healed index comes back on its own, the retention runs while the index is missing, an up-to-date file is not written, the heal list equals the schema-8 script), `backend/tests/v20_db.rs` (every older schema ends at the current one, 18 foreign keys since schema 14) and `tests/integration/migrate_check.py` (the upgrade from every older shape, in CI).
 
 ### 6.22 Going back to v3.0
 
@@ -791,6 +816,22 @@ UPDATE sessions SET device_id = NULL; DELETE FROM devices;
 ```
 
 Restoring `backups/xexam-schema12-….db` also works and gives back the exact state from before the upgrade, but it throws away everything written since. Upgrading to v3.1 again is a normal open (the file is already schema 13): devices register again at their next request and phones subscribe again at their next app open. The AI database is not touched by any of this.
+
+### 6.23 Schema v14 (v3.7)
+
+The main database moves from schema 13 to **schema 14** once, on the first start of the v3.7 backend, after one backup copy `backups/xexam-schema13-<date-time>.db` (a file with no data gets no backup; from an older schema there is the one backup of that older schema, and the earlier steps run first in the same transaction). The step creates the table `bank_figures` (section 3.1) and sets `meta.schema` to `14`. No row changes: pictures come with the next import of a workbook that has some. The log row `system.migrate` says `{"from": 13, "to": 14}`, and the log says `Upgraded the database to schema 14. A copy of the previous version was saved first: <path> …`.
+
+Tested in `backend/tests/v37_pictures.rs` (files of schema 13 and 12 upgrade with one backup; the pictures survive a second open; a bank deleted with the statements of v3.6 takes its pictures along; which pictures stay and which go), `backend/tests/db_golden.rs`, `backend/tests/v20_db.rs` and `tests/integration/migrate_check.py` (the upgrade from every older shape, in CI).
+
+### 6.24 Going back to v3.6
+
+A v3.6 backend opens a schema-14 file as it is, ignores the new table and the key `figures`, and shows the questions without pictures. So going back needs **no restore**: change the image tags and start.
+
+- Deleting a bank with v3.6 deletes its pictures too.
+- An import with v3.6 stores the questions of that file without pictures. After you return to v3.7, import the workbook again; that import also removes the pictures nobody uses any more.
+- v3.6 accepts workbooks of up to 20 MB only.
+
+Restoring `backups/xexam-schema13-….db` also works and gives back the exact state from before the upgrade, but it throws away everything written since.
 
 ## 7. The old `progress.json`
 
@@ -1318,19 +1359,19 @@ Restore it like the main volume: stop, remove `xexam-ai.db-wal` and `xexam-ai.db
 
 ## 9. Schema map of both databases (v3.1)
 
-A reading guide: which tables exist, what each is for, and how they relate. It describes the main database at schema 13 and the AI database at schema 11; table and column names are exactly as stored. Section 3 and section 8.2 draw every column; this section draws only the relations of each database on one page. Nothing here changes a table.
+A reading guide: which tables exist, what each is for, and how they relate. It describes the main database at schema 14 and the AI database at schema 11; table and column names are exactly as stored. Section 3 and section 8.2 draw every column; this section draws only the relations of each database on one page. Nothing here changes a table.
 
 ### 9.1 Main database `xexam.db` (backend)
 
 | Area | Tables | Note |
 |---|---|---|
-| Question banks | `bank_categories` (v3.1), `banks`, `questions`, `imports` | A bank is one imported workbook; a question that leaves a workbook is retired (`active = 0`), not deleted; a bank belongs to at most one category |
+| Question banks | `bank_categories` (v3.1), `banks`, `questions`, `imports`, `bank_figures` (v3.7) | A bank is one imported workbook; a question that leaves a workbook is retired (`active = 0`), not deleted; a bank belongs to at most one category |
 | Study records and the wrong-answer notebook | `attempts`, `attempt_items`, `user_stats`, `saved_sessions` (v3.1) | `attempts` is what the app calls a study record (exam or practice); `saved_sessions` marks an unfinished one |
 | Users and access | `users`, `sessions`, `devices` (v3.1), `user_banks`, `user_settings` | A session belongs to a device, a device to a user |
 | Notifications | `push_subscriptions`, `push_outbox` (v3.1) | users → devices → subscriptions → outbox |
 | System | `meta`, `system_settings`, `activity_log` | |
 
-Since schema 11 the main database declares foreign keys, all `ON DELETE NO ACTION`, shown as solid lines (a delete that would leave a child row behind fails; the code deletes child rows first, as before: section 4.16). Dotted lines are relations kept without a foreign key on purpose (see the notes of `attempt_items`, `user_stats`, `system_settings`, `activity_log` and `saved_sessions`). Every column of every table is in section 3.
+Since schema 11 the main database declares foreign keys, all `ON DELETE NO ACTION` except the one of `bank_figures` (`CASCADE`, section 3.6), shown as solid lines (a delete that would leave a child row behind fails; the code deletes child rows first, as before: section 4.16). Dotted lines are relations kept without a foreign key on purpose (see the notes of `attempt_items`, `user_stats`, `system_settings`, `activity_log` and `saved_sessions`). Every column of every table is in section 3.
 
 ```mermaid
 erDiagram
@@ -1350,6 +1391,7 @@ erDiagram
   banks ||--o{ user_banks : "bank_id"
   banks |o--o{ questions : "bank_id"
   banks |o--o{ imports : "bank_id"
+  banks ||--o{ bank_figures : "bank_id"
   attempts ||--o{ attempt_items : "attempt_id"
   attempts |o..o{ saved_sessions : "session_key (soft, no foreign key)"
   questions |o..o{ attempt_items : "question_id (soft, no foreign key)"
@@ -1365,6 +1407,7 @@ erDiagram
 | `banks` | Question banks, including the job key and facts of AI-generated banks and, since v3.1, the category and the position in it | PK `id`; `owner_id` to `users` (nullable); `category_id` to `bank_categories` (nullable) | `ai_job` is a partial unique index; `idx_banks_owner`, `idx_banks_category (category_id, sort)`; `sort` 0 = not placed yet |
 | `questions` | One row per question; the whole question (all languages) is JSON in `data` | PK `id` (text); `bank_id` to `banks` (nullable) | Indexes by bank and by layout (bank, sheet, active, seq); `idx_questions_sheet` was dropped in schema 13 |
 | `imports` | Result counts of each Excel import | PK `id`; `bank_id` to `banks` (nullable) | `idx_imports_bank` since schema 11 |
+| `bank_figures` | The pictures of the questions and explanations of a bank, each different one once (v3.7) | PK `(bank_id, hash)`; `bank_id` to `banks`, `ON DELETE CASCADE` | `questions.data` names them by `hash`; `bytes` is the last column, so reading the others never touches the picture |
 | `attempts` | Study records: one row per exam or practice session | PK `id`; `user_id` to `users` (NULL = unclaimed old record) | `sheets` and `banks` are JSON snapshots on purpose; `mode` has no `CHECK` (old records may hold any JSON) |
 | `attempt_items` | The answer to each question of a record | PK `(attempt_id, seq)`; `attempt_id` to `attempts`; `question_id` to `questions` (soft, **no foreign key**) | A record may outlive its question, and legacy banks use unscoped ids |
 | `user_stats` | Per user and question: attempts, correct, wrong, streak (wrong-answer notebook) | PK `(user_id, question_id)`; `user_id` to `users`; `question_id` soft, **no foreign key** | `idx_user_stats_question` since schema 11 (deleting a bank looks rows up by question) |
@@ -1456,7 +1499,8 @@ A foreign key cannot cross two files, so these links are kept by identity and by
 - Times are `*_at INTEGER` (unix seconds, UTC); booleans are `INTEGER NOT NULL DEFAULT x CHECK (col IN (0, 1))`; enumerations carry a `CHECK`.
 - An id that points into the same database is `*_id` with a foreign key and a stated `ON DELETE`; when there is none, a comment says why.
 - A new `updated_by` is a user id; language codes are `en`, `zh-CN` and `ja`.
-- Foreign keys of the main database are `ON DELETE NO ACTION`, written out: a parent is deleted only after its children (no `CASCADE`, no `SET NULL`). The AI database uses `CASCADE` and `SET NULL` as listed in 9.2.
+- Foreign keys of the main database are `ON DELETE NO ACTION`, written out: a parent is deleted only after its children (no `CASCADE`, no `SET NULL`; the one exception is `bank_figures`, section 3.6). The AI database uses `CASCADE` and `SET NULL` as listed in 9.2.
 - Existing names and the older text time columns of the main database are kept as they are.
 - **Mismatches kept on purpose** (documented, not changed in v2.0): the main database stores times as text (`YYYY-MM-DD HH:MM:SS`) and the AI database as unix seconds; `updated_by` is a user id in `system_settings` and a username (TEXT) in the AI database; `study_shared.lang` uses `zh` while `messages.lang` uses `zh-CN`; some names are historical (`attempts` is what the app calls a study record, `legacy_ids`, `banks.filename`).
 - New tables of schema 13 follow the same rules: every time column is `INTEGER` unix seconds, every boolean has a `CHECK (… IN (0, 1))`, every enumeration a `CHECK`, and every foreign key is `ON DELETE NO ACTION`, written out.
+- `bank_figures` (schema 14) keeps its time as text, like `questions` and `imports`, and has no `CHECK`: only the importer writes it, and the backend serves only the three known picture types.

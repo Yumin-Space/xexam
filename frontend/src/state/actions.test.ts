@@ -767,3 +767,38 @@ test('the finish dialog lists the empty questions only; the partly answered hots
   server.questions = all;
   await A.refreshLibrary();
 });
+
+test('v3.7: a 30-minute notice that a full-screen picture covered is shown again when it closes, once, only in the same exam', async () => {
+  const text = t('quiz.notice30');
+  const shownTimes = (): number => toasts.filter((x) => x === text).length;
+  const doc = document as unknown as { querySelector: (s: string) => unknown };
+  const usual = doc.querySelector;
+  const start = async (covered: boolean): Promise<void> => {
+    A.startSession([q('a1'), q('a2')], 'all', 'exam', { limit: 3600 });
+    await settle();
+    // 29 minutes are left
+    S.session!.base = 31 * 60;
+    doc.querySelector = (s) => (covered && s === 'dialog.fig-view[open]' ? {} : null);
+    toasts.length = 0;
+    A.examTick();
+    assert.equal(shownTimes(), 1);
+  };
+  try {
+    await start(true);
+    A.repeatExamNotice();
+    A.repeatExamNotice();
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(shownTimes(), 2);
+    await start(false);
+    A.repeatExamNotice();
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(shownTimes(), 1, 'nothing covered it');
+    await start(true);
+    S.session = null;
+    A.repeatExamNotice();
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(shownTimes(), 1, 'the exam is over');
+  } finally {
+    doc.querySelector = usual;
+  }
+});

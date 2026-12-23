@@ -491,3 +491,27 @@ One group, registered at the end of `checks.py` (`GROUPS_V36`); run alone with `
 |---|---|
 | W-V36-FREE-1 | AI settings, AI+ users (admin): every row has the switch `#ais-free-<id>`, off for sam; one visible `.ais-free-note` with its full text; no box or label of a row overlaps another, the switch is not cut and lies inside its card, its tap area is >= 44 px high on a phone, it stands before the AI banks group, no sideways scroll. A tap saves (`freeMode` of `GET /api/ai/admin/users`, no other row changes), it is still on after a reload, a second tap switches it off |
 | W-V36-FREE-2 | AI Chat (sam) with caps of one request, used up. Off: no `.ai-mode-tag`, no `.ai-model`, the cap note is there and Send is `aria-disabled`. On: one visible tag (at 844x390 the one in the conversation head), the model name over every answer (the one written before too) with the time, on one line, never the connection; no `#ai-model-btn`, no `#ai-effort-btn`, `#ai-model-pick` takes no room; no cap note, a message is answered; `calls.chatExempt` is there, `calls.blocked` too, and a hint is refused (429 `ai.callLimit`). Off again: tag and names gone, the cap note back. The page follows both changes with its normal status check (the check moves the page's clock on by a minute instead of waiting), without a reload and without `GET /api/bank` or `/api/records` |
+
+## v3.7 checks (`checks_v37.py`)
+
+The pictures of questions and explanations. One group, registered at the end of `checks.py` (`GROUPS_V37`), its own function "pictures" in
+`ci_plan.py`; run alone with `--only 'W-FG-*'`. Each case keeps its own sizes under `--full` (`cases`; `--widths` replaces them).
+
+`seed_pictures.py` draws the pictures (boxes joined by a line, no words; standard library only) and writes the workbooks: "Picture sample bank" with
+30 questions (portrait, wide, 60 px small, transparent, a damaged file, twice as high as wide, two pictures in one cell, and 24 questions with one
+picture each) and the file of the import preview. `python tools/phone-walk/seed_pictures.py <folder>` writes both to look at them. The group imports
+the bank through the API, adds one user who sees only that bank, and deletes both at its end, so no other check meets a picture.
+
+| Check | What |
+|---|---|
+| W-FG-1 | Practice (320x640 also dark, 393x852, 844x390, 768x1024, 1280x800), a record and the wrong-answer page: every picture is loaded, inside its card, centred, in proportion, as wide as the rules allow (card, 560 px, its own width, 70 % of the screen height but not below 320 px or the card), in the wanted language or the only one there is; "tap to enlarge" is one line; the question's picture stands under the text and above the options, the explanation's above the explanation text; two pictures of one cell are numbered; no sideways scroll |
+| W-FG-2 | Practice, 393x852 / 844x390 / 1280x800, all picture requests held back: after a second the empty room says "loading" and a tap on it opens nothing; when the pictures arrive nothing moves (text, options, explanation, page height, scroll position), before and after Check answer; Check answer itself leaves the scroll position alone |
+| W-FG-3 | 393x852. Exam: on no question an explanation picture on the page, and none asked for. Practice: none on the page before Check answer, there after it (asking early is allowed: it is the preload) |
+| W-FG-4 | The full-screen viewer, 360x740 / 844x390 / 1280x800: three controls >= 44 px inside the safe area, plus / minus, a tap on the picture enlarges and goes back; X, Esc, Back and a tap beside it close it on the same question, scroll position and focus kept, no history entry left, and that tap does nothing on the page under it; Forward does not open it again; a page change with the viewer open stays on the new page. 393x852, an exam of 40 minutes with the page's clock moved on: the 30-minute notice comes again after the viewer is closed, and the time running out under the viewer ends on the result page |
+| W-FG-5 | 320x640 / 844x390 / 1280x800, requests refused: after the second try a box of the same size with the description and "Load again", which loads it; a damaged file shows the box and the question can still be answered |
+| W-FG-6 | Dark, 393x852 / 1280x800, colours read from a screenshot: a transparent picture stands on the light plate, equally light in the viewer, the card and the viewer around it are dark |
+| W-FG-7 | Wrong-answer page with 30 questions with pictures, 393x852: at the top at most half of the pictures are asked for, after scrolling through the page all of them, every answer is 200 |
+| W-FG-8 | Banks (admin), "Update" of the bank with a file that lost most pictures, 320x640 / 1280x800: the chip, the count per column, both headings with their rows ("not imported" and "please look"), the lost-pictures line; nothing cut, overlapping or sideways; nothing is written |
+
+Not covered, to be tried on real phones: pinch on the small picture and in the viewer, the long press (save / copy), the back swipe of an iPhone in a tab.
+The local stack has no Nginx, so the 429 limit of the picture route is checked by `tests/integration/nginx_check.py`.

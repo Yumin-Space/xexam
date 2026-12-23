@@ -50,6 +50,19 @@ export interface Explain {
 /** What a study record is (v0.6.5): an exam, or a practice with immediate feedback */
 export type AttemptKind = 'exam' | 'practice';
 
+/** v3.7: one picture (GET /api/figure?bank=&hash=): its side, the language of its column and its own size in pixels */
+export interface Figure {
+  at: 'stem' | 'explain';
+  lang: 'en' | 'zh' | 'ja';
+  hash: string;
+  w: number;
+  h: number;
+  alt?: string;
+}
+
+/** v3.7: a picture that was not imported, or was imported but deserves a look; `cell` is "" when it lies over no cell */
+export interface FigureNote { cell: string; code: string; w?: number }
+
 export interface Question {
   kind: Kind;
   tag: string;
@@ -76,6 +89,8 @@ export interface Question {
   note: string;
   /** Six-column format only: the explanation, memory aid and answer note of each language that has them */
   explain?: Explain;
+  /** v3.7: the pictures of the question and of its explanation (left out when there is none) */
+  figures?: Figure[];
   id: string;
   sheet: string;
   row: number;
@@ -177,6 +192,12 @@ export interface SheetPlan {
   warnings?: SkippedRow[];
   warningsMore?: number;
   warningsCount?: number;
+  /** v3.7: pictures used per column A-F, and those to look at (each left out when there is none) */
+  figures?: number[];
+  figureNotes?: FigureNote[];
+  figureNotesMore?: number;
+  /** With figureNotesMore only: how many pictures of the sheet are not imported, the ones not listed included */
+  figureNotesRefused?: number;
 }
 
 export interface ImportPlan {
@@ -192,6 +213,9 @@ export interface ImportPlan {
   removed_stats: number;
   /** v0.7: the number of preview warnings of a six-column file (left out when there is none) */
   warnings?: number;
+  /** v3.7: pictures used; questions that have pictures now which this file does not bring */
+  figures?: number;
+  figuresLost?: number;
 }
 
 /** Response of POST /api/upload: preview + one-time confirmation code */

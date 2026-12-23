@@ -4,7 +4,7 @@
 
 > データベースは SQLite で、**ファイルは `xexam.db` の 1 つだけ**です。Rust バックエンドは旧 Python 版のデータベースから始まりました。元のテーブル定義（スキーマ v1）は 1 文字も変えずに残し、その後のスキーマはどれも追加（新しいテーブルと新しい列）だけで、スキーマ 11 では 9 つのテーブルを外部キー付きで作り直しました。既存のデータベースは、新しいバージョンの最初の起動時に、バックアップのコピーを書き出してから自動的に移行されます（第 6 節）。v0.7 からデータベースは **WAL モード**で動きます（第 2 節）。スキーマ番号は `meta`（`schema`）に保存されます。どのバージョンがどのスキーマをもたらしたかは下の表のとおりです。
 > v0.8 からは、ai-service が専用のボリュームに **2 つ目の、別のデータベース** `xexam-ai.db` を持ちます（第 8 節）。そのスキーマは v2.1 から **11** です。2 つのサービスが互いのデータベースを開くことはありません。
-> 根拠：[audit/database.md](../zh-CN/history/audit/database.md)。突き合わせテスト：`backend/tests/db_golden.rs`（旧 Python 実装で作成した `tests/baseline/fixtures/sample.db` と、コミット済みのスナップショットを使用）。移行とそのバックアップは、`backend/tests/v05_banks_records_settings.rs`（v2）、`v06_users_and_sign_in.rs`（v3）、`v065_bank_access_and_practice.rs`（v4）、`v07_bank_access_and_layouts.rs`（v4 の問題集アクセス、リリース前のデータベースの変換、旧レイアウトの問題の無効化）、`v07_wal_and_logs.rs`（WAL モード）、`v08_ai_link.rs`（v5）、`v09_ai_study.rs`（v6、バックエンドの学習ルート）、`v20_db.rs`（v11 の整理と、すべての古いスキーマが 13 になること）、`v31_migrate.rs`（v13）でテストされています。AI のデータベースは `ai-service/tests/`（スキーマ 3 は `v09_store.rs`、スキーマ 10 は `v20_schema.rs`）と `ai-service/src/store/` の単体テストでテストされています。**第 3 節、第 8.2 節、第 9 節のすべての図は、`backend/tests/docs_diagrams.rs` と `ai-service/tests/docs_diagrams.rs` が新規のデータベースと照合します**（テーブル、列、型、主キーと外部キー、そして 3 言語で同じであること）。そのため、図がコードとずれることはありません。
+> 根拠：[audit/database.md](../zh-CN/history/audit/database.md)。突き合わせテスト：`backend/tests/db_golden.rs`（旧 Python 実装で作成した `tests/baseline/fixtures/sample.db` と、コミット済みのスナップショットを使用）。移行とそのバックアップは、`backend/tests/v05_banks_records_settings.rs`（v2）、`v06_users_and_sign_in.rs`（v3）、`v065_bank_access_and_practice.rs`（v4）、`v07_bank_access_and_layouts.rs`（v4 の問題集アクセス、リリース前のデータベースの変換、旧レイアウトの問題の無効化）、`v07_wal_and_logs.rs`（WAL モード）、`v08_ai_link.rs`（v5）、`v09_ai_study.rs`（v6、バックエンドの学習ルート）、`v20_db.rs`（v11 の整理と、すべての古いスキーマが 14 になること）、`v31_migrate.rs`（v13）、`v37_pictures.rs`（v14）でテストされています。AI のデータベースは `ai-service/tests/`（スキーマ 3 は `v09_store.rs`、スキーマ 10 は `v20_schema.rs`）と `ai-service/src/store/` の単体テストでテストされています。**第 3 節、第 8.2 節、第 9 節のすべての図は、`backend/tests/docs_diagrams.rs` と `ai-service/tests/docs_diagrams.rs` が新規のデータベースと照合します**（テーブル、列、型、主キーと外部キー、そして 3 言語で同じであること）。そのため、図がコードとずれることはありません。
 
 | スキーマ | アプリのバージョン | 加わったもの |
 |---|---|---|
@@ -21,6 +21,7 @@
 | 11 | v2.0 | 整理：9 つのテーブルを外部キー付きで作り直し、旧テーブルを削除 |
 | 12 | v2.6 | ユーザーの表示名 |
 | 13 | v3.1 | 分類、端末、プッシュ、保存セッションのマーカー |
+| 14 | v3.7 | 問題と解説の図 |
 
 ## 1. ファイルの場所
 
@@ -41,9 +42,9 @@
 
 | 場所 | 内容 |
 |---|---|
-| ボリューム内の `xexam.db`（動作中は `-wal` / `-shm` も） | 問題集とその所有者と問題（出題停止中のものを含む）、インポート履歴、ユーザー（パスワードはハッシュだけ）とそのセッション、各ユーザーが使える問題集、ユーザーごとの問題ごとの統計（間違いノート）、問題ごとの詳細を含む学習記録（試験と練習。v0.9 からは、それぞれを保存したセッションのキーと開始時刻も）、設定（テーマ、表示言語、自動で次の問題へ進む設定、問題の言語） |
+| ボリューム内の `xexam.db`（動作中は `-wal` / `-shm` も） | 問題集とその所有者と問題（出題停止中のものを含む）、v3.7 からはその図、インポート履歴、ユーザー（パスワードはハッシュだけ）とそのセッション、各ユーザーが使える問題集、ユーザーごとの問題ごとの統計（間違いノート）、問題ごとの詳細を含む学習記録（試験と練習。v0.9 からは、それぞれを保存したセッションのキーと開始時刻も）、設定（テーマ、表示言語、自動で次の問題へ進む設定、問題の言語） |
 | `xexam.db` の隣の `push-vapid.key`（v3.1） | Web プッシュのサーバーの秘密鍵（VAPID）。データベースにも、そのバックアップにも含まれません |
-| ボリューム内の `backups/` | スキーマ移行の前に書き出されたデータベースのコピー（`xexam-schema1-…` から `xexam-schema5-…` まで） |
+| ボリューム内の `backups/` | スキーマ移行の前に書き出されたデータベースのコピー（`xexam-schema1-…` から `xexam-schema13-…` まで） |
 | バックエンドのメモリだけ | システムログ、ログインのロック、インポートのプレビュー。どれも再起動すると空になります |
 | ボリューム `xexam_ai_auth`（v0.8） | バックエンドと ai-service が共有するトークン `internal.token` だけ。バックエンドが書き込み、ai-service が読みます。データベースはありません |
 | ai-service のボリューム `xexam_ai_data`（v0.8） | `xexam-ai.db`（AI 設定、暗号化したプロバイダーのキー、安全上限、チャット、メモ、使用量の統計。v0.9 からは、チャットに練習のセッションごと、試験ごと、記録の要約ごとのチャットが入り、それらが持つ問題文と AI の回答も含みます）、キーファイル `secret.key`、そして AI のスキーマをアップグレードする前に書き出したコピーのフォルダー `backups/`（第 8 節） |
@@ -75,11 +76,11 @@
 
 ## 3. テーブル
 
-テーブルは 18 個で、5 つの領域に分けて図にしてあります。各図は**すべての列を `sqlite_master` に保存されているとおりに**示し（宣言された型。`PK` は主キー、`FK` は外部キー、`UK` は一意）、図では表せないキーとインデックス（部分インデックス、一意インデックス、`COLLATE NOCASE`）を表で続けます。図が必要とする別の領域のテーブルは、空の箱で描いてあります。実線は外部キーで（`|o--o{` は外部キーが NULL になりうることを表します）、点線はあえて外部キーを付けていないソフトな参照です。どのテーブルにも、範囲や列挙のための `CHECK` 制約があります。完全な文は `backend/src/database/schema.rs` にあります。列の一覧では言えないことは第 4 節、各スキーマの履歴は第 6 節、データベース全体の関係を 1 枚にしたものは 9.1 節にあります。
+テーブルは 19 個で、5 つの領域に分けて図にしてあります。各図は**すべての列を `sqlite_master` に保存されているとおりに**示し（宣言された型。`PK` は主キー、`FK` は外部キー、`UK` は一意）、図では表せないキーとインデックス（部分インデックス、一意インデックス、`COLLATE NOCASE`）を表で続けます。図が必要とする別の領域のテーブルは、空の箱で描いてあります。実線は外部キーで（`|o--o{` は外部キーが NULL になりうることを表します）、点線はあえて外部キーを付けていないソフトな参照です。ほとんどのテーブルには、範囲や列挙のための `CHECK` 制約があります。完全な文は `backend/src/database/schema.rs` にあります。列の一覧では言えないことは第 4 節、各スキーマの履歴は第 6 節、データベース全体の関係を 1 枚にしたものは 9.1 節にあります。
 
 ### 3.1 問題集と分類
 
-問題集は取り込んだ 1 つのワークブック（または AI が作った 1 つの問題集）です。ワークブックから消えた問題は削除ではなく無効化されます（4.2 節）。v3.1 からは、管理者が問題集を 1 階層の分類にまとめられます（`bank_categories`、`banks.category_id`、`banks.sort`。4.11 節）。
+問題集は取り込んだ 1 つのワークブック（または AI が作った 1 つの問題集）です。ワークブックから消えた問題は削除ではなく無効化されます（4.2 節）。v3.1 からは、管理者が問題集を 1 階層の分類にまとめられます（`bank_categories`、`banks.category_id`、`banks.sort`。4.11 節）。v3.7 からは、`bank_figures` に問題と解説の図が入ります（4.18 節）。
 
 ```mermaid
 erDiagram
@@ -126,10 +127,20 @@ erDiagram
         INTEGER total "インポート後に有効な問題数"
         INTEGER bank_id FK "banks.id（v2）"
     }
+    bank_figures {
+        INTEGER bank_id PK,FK "banks.id（v14）"
+        TEXT hash PK "内容の SHA-256 の先頭 32 桁（16 進）"
+        TEXT mime "image/png、image/jpeg、image/gif のどれか"
+        INTEGER width "ピクセル。ブラウザで表示される向き"
+        INTEGER height "ピクセル。ブラウザで表示される向き"
+        TEXT added_at "この図を取り込んだインポートの日時"
+        BLOB bytes "図そのもの（変更なし）"
+    }
     bank_categories |o--o{ banks : "category_id"
     users |o--o{ banks : "owner_id"
     banks |o--o{ questions : "bank_id"
     banks |o--o{ imports : "bank_id"
+    banks ||--o{ bank_figures : "bank_id"
 ```
 
 | テーブル | 主キーと一意制約 | 外部キー（すべて ON DELETE NO ACTION） | インデックス |
@@ -138,6 +149,7 @@ erDiagram
 | `banks` | PK `id` | `category_id` → `bank_categories(id)`; `owner_id` → `users(id)` | `idx_banks_category (category_id, sort)`<br>一意 `idx_banks_ai_job (ai_job) WHERE ai_job IS NOT NULL`<br>`idx_banks_owner (owner_id)` |
 | `questions` | PK `id` | `bank_id` → `banks(id)` | `idx_questions_layout (bank_id, sheet, active, seq)`<br>`idx_questions_bank (bank_id, active)`<br>`idx_questions_bank_of (id, bank_id, active, seq)` |
 | `imports` | PK `id` | `bank_id` → `banks(id)` | `idx_imports_bank (bank_id)` |
+| `bank_figures` | PK `(bank_id, hash)` | `bank_id` → `banks(id)` **ON DELETE CASCADE** | — |
 
 ### 3.2 学習
 
@@ -395,7 +407,7 @@ erDiagram
 
 ### 3.6 外部キーと、各スキーマで加わったもの
 
-スキーマ 13 から 18 のテーブルです（それまでは 13）。スキーマ 11（v2.0）から、そのうち 9 つが**外部キー**付きで宣言され、すべて `ON DELETE NO ACTION` と明記されています（子の行を残してしまう削除は失敗します。コードはこれまでどおり、同じトランザクションの中で子の行を先に削除します）：`sessions.user_id`、`user_stats.user_id`、`user_settings.user_id`、`user_banks.user_id`、`attempts.user_id`（NULL 可）、`banks.owner_id`（NULL 可）→ `users(id)`、`attempt_items.attempt_id` → `attempts(id)`、`questions.bank_id`（NULL 可）、`imports.bank_id`（NULL 可）、`user_banks.bank_id` → `banks(id)`。意図的に**つないでいない**もの（テーブル定義にもその旨のコメントがあります）：`attempt_items.question_id` と `user_stats.question_id`（記録は削除された問題より長く残り、v0.5 より前の問題集は問題集ごとに区別しない id を使うため）、`activity_log.user_id`（ログは監査用のスナップショット）、`system_settings.updated_by`（書き込むだけの監査用の項目。つなぐと、サイトのスイッチを一度でも変更した管理者を削除できなくなります）。旧テーブルの `stats`（v0.5 以前の問題ごとの統計）と `settings`（v0.5 の設定）はスキーマ 11 からありません。その行は v3 への移行のときに最初の管理者にコピー済みです（`user_stats`、`user_settings`）。作り直した 9 つのテーブルは、名前を引用符で囲んだ `CREATE TABLE "banks" (…)` の形で保存されます（SQLite が名前を変えたテーブルをこう記録します）。 スキーマ 13（v3.1）では外部キーが 7 つ加わります。これらもすべて `ON DELETE NO ACTION` なので、削除は子の行から先に行います（4.16 節）：`banks.category_id` から `bank_categories(id)`、`devices.user_id` から `users(id)`、`sessions.device_id` から `devices(id)`、`push_subscriptions.device_id` から `devices(id)`、`saved_sessions.user_id` から `users(id)`、`saved_sessions.device_id`（NULL 可）から `devices(id)`、`push_outbox.subscription_id` から `push_subscriptions(id)`。これで 13 のテーブルに 17 の外部キーがあります。`banks` と `sessions` は `ALTER TABLE … ADD COLUMN` で拡張したため、保存されている文は以前の文に追加した列を足したものです。
+スキーマ 14 から 19 のテーブルです（スキーマ 13 では 18、それまでは 13）。スキーマ 11（v2.0）から、そのうち 9 つが**外部キー**付きで宣言され、すべて `ON DELETE NO ACTION` と明記されています（子の行を残してしまう削除は失敗します。コードはこれまでどおり、同じトランザクションの中で子の行を先に削除します）：`sessions.user_id`、`user_stats.user_id`、`user_settings.user_id`、`user_banks.user_id`、`attempts.user_id`（NULL 可）、`banks.owner_id`（NULL 可）→ `users(id)`、`attempt_items.attempt_id` → `attempts(id)`、`questions.bank_id`（NULL 可）、`imports.bank_id`（NULL 可）、`user_banks.bank_id` → `banks(id)`。意図的に**つないでいない**もの（テーブル定義にもその旨のコメントがあります）：`attempt_items.question_id` と `user_stats.question_id`（記録は削除された問題より長く残り、v0.5 より前の問題集は問題集ごとに区別しない id を使うため）、`activity_log.user_id`（ログは監査用のスナップショット）、`system_settings.updated_by`（書き込むだけの監査用の項目。つなぐと、サイトのスイッチを一度でも変更した管理者を削除できなくなります）。旧テーブルの `stats`（v0.5 以前の問題ごとの統計）と `settings`（v0.5 の設定）はスキーマ 11 からありません。その行は v3 への移行のときに最初の管理者にコピー済みです（`user_stats`、`user_settings`）。作り直した 9 つのテーブルは、名前を引用符で囲んだ `CREATE TABLE "banks" (…)` の形で保存されます（SQLite が名前を変えたテーブルをこう記録します）。 スキーマ 13（v3.1）では外部キーが 7 つ加わります。これらもすべて `ON DELETE NO ACTION` なので、削除は子の行から先に行います（4.16 節）：`banks.category_id` から `bank_categories(id)`、`devices.user_id` から `users(id)`、`sessions.device_id` から `devices(id)`、`push_subscriptions.device_id` から `devices(id)`、`saved_sessions.user_id` から `users(id)`、`saved_sessions.device_id`（NULL 可）から `devices(id)`、`push_outbox.subscription_id` から `push_subscriptions(id)`。スキーマ 14（v3.7）では、規則の違う外部キーが 1 つ加わります。`bank_figures.bank_id` から `banks(id)` は、このデータベースで唯一の `ON DELETE CASCADE` です。v3.7 から戻したときに、このテーブルを知らない v3.6 でも図のある問題集を削除できるようにするためです。そのため、今後 `banks` を作り直すステップは、アップグレードと同じように外部キーを切って実行する必要があります。そうしないと、古いテーブルを消したときに図がすべて消えます。これで 14 のテーブルに 18 の外部キーがあります。`banks` と `sessions` は `ALTER TABLE … ADD COLUMN` で拡張したため、保存されている文は以前の文に追加した列を足したものです。
 
 各スキーマで加わったもの：
 
@@ -408,8 +420,9 @@ erDiagram
 - **v11**（v2.0）：新しい列はありません。上の外部キー付きで 9 つのテーブルを作り直し、新しいインデックス `idx_user_stats_question (question_id)`、`idx_imports_bank (bank_id)`、ユニークな `idx_users_uid ON users(uid) WHERE uid <> ''` を加え、`stats` と `settings` を削除します（6.17）。
 - **v12**（v2.6）：列 `users.display_name TEXT` と一意インデックス `idx_users_display_name`（6.19 節）。
 - **v13**（v3.1）：テーブル `bank_categories`、`devices`、`push_subscriptions`、`saved_sessions`、`push_outbox`。列 `banks.category_id`、`banks.sort`、`sessions.device_id`。インデックス `idx_banks_category`、`idx_sessions_device`、`idx_saved_sessions_device`、`idx_push_outbox_sub`、`idx_push_outbox_due`。6 つのインデックス `idx_activity_refused`、`idx_saved_sessions_remind`、`idx_activity_action_ts`、`idx_devices_cookie`、`idx_push_outbox_done`、（v3.3）`idx_questions_bank_of` も加わります（6.21 節）。そして `idx_questions_sheet` を削除します（6.21 節）。
+- **v14**（v3.7）：テーブル `bank_figures`（6.23 節）。
 
-v1 のテーブル作成文は `backend/src/database/schema.rs`（`SCHEMA`）に履歴として残してあり、その後の追加分はそのすぐ隣にあります（`MIGRATE_V2_TABLES`、`V2_COLUMNS`、…、`MIGRATE_V4_INDEXES`、`V5_COLUMNS`、`V6_COLUMNS`。v2.0 からは `V11_REBUILDS`：9 つのテーブルの定義とそのインデックス）。`SCHEMA` は、ファイルが新しいか、スキーマ 11 より古いときだけ起動時に実行されます（そのため、開くたびに `stats` を作り直すことはありません）。そのあとアップグレードの手順が走ります。どれも `IF NOT EXISTS` を使うか、先に確認してから実行するため、最新のデータベースを開いても**何も書き込みません**（テスト済み：データベースファイルとその `-wal` ファイルは、どちらも 1 バイトも変わりません）。SQLite は `ALTER TABLE … ADD COLUMN` を、保存済みの `CREATE TABLE` の文の末尾に列を書き足す形で記録します。そのため `users` の保存された文は v3 の文に追加した列が付いたものになり、作り直した 9 つのテーブルは `V11_REBUILDS` の定数から、列の順を整えて作られます。新しく作ったデータベースとアップグレードしたデータベースのスキーマは完全に同じです（`db_golden.rs` と、古い各スキーマからの `v20_db.rs` でテスト済み）。 v13 の文は `MIGRATE_V13_CATEGORIES`、`V13_BANK_COLUMNS`、`V13_BANK_INDEX`、`MIGRATE_V13_DEVICES`、`V13_SESSION_COLUMNS`、`V13_SESSION_INDEX`、`MIGRATE_V13_PUSH`、`V13_DROP_INDEXES` です。
+v1 のテーブル作成文は `backend/src/database/schema.rs`（`SCHEMA`）に履歴として残してあり、その後の追加分はそのすぐ隣にあります（`MIGRATE_V2_TABLES`、`V2_COLUMNS`、…、`MIGRATE_V4_INDEXES`、`V5_COLUMNS`、`V6_COLUMNS`。v2.0 からは `V11_REBUILDS`：9 つのテーブルの定義とそのインデックス）。`SCHEMA` は、ファイルが新しいか、スキーマ 11 より古いときだけ起動時に実行されます（そのため、開くたびに `stats` を作り直すことはありません）。そのあとアップグレードの手順が走ります。どれも `IF NOT EXISTS` を使うか、先に確認してから実行するため、最新のデータベースを開いても**何も書き込みません**（テスト済み：データベースファイルとその `-wal` ファイルは、どちらも 1 バイトも変わりません）。SQLite は `ALTER TABLE … ADD COLUMN` を、保存済みの `CREATE TABLE` の文の末尾に列を書き足す形で記録します。そのため `users` の保存された文は v3 の文に追加した列が付いたものになり、作り直した 9 つのテーブルは `V11_REBUILDS` の定数から、列の順を整えて作られます。新しく作ったデータベースとアップグレードしたデータベースのスキーマは完全に同じです（`db_golden.rs` と、古い各スキーマからの `v20_db.rs` でテスト済み）。 v13 の文は `MIGRATE_V13_CATEGORIES`、`V13_BANK_COLUMNS`、`V13_BANK_INDEX`、`MIGRATE_V13_DEVICES`、`V13_SESSION_COLUMNS`、`V13_SESSION_INDEX`、`MIGRATE_V13_PUSH`、`V13_DROP_INDEXES`、v14 の文は `MIGRATE_V14_FIGURES` です。
 
 ## 4. 学習記録を左右する細かな仕様
 
@@ -433,7 +446,7 @@ sha1( ワークシート名 + "\n" + 空白除去(問題文)[:300] + "|" + 空�
 
 **古い形式（v0.7）。** バックエンドと、データベースを開くコマンドラインのコマンドは、起動のたびに、6 節の移行と修復の後で、6 列形式でない有効な問題（`data` に `"lang": "en"` がないもの。4.7 節）をすべて出題停止にします。`active = 0`、`updated_at` = 現在時刻、`seq` は問題集のほかの問題の後ろ（順序は保ったまま）で、インポートがファイルからなくなった問題を出題停止にするのとまったく同じです。問題集、インポート履歴、`user_stats`、`attempts`、`attempt_items` は残ります。有効な問題がなくなった問題集も残るので、6 列形式のファイルで更新することも、削除することもできます。1 つのトランザクションで実行し、問題集ごとに警告を 1 行記録します（`retired 12 questions of bank "Kitchen basics": they use the old 3- / 4-column layout; import the six-column version of the workbook`）。出題停止にするものがなければ、何も書き込みません。3 列や 4 列のファイルはインポートできないので、そうした問題がインポートで復帰することはありません。
 
-問題がデータベースから消えるのは、問題集を削除したとき（`POST /api/banks/delete`）だけです。その問題集の問題（有効なものも無効化されたものも）、`imports` の行、`user_banks` の行（誰がそれを見られるか）、`banks` の行を、1 つのトランザクションで削除します。`withRecords` を指定すると、それらの問題の学習データも削除します：その `user_stats` と `attempt_items` の行、そして `banks` スナップショットにその問題集が含まれていて、まだ存在するほかの問題集が含まれていない `attempts` の行（残っている詳細と一緒に）です。管理者はこの方法で**すべての**ユーザーの学習データを削除します。問題集の管理権限を持つユーザーが自分の問題集を削除するときは、その問題集の**自分の**学習データだけを削除し、ほかのユーザーの記録は残ります（その問題は削除済みと表示されます）。`withRecords` を指定しない場合、`user_stats`、`attempts`、`attempt_items` はそのまま残ります。
+問題がデータベースから消えるのは、問題集を削除したとき（`POST /api/banks/delete`）だけです。その問題集の問題（有効なものも無効化されたものも）、`imports` の行、`user_banks` の行（誰がそれを見られるか）、`bank_figures` の行（その図、v3.7）、`banks` の行を、1 つのトランザクションで削除します。`withRecords` を指定すると、それらの問題の学習データも削除します：その `user_stats` と `attempt_items` の行、そして `banks` スナップショットにその問題集が含まれていて、まだ存在するほかの問題集が含まれていない `attempts` の行（残っている詳細と一緒に）です。管理者はこの方法で**すべての**ユーザーの学習データを削除します。問題集の管理権限を持つユーザーが自分の問題集を削除するときは、その問題集の**自分の**学習データだけを削除し、ほかのユーザーの記録は残ります（その問題は削除済みと表示されます）。`withRecords` を指定しない場合、`user_stats`、`attempts`、`attempt_items` はそのまま残ります。
 
 ### 4.3 間違いノート
 ユーザーごとに、`user_stats` に自分の間違いノートがあります。`wrong > 0` かつ `streak < 2` の問題は間違いノートに入り、連続で 2 回正解すると外れます。試験も練習も、同じように間違いノートを更新します。一部の問題集だけを見られるユーザー（4.17 節）には、その問題集の問題の統計だけが見えます。
@@ -460,6 +473,10 @@ sha1( ワークシート名 + "\n" + 空白除去(問題文)[:300] + "|" + 空�
 - `"lang": "en"`：基準の文（`stem`、`options`、`items`）の言語。3 列と 4 列形式の問題には `lang` のキーはありません。基準の文は日本語です。
 - `"ja"`：英語の問題に合わせて分割した日本語の問題（C 列）。形は `zh` と同じです。C 列が英語の問題と対応していないときはありません（そのとき試験ページは **日本語** のボタンをグレーアウトします）。
 - `"explain"`：言語ごとの解説、覚え方、注記。`{"en": {"explanation", "mnemonic", "note"}, "zh": {…}, "ja": {…}}`。答えの列に 3 つのどれもない言語は省きます。
+
+図のある問題（v3.7）には、キーがもう 1 つあります。図のない問題にはこのキーがなく、JSON は v3.6 と同じです。
+
+- `"figures"`：`[{"at": "stem", "lang": "en", "hash": "…", "w": 1080, "h": 1350, "alt": "…"}, …]`。`at` は `stem`（図が A・B・C 列の上にあった）か `explain`（D・E・F 列）、`lang` は `en`、`zh`、`ja` のどれかです。`hash` は `bank_figures` の行を指し、`w` と `h` はピクセル単位の大きさ、`alt` は Excel で付けた図の代替テキストです（なければ省きます）。並びはページに表示する順です：問題、解説の順で、それぞれ英語、中国語、日本語。図が増えた、変わった、なくなった、移った、または代替テキストが変わったときは、次のインポートでその問題が「更新」になります。問題の id と統計は変わりません。
 
 解説を 1 つしか知らないクライアントのために、6 列形式の問題の `explanation`、`mnemonic`、`note` には、E 列にあれば中国語の文、なければ日本語（F 列）、なければ英語（D 列）が入ります。3 列と 4 列形式の問題は、出題停止の問題としてデータベースに残り、その JSON は以前のバージョンとまったく同じです（新しいキーはありません）。パーサーは今もこれらの形式を読みます（インポートがそれを見分けて拒否するためです）。パーサーのゴールデンテストが、その出力をバイト単位で確かめています。
 
@@ -519,7 +536,7 @@ sha1( ワークシート名 + "\n" + 空白除去(問題文)[:300] + "|" + 空�
 - **`system_settings`** にはサイト全体のスイッチが入ります。`activity.retention_days`（既定 90、7～3650）、`activity.user_visits`（`0` または `1`、既定 `0`）、`users.signin_info`（`0` または `1`、既定 `0`：目）、`push.enabled`（`0` または `1`、既定 `1`：通知機能。v3.1）、`push.required`（`0` または `1`、既定 `0`：一般ユーザーに通知を必須にする。`push.enabled` がオンの間だけ、同時にオフになる。v3.1。スキーマ変更なし）、`push.kind.<kind>.enabled`（`0` または `1`、既定 `1`）、`push.kind.<kind>.window`（`H-H`。ユーザーのタイムゾーンの整時 `from`-`to`。`from` は 0-23、`to` は 1-24、同じ値は不可、`from` > `to` は日付をまたぐ。既定は `remind` が `8-24`、`bank`・`grant`・`version` が `0-24`。v3.2。スキーマ変更なし。この 4 種類用で、テストは保存されません：常にオンで終日）、`geo.source`（`cloudflare`（既定）または `api`）です。`updated_by` は監査用だけのユーザー id で、外部キーはありません。
 
 ### 4.16 削除の順序（子の行から先に）
-すべての外部キーは `ON DELETE NO ACTION` なので、各削除は 1 つのトランザクションの中で、子から先に親を消します。
+`bank_figures` のもの（3.6 節）を除いて、すべての外部キーは `ON DELETE NO ACTION` です。そのため、各削除は 1 つのトランザクションの中で、子を先に消してから親を消します。
 
 | 操作 | 順序 |
 |---|---|
@@ -529,13 +546,21 @@ sha1( ワークシート名 + "\n" + 空白除去(問題文)[:300] + "|" + 空�
 | 端末の削除（30 日未使用でセッションなし） | そのプッシュの購読（先にアウトボックス）、その `saved_sessions`、`devices` の行 |
 | プッシュの購読の削除 | その `push_outbox` の行、次に購読 |
 | 分類の削除 | その問題集は未分類になって未分類のグループの末尾に追加され、グループが振り直され、最後に `bank_categories` の行 |
-| 問題集の削除 | 変更なし（4.2 節）。`push_outbox` から `banks` への外部キーはありません。削除された問題集のキューにある通知は、送る時点で捨てられます |
+| 問題集の削除 | 4.2 節のとおり。図（`bank_figures`）は `banks` の行より先に消します。`push_outbox` から `banks` への外部キーはありません。削除された問題集のキューにある通知は、送る時点で捨てられます |
 
 ### 4.17 誰がどの問題集を見られるか（v0.7）
 - **管理者** は、すべての問題集を利用・管理できます。
 - **一般ユーザー** が見られるのは、`user_banks` にそのユーザーの分として並んだ問題集（管理者がチェックした既存の問題集）だけです。`users.new_banks = 1`（**今後インポートする問題集も含める**）は行を加えるだけです。問題集が作られるたびに（誰かが新しい問題集としてインポートしたとき、またはコマンドラインの `import` がレガシー問題集を作ったとき）、このフラグを持つユーザー全員に、同じトランザクションでその問題集の行が加わります。既存の問題集を加えることはなく、問題集のチェックを外すと、その行だけが削除されます。新しいユーザーは、行がなく、フラグもオフの状態で始まります。v4 への移行の時点でいたユーザーには、既存のすべての問題集の行とフラグを設定したので、アップグレードで問題集を失った人はいません。
 - **問題集の管理権限を持つユーザー**（`users.can_manage_banks = 1`）は、権限がある間、自分が所有する問題集（`banks.owner_id`）も見られ、更新・削除できるのはその問題集だけです。新しい問題集としてインポートした問題集は、インポートしたユーザーのものです。v0.7 より前の問題集と、ログインしたユーザーなしで作られた問題集（コマンドラインの `import`）は、最初の管理者のものです。
 - ユーザーを削除すると、そのセッション、端末（プッシュの購読と保存セッションのマーカーを含む）、学習記録（詳細を含む）、統計、設定、`user_banks` の行を削除します。そのユーザーが所有していた問題集は、削除した管理者に移ります。その AI チャットとメモは AI のデータベースにあり、AI サービスが次の照合のときに削除します（8.3 節）。
+
+### 4.18 図（v3.7）
+`bank_figures` には、問題と解説の図が、ワークブックにあったままの形で入ります。どの図を使うかは `questions.data` に書かれ（4.7 節）、`GET /api/figure` が図を返します（[api.md](api.md) の第 4 節）。
+
+- **問題集ごとに 1 回だけ。** 同じ図を問題集の複数のセルで使っても、保存するのは 1 つです。2 つの問題集に同じ図があれば、それぞれが自分の分を持ちます。
+- **図が消えるとき。** インポートとシートの削除のときに、その問題集のどの問題も使わなくなった図を削除します。出題停止の問題も数えるので、その図は残ります。問題集を削除すると、その図も消えます。
+- **必要な容量。** データベースは図の大きさの分だけ増えます。幅 1080 ピクセルの簡単な図は約 35 KB なので、1000 枚で約 35 MB です。今後のアップグレードが `backups/` に書くコピーにも図が含まれます。
+- **空きディスク容量。** インポートのあと、バックエンドを正常に停止するまで、`xexam.db-wal` がそのインポートと同じくらいの大きさのまま残ることがあります。少なくとも、データベースの大きさ（次のアップグレードのコピーの分）と、いちばん大きいワークブックの 2 倍の大きさを合わせた空きを確保してください（その間、図は両方のファイルにあります）。問題集を削除してもファイルは小さくなりませんが、空いた場所は SQLite が再び使います。
 
 ## 5. バックアップと復元
 
@@ -575,10 +600,10 @@ docker compose start
 
 ## 6. スキーマの移行と古いバージョンへの戻し方
 
-`meta.schema` は、そのデータベースのスキーマを示します（v0.4 までは `1`、v0.5 は `2`、v0.6 は `3`、v0.7 と v0.7.5 は `4`、v0.8 は `5`、v0.9 は `6`、v1.1 は `7`、v1.3 は `8`、v1.4 は `9`、v1.6 は `10`、v2.0 は `11`、v2.6 は `12`。6.12〜6.19 節）。あるバージョンが古いスキーマのデータベースを開くと、そのバージョンのスキーマまで一度に引き上げます。
+`meta.schema` は、そのデータベースのスキーマを示します（v0.4 までは `1`、v0.5 は `2`、v0.6 は `3`、v0.7 と v0.7.5 は `4`、v0.8 は `5`、v0.9 は `6`、v1.1 は `7`、v1.3 は `8`、v1.4 は `9`、v1.6 は `10`、v2.0 は `11`、v2.6 は `12`、v3.1 は `13`、v3.7 は `14`。6.12〜6.23 節）。あるバージョンが古いスキーマのデータベースを開くと、そのバージョンのスキーマまで一度に引き上げます。
 
 1. **バックアップ。** データベースに何かデータが入っていれば、SQLite の `VACUUM INTO` で整合性のとれたコピーを、`xexam.db` と同じ場所の `backups/xexam-schema<N>-<YYYYmmdd-HHMMSS>.db` に書き出します。`<N>` は、今回の起動の前にファイルが持っていたスキーマです（既存のファイルは上書きせず、代わりに `-2`、`-3`……を付けます）。段階がいくつ続いても、バックアップは常に **1 つ** です。コピーは古いスキーマの、それだけで完結した 1 つのファイルで、`-wal` ファイルにまだあった変更も含みます。`VACUUM INTO` は完全なファイルを書き出すので、アップグレードの前に**データベースと同じくらいの空きディスク容量**を確保してください（スキーマ 11 へのアップグレードはテーブルも作り直すので**約 2 倍**、6.17）。コピーは時間がたっても削除されず（削除されるのは、もう一度失敗したアップグレードが重ねて書いたコピーだけです。6.17）、後で削除したもの（記録、問題集、ユーザー）も残るので、それが問題になるときは古いコピーを自分で削除してください。**コピーを書き出せない場合**（ディスクがいっぱい、権限がないなど）、プログラムは起動せず、何も変更しません。理由はログに出ます。
-2. **移行。** **1 つの** `BEGIN IMMEDIATE` トランザクションの中で、古いスキーマから現在のスキーマまでのすべての段階を行い（6.1、6.4、6.5、6.8、6.10、6.17、6.19、そしてリリース前の v4 のデータベースの変換）、最後に `meta.schema` を設定します。
+2. **移行。** **1 つの** `BEGIN IMMEDIATE` トランザクションの中で、古いスキーマから現在のスキーマまでのすべての段階を行い（6.1、6.4、6.5、6.8、6.10、6.12〜6.23、そしてリリース前の v4 のデータベースの変換）、最後に `meta.schema` を設定します。
 3. **ジャーナルモード。** その後で初めて、バックエンドはファイルを WAL に切り替えます（2.1 節）。
 
 ログにはコピーの名前が出ます：`Upgraded the database to schema 6. A copy of the previous version was saved first: /data/backups/xexam-schema5-….db (restore it if you ever go back to an older version).`（「データベースをスキーマ 6 に更新しました。先に以前のバージョンのコピーを保存しました……（古いバージョンに戻すときは、これを復元してください）」）。新規のデータベースも同じ手順を通ります（バックアップはなく、レガシー問題集も作りません）。そのため、新しいデータベースと移行したデータベースは同じ構造になります。
@@ -633,7 +658,7 @@ v0.4 までは、2 つの実装が**同じファイル、同じスキーマ**を
 
 - **古いバージョンが作り直した旧テーブル**（スキーマ 11 以降）：v1.9 のバックエンドは開くたびに v1 の `SCHEMA` を実行するので、ロールバックの後に空の `stats` テーブルを作り直します。空の `stats` や `settings` はもう一度削除されます。行が入っているものは残され、ログに `Warning: the legacy table <t> was re-created by an older version and holds <n> rows; it was kept.` と出ます。
 - **`users.uid` のユニークインデックス**：`idx_users_uid` がなく（重複のために作成を見送った場合。6.17）、重複するスタンプがもうなければ、作成します。
-- **足りないインデックス**：6.21 の追加のインデックスのどれかがないスキーマ 13 のファイルは、それを受け取ります（v3.1）。*(v3.4)* スキーマ 8 の `activity_log` のユニークでない 4 つのインデックス（`idx_activity_ts`、`idx_activity_user`、`idx_activity_action`、`idx_activity_prune`）のどれかがないファイルは、新しいデータベースと同じ SQL の文でそれらを受け取ります。v8 のステップは 1 回しか実行されず、後のステップはこのテーブルを作り直さないため、v1.3 のリリース前のビルドがスキーマ 8 に上げたデータベースには `idx_activity_prune` がありませんでした。v3.1.1～v3.3 では、このインデックスを `INDEXED BY` で指定する操作履歴の保存期間の処理が `no such index` で失敗し、50 万行の上限と拒否されたログインの削除が実行されていませんでした。インデックスの追加に失敗した場合は警告をログに書いて起動を続けます。保存期間の処理はインデックスがなくても、遅くなるだけで実行されます。スキーマの変更もバックアップのコピーもなく、そろっているファイルには書き込みません。
+- **足りないインデックス**：6.21 の追加のインデックスのどれかがないスキーマ 13 以降のファイルは、それを受け取ります（v3.1）。*(v3.4)* スキーマ 8 の `activity_log` のユニークでない 4 つのインデックス（`idx_activity_ts`、`idx_activity_user`、`idx_activity_action`、`idx_activity_prune`）のどれかがないファイルは、新しいデータベースと同じ SQL の文でそれらを受け取ります。v8 のステップは 1 回しか実行されず、後のステップはこのテーブルを作り直さないため、v1.3 のリリース前のビルドがスキーマ 8 に上げたデータベースには `idx_activity_prune` がありませんでした。v3.1.1～v3.3 では、このインデックスを `INDEXED BY` で指定する操作履歴の保存期間の処理が `no such index` で失敗し、50 万行の上限と拒否されたログインの削除が実行されていませんでした。インデックスの追加に失敗した場合は警告をログに書いて起動を続けます。保存期間の処理はインデックスがなくても、遅くなるだけで実行されます。スキーマの変更もバックアップのコピーもなく、そろっているファイルには書き込みません。
 - 起動のたびに `foreign_key_check` を丸ごと実行することはしません。強制によって新しい孤児は生まれませんし、記録が増えるほどその検査には時間がかかるからです。最新のファイルには書き込みません。
 
 その後、古い形式の問題を出題停止にします（4.2 節）。
@@ -778,7 +803,7 @@ v2.5 のバックエンドはスキーマ 12 のファイルをそのまま開�
 
 行は変わりません。どの問題集も `category_id` は NULL、`sort` は 0、どのセッションも `device_id` は NULL になります。スキーマ 13 のファイルを開くたびに、起動時の確認が、v1.9 のバイナリが作り直していた `idx_questions_sheet` を再び削除します。最新のファイルはバイト単位で同じままです（テスト済み）。ログの行は `system.migrate` で `{"from": 12, "to": 13}` です（1 行。ストアの時計の時刻で書かれ、ファイルにデータがあったときだけ。古いスキーマからの場合も `"to": 13`）。ログには `Upgraded the database to schema 13. A copy of the previous version was saved first: <パス> …` と出ます。ほかのアップグレードと同じく 1 つのトランザクションで実行され、想定外のことがあればファイルはスキーマ 12 のままバックアップだけが残ります。新しい設定のキー `push` と `tz`、`meta` の印には移行は要りません（4.14 節、4.15 節）。
 
-テスト：`backend/tests/v31_migrate.rs`（新規のスキーマ 13 のファイルと、スキーマ 12 から上げたファイルが、保存された SQL まで同じであること。バックアップとログの行。2 回目に開いてもバイト単位で同じであること。新しいスキーマ番号のファイルがそのまま開くこと。削除したインデックスが再び削除されること。シートのクエリのプラン。4.16 の削除の順序）、`backend/tests/db_golden.rs`（スキーマのオブジェクト 62 個の一覧）、`backend/tests/v33_db.rs`（v3.3：クエリプランが `idx_questions_bank_of` をカバリングインデックスとして使うこと、それがない 13 のファイルが次に開いたときに受け取ること、ランキングのキャッシュがすべての書き込みに追従すること、`PRAGMA cache_size`）、`backend/tests/v34_activity_heal.rs`（v3.4：`idx_activity_prune` のないスキーマ 13 のファイルがそれを取り戻して保存期間の処理が動くこと、追加するインデックスがそれぞれ単独でも戻ること、インデックスがない間も保存期間の処理が動くこと、最新のファイルには書き込まないこと、追加の一覧がスキーマ 8 のスクリプトと一致すること）、`backend/tests/v20_db.rs`（すべての古いスキーマが 13 になること、外部キー 17 個）、`tests/integration/migrate_check.py`（CI での、すべての古い形からのアップグレード）。
+テスト：`backend/tests/v31_migrate.rs`（新規のスキーマ 13 のファイルと、スキーマ 12 から上げたファイルが、保存された SQL まで同じであること。バックアップとログの行。2 回目に開いてもバイト単位で同じであること。新しいスキーマ番号のファイルがそのまま開くこと。削除したインデックスが再び削除されること。シートのクエリのプラン。4.16 の削除の順序）、`backend/tests/db_golden.rs`（スキーマのオブジェクトの一覧。スキーマ 14 からは 64 個）、`backend/tests/v33_db.rs`（v3.3：クエリプランが `idx_questions_bank_of` をカバリングインデックスとして使うこと、それがない 13 のファイルが次に開いたときに受け取ること、ランキングのキャッシュがすべての書き込みに追従すること、`PRAGMA cache_size`）、`backend/tests/v34_activity_heal.rs`（v3.4：`idx_activity_prune` のないスキーマ 13 のファイルがそれを取り戻して保存期間の処理が動くこと、追加するインデックスがそれぞれ単独でも戻ること、インデックスがない間も保存期間の処理が動くこと、最新のファイルには書き込まないこと、追加の一覧がスキーマ 8 のスクリプトと一致すること）、`backend/tests/v20_db.rs`（すべての古いスキーマが現在のスキーマになること、外部キーはスキーマ 14 から 18 個）、`tests/integration/migrate_check.py`（CI での、すべての古い形からのアップグレード）。
 
 ### 6.22 v3.0 に戻す
 
@@ -792,6 +817,22 @@ UPDATE sessions SET device_id = NULL; DELETE FROM devices;
 ```
 
 `backups/xexam-schema12-….db` を復元しても構いません。アップグレード直前の状態そのものに戻りますが、それ以降に書き込まれたものはすべて失われます。もう一度 v3.1 にするのは普通に開くだけです（ファイルはすでにスキーマ 13）。端末は次のリクエストでまた登録され、スマートフォンは次にアプリを開いたときにまた購読します。AI のデータベースには何も影響しません。
+
+### 6.23 スキーマ v14（v3.7）
+
+メインのデータベースは、v3.7 のバックエンドの最初の起動で一度だけ、バックアップのコピー `backups/xexam-schema13-<日時>.db` を作ったあと、スキーマ 13 から**スキーマ 14**に上がります（データのないファイルにはバックアップを作りません。もっと古いスキーマからは、その古いスキーマのバックアップ 1 つだけを作り、それまでのステップが同じトランザクションの中で先に実行されます）。このステップは、テーブル `bank_figures`（3.1 節）を作り、`meta.schema` を `14` にします。行は変わりません。図は、図のあるワークブックを次にインポートしたときに入ります。ログの行 `system.migrate` は `{"from": 13, "to": 14}` で、ログには `Upgraded the database to schema 14. A copy of the previous version was saved first: <パス> …` と出ます。
+
+テスト：`backend/tests/v37_pictures.rs`（スキーマ 13 と 12 のファイルがバックアップ 1 つで上がること。もう一度開いても図が残ること。v3.6 の文で問題集を削除すると図も消えること。どの図が残り、どの図が消えるか）、`backend/tests/db_golden.rs`、`backend/tests/v20_db.rs`、`tests/integration/migrate_check.py`（CI での、すべての古い形からのアップグレード）。
+
+### 6.24 v3.6 に戻す
+
+v3.6 のバックエンドはスキーマ 14 のファイルをそのまま開けます。新しいテーブルとキー `figures` は無視し、問題を図なしで表示します。そのため、戻すのに**復元は要りません**。イメージのタグを変えて起動するだけです。
+
+- v3.6 で問題集を削除すると、その図も消えます。
+- v3.6 でインポートすると、そのファイルの問題は図なしで保存されます。v3.7 に戻ったら、ワークブックをもう一度インポートしてください。そのとき、使われなくなった図も削除されます。
+- v3.6 が受け付けるワークブックは 20 MB までです。
+
+`backups/xexam-schema13-….db` を復元しても構いません。アップグレード直前の状態そのものに戻りますが、それ以降に書き込まれたものはすべて失われます。
 
 ## 7. 旧 `progress.json`
 
@@ -1323,19 +1364,19 @@ docker compose start
 
 ## 9. 2 つのデータベースのスキーママップ（v3.1）
 
-読み方の手引きです。どんなテーブルがあり、それぞれ何のためのもので、どうつながっているかを示します。メインのデータベースはスキーマ 13、AI のデータベースはスキーマ 11 のものです。テーブル名と列名は保存されているとおりです。第 3 節と 8.2 節はすべての列を描き、この節は各データベースの関係だけを 1 枚に描きます。ここに書いたことでテーブルが変わることはありません。
+読み方の手引きです。どんなテーブルがあり、それぞれ何のためのもので、どうつながっているかを示します。メインのデータベースはスキーマ 14、AI のデータベースはスキーマ 11 のものです。テーブル名と列名は保存されているとおりです。第 3 節と 8.2 節はすべての列を描き、この節は各データベースの関係だけを 1 枚に描きます。ここに書いたことでテーブルが変わることはありません。
 
 ### 9.1 メインのデータベース `xexam.db`（バックエンド）
 
 | 領域 | テーブル | 補足 |
 |---|---|---|
-| 問題集 | `bank_categories`（v3.1）、`banks`、`questions`、`imports` | 問題集は取り込んだ 1 つのワークブックです。ワークブックから消えた問題は削除ではなく無効化（`active = 0`）されます。問題集が属する分類は最大 1 つです |
+| 問題集 | `bank_categories`（v3.1）、`banks`、`questions`、`imports`、`bank_figures`（v3.7） | 問題集は取り込んだ 1 つのワークブックです。ワークブックから消えた問題は削除ではなく無効化（`active = 0`）されます。問題集が属する分類は最大 1 つです |
 | 学習記録と間違いノート | `attempts`、`attempt_items`、`user_stats`、`saved_sessions`（v3.1） | `attempts` はアプリで学習記録（試験または練習）と呼ぶものです。`saved_sessions` は未完了のものの印です |
 | ユーザーとアクセス | `users`、`sessions`、`devices`（v3.1）、`user_banks`、`user_settings` | セッションは端末に、端末はユーザーに属します |
 | 通知 | `push_subscriptions`、`push_outbox`（v3.1） | users → devices → 購読 → アウトボックス |
 | システム | `meta`、`system_settings`、`activity_log` | |
 
-スキーマ 11 からメインのデータベースには外部キーがあり、すべて `ON DELETE NO ACTION` で、実線で示します（子の行を残してしまう削除は失敗します。コードはこれまでどおり子の行を先に削除します：4.16 節）。点線は、あえて外部キーを付けていない関係です（`attempt_items`、`user_stats`、`system_settings`、`activity_log`、`saved_sessions` の備考を参照）。すべてのテーブルのすべての列は第 3 節にあります。
+スキーマ 11 からメインのデータベースには外部キーがあり、`bank_figures` のもの（`CASCADE`、3.6 節）を除いてすべて `ON DELETE NO ACTION` で、実線で示します（子の行を残してしまう削除は失敗します。コードはこれまでどおり子の行を先に削除します：4.16 節）。点線は、あえて外部キーを付けていない関係です（`attempt_items`、`user_stats`、`system_settings`、`activity_log`、`saved_sessions` の備考を参照）。すべてのテーブルのすべての列は第 3 節にあります。
 
 ```mermaid
 erDiagram
@@ -1355,6 +1396,7 @@ erDiagram
   banks ||--o{ user_banks : "bank_id"
   banks |o--o{ questions : "bank_id"
   banks |o--o{ imports : "bank_id"
+  banks ||--o{ bank_figures : "bank_id"
   attempts ||--o{ attempt_items : "attempt_id"
   attempts |o..o{ saved_sessions : "session_key (ソフトな参照、外部キーなし)"
   questions |o..o{ attempt_items : "question_id (ソフトな参照、外部キーなし)"
@@ -1370,6 +1412,7 @@ erDiagram
 | `banks` | 問題集。AI が作った問題集のジョブキーと情報、v3.1 からは分類とその中の位置を含みます | PK `id`。`owner_id` から `users`（NULL 可）。`category_id` から `bank_categories`（NULL 可） | `ai_job` は部分一意インデックス。`idx_banks_owner`、`idx_banks_category (category_id, sort)`。`sort` が 0 ＝ まだ未配置 |
 | `questions` | 1 問につき 1 行。問題全体（全言語）は `data` の JSON | PK `id`（テキスト）。`bank_id` から `banks`（NULL 可） | 問題集別とレイアウト別（問題集、シート、active、seq）のインデックス。`idx_questions_sheet` はスキーマ 13 で削除 |
 | `imports` | Excel インポートごとの結果の件数 | PK `id`、`bank_id` → `banks`（NULL 可） | スキーマ 11 から `idx_imports_bank` |
+| `bank_figures` | 問題集の問題と解説の図。異なる図を 1 回ずつ（v3.7） | PK `(bank_id, hash)`、`bank_id` → `banks`、`ON DELETE CASCADE` | `questions.data` が `hash` で指します。`bytes` は最後の列なので、ほかの列を読むときに図は読みません |
 | `attempts` | 学習記録。試験または練習 1 回につき 1 行 | PK `id`、`user_id` → `users`（NULL は持ち主のいない古い記録） | `sheets` と `banks` はあえて JSON のスナップショット。`mode` に `CHECK` はない（古い記録には任意の JSON が入りうる） |
 | `attempt_items` | 記録の各問題への回答 | PK `(attempt_id, seq)`、`attempt_id` → `attempts`、`question_id` → `questions`（ゆるい関係、**外部キーなし**） | 問題より記録のほうが長く残ることがあり、レガシーの問題集は問題集ごとに区別しない id を使う |
 | `user_stats` | ユーザーと問題ごとの挑戦・正解・不正解・連続正解（間違いノート） | PK `(user_id, question_id)`、`user_id` → `users`、`question_id` はゆるい関係（**外部キーなし**） | スキーマ 11 から `idx_user_stats_question`（問題集の削除は問題で行を探す） |
@@ -1461,7 +1504,8 @@ erDiagram
 - 時刻は `*_at INTEGER`（UNIX 秒、UTC）、真偽値は `INTEGER NOT NULL DEFAULT x CHECK (col IN (0, 1))`、列挙には `CHECK` を付けます。
 - 同じデータベース内を指す ID は `*_id` で外部キーを付け、`ON DELETE` を明記します。付けない場合は理由をコメントに書きます。
 - 新しい `updated_by` はユーザー ID、言語コードは `en`、`zh-CN`、`ja` です。
-- メインのデータベースの外部キーは `ON DELETE NO ACTION` と明記します：親は子を削除してからでないと削除できません（`CASCADE` も `SET NULL` も使いません）。AI のデータベースは 9.2 に書いたとおり `CASCADE` と `SET NULL` を使います。
+- メインのデータベースの外部キーは `ON DELETE NO ACTION` と明記します：親は子を削除してからでないと削除できません（`CASCADE` も `SET NULL` も使いません。唯一の例外は `bank_figures` です。3.6 節）。AI のデータベースは 9.2 に書いたとおり `CASCADE` と `SET NULL` を使います。
 - 既存の名前と、メインのデータベースの古いテキスト形式の時刻の列はそのままにします。
 - **あえて残した不一致**（記録しただけで、v2.0 では変えていません）：メインのデータベースは時刻をテキスト（`YYYY-MM-DD HH:MM:SS`）で、AI のデータベースは UNIX 秒で持ちます。`updated_by` は `system_settings` ではユーザー ID、AI のデータベースではユーザー名（TEXT）です。`study_shared.lang` は `zh`、`messages.lang` は `zh-CN` を使います。名前には歴史的なものがあります（`attempts` はアプリでいう学習記録、`legacy_ids`、`banks.filename`）。
 - スキーマ 13 の新しいテーブルも同じ規則に従います。時刻の列はすべて `INTEGER` の Unix 秒、真偽値にはすべて `CHECK (… IN (0, 1))`、列挙にはすべて `CHECK` があり、外部キーはすべて `ON DELETE NO ACTION` と明記されています。
+- `bank_figures`（スキーマ 14）の時刻は `questions` や `imports` と同じくテキストで、`CHECK` はありません。書き込むのはインポートだけで、バックエンドが返すのは決まった 3 種類の画像だけだからです。

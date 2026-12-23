@@ -15,6 +15,7 @@ import { htmlLang, shown } from '../domain/language.ts';
 import { studyButton, studyDock, studyState, type StudyTarget } from '../components/ai-plus-controls.ts';
 import { aiSetMark, kindLabel } from '../components/common.ts';
 import { BACKDROP_ID, POS_BTN_ID, RAIL_ID, applySheet, closeSheet, installSheetListeners, onSheetTouchEnd, onSheetTouchStart, resetSheet, sheetOpen, toggleSheet } from '../components/quiz-drawer.ts';
+import { figureBlock, preloadFigures } from '../components/figure.ts';
 import { shortLabel } from '../components/icon-button.ts';
 import { isStruck } from '../domain/strike.ts';
 import { watchStrikeMarks } from '../components/strike-mark.ts';
@@ -155,7 +156,7 @@ export function renderQuiz(): HTMLElement {
     const parts = answerReview(q, view, ans, ok);
     body = parts.body;
     verdictEl = h('p', { class: 'pverdict ' + (ok ? 'ok' : 'ng'), tabindex: '-1' }, svgMark(ok), ok ? t('quiz.practice.right') : t('quiz.practice.wrong'));
-    feedback = h('div', { class: 'pfeed' }, verdictEl, parts.verdict, explainBlocks(q, view.lang));
+    feedback = h('div', { class: 'pfeed' }, verdictEl, parts.verdict, explainBlocks(q, view.lang, { want: se.lang, no: se.idx + 1, eager: true }));
   } else if (q.kind === 'hotspot') {
     body = h('div', { class: 'hs' }, q.items.map((it, i) => h('div', { class: 'hs-item' },
       h('span', { class: 'hs-no' }, i + 1),
@@ -283,8 +284,11 @@ export function renderQuiz(): HTMLElement {
       aiSetMark(q.bank),
       langSwitch(q, view.lang, (l) => setSessionLang(l), { focusKey: 'lang' })),
     h('div', { class: 'stem' }, paras(view.stem, undefined, lang)),
+    figureBlock(q, 'stem', se.lang, { no: se.idx + 1, eager: true }),
     body,
     feedback);
+  // v3.7: fetched ahead: the next question's picture, and in a practice (never in an exam) the explanation's
+  preloadFigures([[se.qs[se.idx + 1], 'stem'], [practice ? q : undefined, 'explain']], se.lang);
   // The AI+ dock of a practice sits right under the card (the panel itself is built by components/ai-panel.ts)
   const dock = target && hintSpec && aiState ? studyDock(target, hintSpec, aiState) : null;
   // Up to 880 px (or a phone turned sideways) the bar sits under the panel and stays pinned while the card or the panel is

@@ -173,10 +173,11 @@ export const quizMark = (from: string, doc: string): QuizMark => ({ xqFrom: from
  * route (the entry right below it is that route, so going back to it leaves no quiz entry behind and never leaves the app);
  * 2 on the answer sheet's entry above such a quiz entry (it copies the quiz entry's state).
  */
-export function quizBackSteps(state: unknown, target: string, doc: string): 0 | 1 | 2 {
+export function quizBackSteps(state: unknown, target: string, doc: string): 0 | 1 | 2 | 3 {
   if (typeof state !== 'object' || state === null) return 0;
-  const s = state as Partial<QuizMark> & { qzSheet?: unknown };
+  const s = state as Partial<QuizMark> & { qzSheet?: unknown; figView?: unknown };
   if (s.xqDoc !== doc || typeof s.xqFrom !== 'string') return 0;
   if (!sameRoute(parseHash(normHash(s.xqFrom)), parseHash(normHash(target)))) return 0;
-  return s.qzSheet === true ? 2 : 1;
+  // v3.7: the full-screen picture's entry stands above the quiz entry like the answer sheet's
+  return (1 + Number(s.qzSheet === true) + Number(s.figView === true)) as 1 | 2 | 3;
 }

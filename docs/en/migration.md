@@ -4,6 +4,7 @@
 
 > This document covers every upgrade path, newest first. From v0.8 → v0.9 on, each section has the name of its entry (for example **v3.0 → v3.1**); the older ones are numbered:
 >
+> - **v3.6 → v3.7**: `docker compose pull` and `docker compose up -d` for the three images. The main database moves to schema 14 on start after the copy `backups/xexam-schema13-<date-time>.db` (one new table for pictures); the AI database stays at schema 11. No new variable, no `docker-compose.yml` change. A reverse proxy of your own in front of Xexam should allow uploads of 80 MB. Rolling back to v3.6 needs no restore.
 > - **v3.5 → v3.6**: `docker compose pull` and `docker compose up -d` for the three images, nothing else. No schema change (main schema 13, AI schema 11), no new variable, no `docker-compose.yml` or Nginx change. Rolling back to v3.5 needs no restore.
 > - **v3.1 → v3.5** (also from v3.1.1, v3.2, v3.3 and v3.4): `docker compose pull` and `docker compose up -d`, nothing else is required. No schema change (main schema 13, AI schema 11), no new variable. You need the new `docker-compose.yml` only if you set `XEXAM_PUSH_SUBJECT` or `XEXAM_PUSH_VAPID_KEY` in `.env`, or use the bundled `cloudflared`. Rolling back needs no restore.
 > - **v3.0 → v3.1**: `docker compose pull` and `docker compose up -d`, nothing else is required. The main database moves to schema 13 on start after the copy `backups/xexam-schema12-<date-time>.db` (five new tables and three new columns: question bank categories, signed-in devices, notifications and the markers of unfinished practices); the AI database stays at schema 11. Two optional new variables (`XEXAM_PUSH_SUBJECT`, `XEXAM_PUSH_VAPID_KEY`), no required `docker-compose.yml` or Nginx change for a standard install. Rolling back to v3.0 works without a restore; deleting a user afterwards needs the SQL of “Going back to v3.0”.
@@ -38,6 +39,34 @@
 > **Going straight to v1.0 from an older version** applies every step of the sections below in one go with the current images: one backup named after the schema the database had, then the migration to the current schema (6 for the main database, 4 for the AI database). The sections below are written for the version they lead to, so where one says schema 5, v1.0 ends at schema 6, the log says `Upgraded the database to schema 6`, `/api/info` shows `1.0` and ai-service creates its database at schema 4.
 >
 > **Every upgrade from v0.6 or older retires all your questions.** Since v0.7 only the six-column Excel layout can be imported, and every start retires the questions that were imported from the three- and four-column layouts of earlier versions; every question of v0.6 and older is in one of those. The banks, the study records and the statistics stay. Prepare a six-column version of each workbook before you upgrade (section 12 of [usage.md](usage.md)), and update each bank with it afterwards (section 2.4).
+
+## v3.6 → v3.7
+
+### What changes
+
+- **Pictures** in questions and explanations: they come from the Excel workbook. Your banks look the same as before until you import a workbook that contains pictures (section 12.6 of [usage.md](usage.md)).
+- **The main database** moves from schema 13 to schema 14: one new table, `bank_figures`; no existing row changes. One backup copy is written first, `/data/backups/xexam-schema13-<date-time>.db`. **The AI database** stays at schema 11.
+- **An Excel upload may have 80 MB** (20 MB before). The AI import keeps its limit.
+- **Memory**: only large workbooks need more. While one of about 80 MB is uploaded and read, the three containers together need about 250 MB, with two at the same time about 560 MB (estimates). We recommend 2 GB of RAM for the server, and at least 1 GB.
+- **Disk**: the database grows by the size of the pictures (about 35 KB for a simple drawing), and so does every backup copy.
+- **Scripts that call the API** keep working. Questions with pictures have the new key `figures` ([api.md](api.md)).
+
+### Before the upgrade
+
+- Keep free disk space of about the size of the database, for the backup copy.
+- **If you run your own reverse proxy in front of Xexam**, raise its body limit to 80 MB, at least for `/api/upload`; otherwise it refuses large workbooks with 413. In Nginx: `client_max_body_size 80m;`. The Nginx inside Xexam needs no change by you, and the limit of a Cloudflare Tunnel on the Free and Pro plans (100 MB) is high enough.
+
+### Upgrade
+
+`docker compose pull`, then `docker compose up -d`; upgrade the three images together. `docker-compose.yml`, `.env` and the data volumes stay as they are. The backend log says `Upgraded the database to schema 14. A copy of the previous version was saved first: /data/backups/xexam-schema13-….db …`.
+
+### Check
+
+The app menu shows **Xexam v3.7**. On **Question banks**, the **Excel format and import guide** has the part **Pictures**. When you import a workbook with pictures, the preview shows the chip **Pictures** with their number.
+
+### Going back to v3.6
+
+Change `:latest` to `:v3.6` for the three images and run `docker compose up -d`. **No restore is needed**: v3.6 opens the database as it is and shows the questions without pictures. It accepts workbooks of up to 20 MB only, and a bank that you import with v3.6 loses its pictures; import the workbook again after the next upgrade. Details: section 6.24 of [database.md](database.md). To go back further, continue with the next section.
 
 ## v3.5 → v3.6
 

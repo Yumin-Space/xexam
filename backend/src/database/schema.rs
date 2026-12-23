@@ -54,7 +54,10 @@
 //!   practice / exam (`saved_sessions`), and the unused `idx_questions_sheet` is dropped. A v3.0 binary opens a v13 file unchanged;
 //!   deleting a user who has rows in the new tables then fails until the v3.0 rollback SQL ran (docs/en/database.md section 6.22).
 
-pub const SCHEMA_VERSION: &str = "13";
+//! - Schema v14 (v3.7) is additive: one table, `bank_figures`, the pictures of a bank's questions (`MIGRATE_V14_FIGURES`). A v3.6
+//!   binary opens a v14 file unchanged, ignores the pictures and can still delete a bank that has some.
+
+pub const SCHEMA_VERSION: &str = "14";
 
 pub const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -671,3 +674,23 @@ pub const V13_EXTRA_INDEX_NAMES: [&str; 6] = [
     "idx_push_outbox_done",
     "idx_questions_bank_of",
 ];
+
+/// v14 (v3.7): the pictures of a bank's questions, each different one once per bank. `questions.data` names them
+/// (`"figures"[].hash`, the first 32 hex digits of the SHA-256 of the bytes). `bytes` is the last column on purpose: reading
+/// any other one never walks the picture.
+///
+/// The only `ON DELETE CASCADE` of this database: a v3.6 binary does not know the table and could not delete a bank with
+/// pictures otherwise. So a later rebuild of `banks` MUST run with foreign keys off (as `store::migrate` does): dropping the
+/// old table would delete every picture.
+pub const MIGRATE_V14_FIGURES: &str = "
+CREATE TABLE IF NOT EXISTS bank_figures (
+  bank_id  INTEGER NOT NULL REFERENCES banks(id) ON DELETE CASCADE,
+  hash     TEXT    NOT NULL,
+  mime     TEXT    NOT NULL,
+  width    INTEGER NOT NULL,
+  height   INTEGER NOT NULL,
+  added_at TEXT    NOT NULL,
+  bytes    BLOB    NOT NULL,
+  PRIMARY KEY (bank_id, hash)
+);
+";

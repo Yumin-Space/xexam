@@ -6,6 +6,27 @@ Xexam 每个版本的变化，最新的版本排在最前面。程序里的 **�
 
 <!-- Every update adds one entry at the very top of all three changelogs (docs/en, docs/ja and docs/zh-CN): ### vX.Y — date, with the version equal to CODE_VERSION in VERSION and the same headings in all three (CI checks this). The About page shows the entries and the GitHub Release notes come from the English one, so keep to simple Markdown: paragraphs, "- " bullets, nested "  - " bullets, **bold** and `code`. Links are relative to this folder. -->
 
+### v3.7 — 2026-12-24
+
+**题目和解析可以带图片了：把图片放进 Excel 工作簿，再导入就行。主库先写一份备份副本再升到 schema 14，AI 库仍是 schema 11；三个镜像请一起升级。如果你自己在 Xexam 前面放了反向代理，请让它接受 80 MB 的上传（[migration.md](migration.md) 的“v3.6 → v3.7”）。**
+
+- **题目和解析里的图片**
+  - 题目的图在题目文字下面，考试、练习、成绩页和学习记录里都有。
+  - 解析的图在解析文字上面，只和答案一起出现：练习里点 **核对答案** 之后，以及成绩页和学习记录里。考试中永远不会显示。
+  - 点一下图片就全屏查看，再点一下放大；也可以用两根手指、鼠标或加号、减号按钮。点 X、点图片旁边、按 `Esc` 或返回，就回到原来的地方。
+  - 图片加载时页面不会跳动。加载不出来时，可以点 **重新加载**。深色主题下，图片保持白底。
+  - 没有文字的图只放一种语言就够了，其他语言也会显示它。
+- **用 Excel 添加图片**
+  - 把图片浮在单元格上面：A、B、C 列是题目，D、E、F 列是解析，依次是英语、中文、日语。可以用 PNG、JPEG 和 GIF，每张最大 2 MB，一个单元格最多 4 张。
+  - 导入预览会数出图片张数，并列出不能用的图（每个工作表最多列 30 条）：在哪个单元格、什么原因、怎么解决。如果有题目会失去现在的图片，也会提醒你。有图片不能用，不会让导入失败。
+  - 题库管理页面的说明里多了 **图片** 一节；怎样做出在手机上看得清的图，[usage.md](usage.md) 第 12.6 节也有说明。
+  - Excel 文件最大从 20 MB 提高到 80 MB。AI 导入的上限不变。
+  - 放进单元格*里面*的图片会顶替单元格的文字。这样的单元格现在按空单元格处理，不再把错误值当成文字显示。
+- **下载**：下载的 Excel 和 Word 都带图片。下载的 Excel 再导入，什么都不会变。想一次看完一个题库的所有图片，用 Word 最快。
+- **AI**：图片不会发给 AI。题目带图片时，会告诉 AI 有图片以及图片的替代文字；解析的图不会提到。
+- **服务器**：大的工作簿短时间内需要更多内存，一份 80 MB 的估计需要 250 MB；有 2 GB 内存就很宽裕。数据库会增大，增大的量就是图片的大小。同一个地址同时最多进行 4 个 Excel 上传，所有地址加起来 6 个。
+- **API**：新增 `GET /api/figure`；带图片的题有 `figures`；导入预览有 `figures`、`figureNotes`、`figureNotesMore`、`figureNotesRefused` 和 `figuresLost`。
+
 ### v3.6 — 2026-12-24
 
 **管理员可以给普通用户开启 AI 对话的自由模式，自由模式的 AI 对话不再限次数。表结构不变（主库 13，AI 库 11）；三个镜像请一起升级，不用做别的（[migration.md](migration.md) 的“v3.5 → v3.6”）。**

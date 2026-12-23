@@ -88,6 +88,7 @@
 
 /* Preview: the counts are soft tags (label and number in one tag), then callouts, the decision, the sheet rows */
 .bk-chips { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; }
+.bk-chips + .bk-hint { margin-top: 6px; }
 .bk-chip {
   display: inline-flex; align-items: baseline; gap: 6px; padding: 0 6px;
   border-radius: 4px; background: var(--fill); font-size: 12.5px; font-weight: 500; line-height: 1.7; color: var(--ink2);
@@ -128,6 +129,11 @@
 @media (hover: hover) { .bk-warn-fold > summary:hover { background: var(--hover); color: var(--ink); } }
 .bk-warn-fold > summary:focus-visible { outline-offset: 0; }
 .bk-warn-fold .bk-warn-rows { margin-top: 4px; }
+/* v3.7: the pictures that need attention, under one or two headings */
+.bk-figs { margin-top: 12px; font-size: 14px; line-height: 1.6; }
+.bk-figs h3 { margin: 0 0 4px; font-size: 14px; }
+.bk-figs :is(ul, details) + h3 { margin-top: 12px; }
+.bk-figs p { margin-top: 8px; }
 .bk-acts { margin-top: 16px; }
 /* Section label inside a block ("Sheets") */
 .bk-sub { margin: 24px 0 4px; font-size: 13.5px; font-weight: 600; color: var(--ink2); }

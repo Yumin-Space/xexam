@@ -12,6 +12,7 @@ use xexam_backend::api::{build_router, AppState};
 use xexam_backend::config::Config;
 use xexam_backend::database::{JournalMode, LegacyMigration, Store, SystemClock};
 use xexam_backend::error::DbError;
+use xexam_backend::models::FigureNote;
 use xexam_backend::services::{Engine, RealEngine};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -459,7 +460,92 @@ fn run_import(path: &Path, data_dir: &Path, journal: JournalMode) -> i32 {
             say(&format!("  Not imported: {sheet} row {row}: {reason}"));
         }
     }
+    report_figures(&plan);
     0
+}
+
+/// v3.7: what an import says about pictures: how many were used per column, the questions that lost theirs, and the notes.
+fn report_figures(plan: &serde_json::Value) {
+    let number = |v: &serde_json::Value, k: &str| v.get(k).and_then(|n| n.as_i64()).unwrap_or(0);
+    let sheets = || {
+        plan.get("sheets")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+    };
+    let used = number(plan, "figures");
+    if used > 0 {
+        let column = |i: usize| -> i64 {
+            sheets()
+                .filter_map(|s| s.get("figures")?.get(i)?.as_i64())
+                .sum()
+        };
+        let columns: Vec<String> = ('A'..='F')
+            .enumerate()
+            .map(|(i, c)| format!("{c} {}", column(i)))
+            .collect();
+        say(&format!(
+            "Pictures: {used} imported (by column: {}).",
+            columns.join(", ")
+        ));
+    }
+    let lost = number(plan, "figuresLost");
+    if lost > 0 {
+        say(&format!(
+            "Pictures removed from {lost} question(s): this file does not have them."
+        ));
+    }
+    for s in sheets() {
+        let sheet = s.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let notes: Vec<FigureNote> = s
+            .get("figureNotes")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        for n in notes {
+            let what = if n.used() {
+                "Picture imported, please check"
+            } else {
+                "Picture not imported"
+            };
+            let at = if n.cell.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", n.cell)
+            };
+            say(&format!("  {what}: {sheet}{at}: {}", figure_reason(&n)));
+        }
+        let more = number(s, "figureNotesMore");
+        if more > 0 {
+            say(&format!("  {sheet}: {more} more picture(s) not listed."));
+        }
+    }
+}
+
+/// The English text of a picture note (the page has the same facts in three languages).
+fn figure_reason(n: &FigureNote) -> String {
+    match n.code.as_str() {
+        "format" => "not a PNG, JPEG or GIF; save it as PNG",
+        "tooLarge" => "larger than 2 MB",
+        "pixels" => "each side must have 16 to 5,000 pixels, at most 10 million together",
+        "tooMany" => "too many pictures (at most 4 in a cell and 5,000 in the file)",
+        "total" => "all pictures of the file together are too large",
+        "outside" => "not over a question or explanation (columns A to F)",
+        "noCell" => "not fixed to a cell",
+        "inCell" => "placed in the cell; place it over the cell",
+        "hidden" => "its corner is in a hidden row or column",
+        "linked" => "only a link to a file elsewhere; insert the picture itself",
+        "drawn" => "a shape, chart or group drawn in Excel; save it as one picture",
+        "cropped" => "cropped or turned in Excel; the original picture is shown",
+        "small" => {
+            return format!(
+                "only {} pixels wide; probably hard to read on a phone",
+                n.w.unwrap_or(0)
+            )
+        }
+        "several" => "one picture lies on another; check that both belong to this question",
+        _ => "damaged or missing in the file",
+    }
+    .to_string()
 }
 
 /// `reset-password <username>`: a new random password for that account (printed once), which must be changed at the next

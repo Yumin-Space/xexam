@@ -18,7 +18,7 @@
 //! the import confirm and the `import` command all call it. The parser still recognises the old layouts (that is what tells
 //! them apart). [`OldLayouts::AllowForTests`] lets the golden suites replay the reference implementation's 3-column imports:
 //! it is a field of the API state that only test code sets, never an environment variable, flag or setting.
-use crate::config::{PENDING_TTL_SECS, SKIP_SHOWN};
+use crate::config::{MAX_UPLOAD, PENDING_TTL_SECS, SKIP_SHOWN};
 use crate::error::{AppError, DbError};
 use crate::models::{DeletedBank, ImportTarget, ParsedSheet, ParsedWorkbook, Question, Viewer};
 use crate::security;
@@ -52,11 +52,12 @@ pub struct PendingImport {
 /// and one parsed workbook near the cell limits holds more than 100 MB until it is confirmed, cancelled or expired, so the
 /// slots share this budget: staging an upload drops the oldest staged uploads of other users while the total is above it
 /// (their confirm then answers that the preview has expired, as after the time limit). The newest upload is always kept, so
-/// a single upload is limited only by the parser's own limits.
-pub const MAX_PENDING_BYTES: usize = 128 * 1024 * 1024;
+/// a single upload is limited only by the parser's own limits. v3.7: 192 MB, room for two of the largest workbooks with
+/// pictures (before 128).
+pub const MAX_PENDING_BYTES: usize = 2 * MAX_UPLOAD + 32 * 1024 * 1024;
 
 /// A rough measure of the memory a staged upload holds: the length of its questions and sheets as JSON (the text is most of
-/// it). Computed without building the JSON.
+/// it), computed without building the JSON, plus the bytes of its different pictures.
 pub fn estimated_bytes(sheets: &[ParsedSheet], questions: &[Question]) -> usize {
     struct Count(usize);
     impl std::io::Write for Count {
@@ -72,7 +73,16 @@ pub fn estimated_bytes(sheets: &[ParsedSheet], questions: &[Question]) -> usize 
     // Serialising plain data into a counter cannot fail; a failure would only make the estimate smaller
     let _ = serde_json::to_writer(&mut n, questions);
     let _ = serde_json::to_writer(&mut n, sheets);
-    n.0
+    // v3.7: the pictures are not part of the JSON; the parser keeps equal ones once
+    let mut seen = std::collections::HashSet::new();
+    let pictures = questions
+        .iter()
+        .flat_map(|q| &q.figures)
+        .filter_map(|f| f.data.as_ref())
+        .filter(|d| seen.insert(Arc::as_ptr(d)))
+        .map(|d| d.bytes.len())
+        .fold(0, usize::saturating_add);
+    n.0.saturating_add(pictures)
 }
 
 /// One slot per uploading user (before v0.6.5: one global slot). `take` empties a slot as it removes its content; a wrong or
@@ -588,6 +598,7 @@ mod tests {
             mnemonic: String::new(),
             note: String::new(),
             explain: None,
+            figures: Vec::new(),
             id: "i".into(),
             sheet: "x".into(),
             row: 1,

@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use xexam_backend::error::{DbError, ImportError};
 
-const MIB20: usize = 20 * 1024 * 1024;
-const TOO_BIG: &str = "文件太大了（最大 20 MB）。题库通常只有 1–2 MB，请确认选对了文件。";
+const LIMIT: usize = 80 * 1024 * 1024;
+const TOO_BIG: &str = "文件太大了（最大 80 MB）。请把图片存小一点，或者分成两个题库文件。";
 const GONE: &str = "这次上传的预览已经过期或已被处理，请重新上传。";
 
 fn plan_with_skips(n: usize) -> Value {
@@ -165,20 +165,20 @@ async fn parse_timeout_answers_400() {
 async fn upload_size_limits_with_content_length() {
     let a = app();
     prime_ok(&a, 1);
-    // exactly 20 MiB passes the size check (the content check decides afterwards); one byte more -> 413
-    let r = upload(&a, vec![0; MIB20], Some("x.xlsx")).await;
+    // exactly 80 MiB passes the size check (the content check decides afterwards); one byte more -> 413
+    let r = upload(&a, vec![0; LIMIT], Some("x.xlsx")).await;
     assert_eq!(
         r.status,
         200,
-        "exactly 20 MiB must pass the size check: {}",
+        "exactly 80 MiB must pass the size check: {}",
         r.text()
     );
-    let r = upload(&a, vec![0; MIB20 + 1], Some("x.xlsx")).await;
+    let r = upload(&a, vec![0; LIMIT + 1], Some("x.xlsx")).await;
     assert_eq!(
         (r.status, r.error().as_str()),
         (StatusCode::PAYLOAD_TOO_LARGE, TOO_BIG)
     );
-    let r = upload(&a, vec![0; 21 * 1024 * 1024], Some("x.xlsx")).await;
+    let r = upload(&a, vec![0; LIMIT + 1024 * 1024], Some("x.xlsx")).await;
     assert_eq!(r.status, 413);
     assert_eq!(
         r.header("content-type").as_deref(),
@@ -190,7 +190,7 @@ async fn upload_size_limits_with_content_length() {
 async fn streaming_body_limit_chunked_no_content_length() {
     let a = app();
     prime_ok(&a, 1);
-    // chunked upload without Content-Length: streaming byte count. Up to 20 MiB is processed normally
+    // chunked upload without Content-Length: streaming byte count. Up to 80 MiB is processed normally
     let (mut tx, body) = Channel::<Bytes>::new(4);
     let router = a.router.clone();
     let req = build(
@@ -214,7 +214,7 @@ async fn streaming_body_limit_chunked_no_content_length() {
     assert_eq!(r.status, 200, "{}", r.text());
     assert_eq!(a.engine.with(|f| f.last_parse_len), Some(30 * 64 * 1024));
 
-    // over 20 MiB: 413 midway, and draining is capped, so the whole body is not read
+    // over 80 MiB: 413 midway, and draining is capped, so the whole body is not read
     let (mut tx, body) = Channel::<Bytes>::new(4);
     let router = a.router.clone();
     let req = build(
@@ -229,7 +229,7 @@ async fn streaming_body_limit_chunked_no_content_length() {
     let mut sent = 0usize;
     while tx.send_data(chunk.clone()).await.is_ok() {
         sent += 1;
-        if sent > 200 {
+        if sent > 400 {
             break; // the server should not let us keep sending forever
         }
     }
@@ -239,12 +239,12 @@ async fn streaming_body_limit_chunked_no_content_length() {
         (StatusCode::PAYLOAD_TOO_LARGE, TOO_BIG)
     );
     assert!(
-        sent >= 21,
+        sent > LIMIT >> 20,
         "the server must have counted up to the limit first, sent={sent}"
     );
     assert!(
-        sent <= 85,
-        "draining is bounded (4 x limit = 80 MiB), sent={sent}"
+        sent <= 4 * (LIMIT >> 20) + 5,
+        "draining is bounded (4 x limit), sent={sent}"
     );
 }
 
@@ -252,7 +252,7 @@ async fn streaming_body_limit_chunked_no_content_length() {
 async fn lying_content_length_is_not_trusted() {
     let a = app();
     prime_ok(&a, 1);
-    // declares 100 bytes, actually sends 21 MiB: rejected by the actual byte count
+    // declares 100 bytes, actually sends more than the limit: rejected by the actual byte count
     let (mut tx, body) = Channel::<Bytes>::new(4);
     let router = a.router.clone();
     let req = build(
@@ -267,7 +267,7 @@ async fn lying_content_length_is_not_trusted() {
     );
     let h = tokio::spawn(async move { send(&router, req).await });
     let chunk = Bytes::from(vec![3u8; 1024 * 1024]);
-    for _ in 0..22 {
+    for _ in 0..(LIMIT >> 20) + 2 {
         if tx.send_data(chunk.clone()).await.is_err() {
             break;
         }

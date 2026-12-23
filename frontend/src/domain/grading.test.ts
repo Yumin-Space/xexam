@@ -1,5 +1,6 @@
 // Golden unit tests: node --experimental-strip-types --test src/domain/*.test.ts
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { completes, grade, inNotebook, percentOf, pickQuestions, poolOf, shuffle, stateOf } from './grading.ts';
 import type { Progress, Question } from '../types/api.ts';
@@ -143,4 +144,22 @@ test('pickQuestions: a smaller count picks a random subset even without shufflin
   assert.deepEqual(pickQuestions(pool, 99, false, rnd), pool);
   assert.equal(pickQuestions(pool, 0, true, rnd).length, 0);
   assert.deepEqual([...pickQuestions(pool, 12, true, rnd)].sort((a, b) => a - b), pool, 'shuffling keeps every question');
+});
+
+test('v3.7: the options keep their order and their letters, however the questions are mixed (the pictures name options by letter)', () => {
+  const pool = Array.from({ length: 9 }, (_, i) => ({ id: i, options: ['A', 'B', 'C', 'D'].map((key) => ({ key, text: `${i}${key}` })) }));
+  const before = JSON.stringify(pool);
+  for (let k = 0; k < 20; k++) {
+    for (const q of pickQuestions(pool, 7, true)) {
+      assert.equal(q, pool[q.id], 'the question itself, not a changed copy');
+      assert.equal(q.options.map((o) => o.key).join(''), 'ABCD');
+    }
+  }
+  assert.equal(JSON.stringify(pool), before);
+  // Both pages draw the options in the order of the question, each with its own letter
+  for (const f of ['../pages/quiz.ts', '../components/review.ts']) {
+    const src = readFileSync(new URL(f, import.meta.url), 'utf8');
+    assert.match(src, /q\.options\.map\(\(o, o?i\) =>/, f);
+    assert.ok(!/shuffle\(|options[^;\n]*\.(sort|reverse)\(/.test(src), f);
+  }
 });

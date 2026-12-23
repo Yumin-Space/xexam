@@ -9,6 +9,7 @@ use common::*;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use xexam_backend::api::json::py_json;
+use xexam_backend::config::MAX_UPLOAD;
 use xexam_backend::error::ImportError;
 use xexam_backend::models::ImportRecord;
 
@@ -59,6 +60,9 @@ enum Outcome {
     Differs,
 }
 
+/// The two captures of an upload above the old limit of 20 MB.
+const UPLOADS_OVER_THE_LIMIT: [&str; 2] = ["upload_21mb", "upload_exactly_20mb_plus_1"];
+
 struct Row {
     num: String,
     name: String,
@@ -85,6 +89,8 @@ fn request_body(name: &str, body: &Option<String>) -> Option<Vec<u8>> {
                 v.extend(std::iter::repeat_n(b' ', 10));
                 v
             }
+            // One MB, or one byte, above the limit: the old bodies plus what the limit grew by
+            _ if UPLOADS_OVER_THE_LIMIT.contains(&name) => vec![0u8; n + MAX_UPLOAD - (20 << 20)],
             "json_deeply_nested" => [vec![b'['; 100_000], vec![b']'; 100_000]].concat(),
             _ => vec![0u8; n],
         });
@@ -338,6 +344,9 @@ async fn replay_all_golden_captures() {
         if method != "HEAD" && r.header("content-length") != Some(r.body.len().to_string()) {
             diffs.push("Content-Length != body length".into());
         }
+        // v3.7: the upload limit is 80 MB. These two captures are replayed at the new limit; only the message may differ from
+        // the old answer (the number, and the advice, which now fits a workbook with pictures)
+        let limit_raised = UPLOADS_OVER_THE_LIMIT.contains(&name.as_str());
         // v0.7.5 (owner): the public /api/info no longer says how many questions exist. The rest of the old answer must
         // still match; such an entry counts as an intended difference.
         let info_count_dropped = path.split(['?', '#']).next() == Some("/api/info")
@@ -346,6 +355,21 @@ async fn replay_all_golden_captures() {
             without_key(&g["normalized"], "bankCount")
         } else {
             g["normalized"].clone()
+        };
+        let raised = |text: &str| {
+            if limit_raised {
+                text.replace(
+                    "（最大 20 MB）。题库通常只有 1–2 MB，请确认选对了文件。",
+                    "（最大 80 MB）。请把图片存小一点，或者分成两个题库文件。",
+                )
+            } else {
+                text.to_string()
+            }
+        };
+        let golden_norm = &if limit_raised {
+            json!({ "error": raised(golden_norm["error"].as_str().unwrap_or("")) })
+        } else {
+            golden_norm.clone()
         };
         if g["json"].is_null() {
             // Plain text (or HEAD's empty body)
@@ -385,11 +409,15 @@ async fn replay_all_golden_captures() {
             // Responses without volatile values: the raw bytes must match exactly (including Content-Length)
             let has_volatile = py_json(&ours_norm) != py_json(&ours);
             if !has_volatile {
-                if r.body != g["raw_body"].as_str().unwrap_or("").as_bytes() {
+                if r.body != raised(g["raw_body"].as_str().unwrap_or("")).as_bytes() {
                     diffs.push("raw body bytes differ from golden".into());
                 }
                 if let Some(cl) = gh.get("content-length").and_then(|v| v.as_str()) {
-                    if method != "HEAD" && r.header("content-length").as_deref() != Some(cl) {
+                    // (Of a changed message the length differs too; it was compared with the body above)
+                    if method != "HEAD"
+                        && !limit_raised
+                        && r.header("content-length").as_deref() != Some(cl)
+                    {
                         diffs.push(format!(
                             "content-length {:?} != {cl}",
                             r.header("content-length")
@@ -416,6 +444,11 @@ async fn replay_all_golden_captures() {
             push(
                 Outcome::Intended,
                 "bankCount left out of the public /api/info (v0.7.5); the rest matches",
+            );
+        } else if diffs.is_empty() && limit_raised {
+            push(
+                Outcome::Intended,
+                "replayed at the 80 MB upload limit (v3.7); the rest matches",
             );
         } else if diffs.is_empty() {
             push(

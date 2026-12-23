@@ -56,6 +56,8 @@ one-row practice bar, a collapsible AI+ panel under the card, a centered GitHub 
                         "Saved in AI Chat" text
   desktop-20-ai-safety  AI settings, tab "AI safety": chat retention and the safety limits (the per-user request caps, the
                         "Answer and memory length" group, the server protection)
+  desktop-31-question-picture  (v3.7) an exam question with its picture, from a made-up bank that is deleted again afterwards
+  iphone-15-explanation-picture  (v3.7) the same question in a practice after Check answer: the verdict, the picture of the explanation, its text
   desktop-21-ai-banks   AI settings, tab "AI banks" (v1.1): the generation rules, the questions per generation (single +
                         multiple, the live total), the length, the AI file import card (file size, questions per import)
                         and the recent AI bank jobs. The AI+ users image (desktop-15) shows the six feature boxes of every
@@ -119,11 +121,18 @@ The page clock runs in UTC and the browser's language follows the UI language.
 import base64
 import json
 import os
+import sys
+import tempfile
 import time
 import urllib.request
 
+import demo_banks
 import seed
 from browser import Chrome, strip_png
+
+# seed_pictures writes a workbook with pictures (shared with the phone walk)
+sys.path.append(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'phone-walk'))
+import seed_pictures  # noqa: E402
 
 SCENES = ['desktop-%d-%s.png' % kv for kv in enumerate(
     ['home', 'quiz', 'result', 'records', 'banks', 'settings', 'dark', 'about', 'signin', 'users', 'practice',
@@ -156,6 +165,10 @@ V31_SCENES = ('desktop-28-categories.png', 'desktop-29-devices.png', 'iphone-13-
 SCENES.insert(SCENES.index('desktop-27-profile.png') + 1, V31_SCENES[0])
 SCENES.insert(SCENES.index(V31_SCENES[0]) + 1, V31_SCENES[1])
 SCENES.extend(V31_SCENES[2:])
+# v3.7: a question with a picture (exam, desktop) and an explanation with a picture (practice, phone)
+V37_SCENES = ('desktop-31-question-picture.png', 'iphone-15-explanation-picture.png')
+SCENES.insert(SCENES.index('desktop-29-devices.png') + 1, V37_SCENES[0])
+SCENES.append(V37_SCENES[1])
 
 BROWSER_LANG = {'en': 'en-US', 'zh-CN': 'zh-CN', 'ja': 'ja'}
 UI_LANG = {'en': 'en', 'zh-CN': 'zh', 'ja': 'ja'}          # the uiLang / questionLang setting
@@ -1002,6 +1015,7 @@ def shoot_language(chrome_exe, base, cookie, lang, out, upload, only=(), with_lo
         _phone_scenes(s, base, cookie, code)
         _fx_scenes(s, code)
         _v31_scenes(s, base, cookie, code)
+        _v37_scenes(s, base, cookie)
         _v11_scenes(s, base, cookie, code)
         _check_practice_bar(s, base, cookie, code)
         seed.delete_ai_chats(base, cookie)
@@ -1666,6 +1680,117 @@ def _v31_scenes(s, base, cookie, code):
         _expect([] if bounds else ['no #set-notify section on Settings'], 'the notification settings on a phone')
         top, bottom = bounds
         s.png('iphone-14-notifications.png', PHONE_W, min(1700, max(PHONE_H // 2, bottom - top)), True, scroll_y=top)
+
+
+# v3.7: the made-up bank "Simple circuits": question 1 has a drawing of a circuit (one drawing without words for all languages,
+# column A), and its explanation one drawing per language (columns D, E, F). The drawings are SVG text, turned into PNG by the
+# page itself; the bank is deleted again after the two images.
+CIRCUITS = 'Simple circuits'
+CIRCUIT_TEXT = {'en': ('S2 is open: no current', 'S2 closed: the lamp is on'), 'zh': ('S2 断开：没有电流', 'S2 接通：灯亮了'),
+                'ja': ('S2 が開いている：電流なし', 'S2 を閉じる：点灯')}
+CIRCUIT_ALT = {'stem': 'A circuit with a battery, the lamp L and the switches S1 and S2. S1 is closed, S2 is open.',
+               'en': 'Above: the circuit is broken at S2. Below: S2 is closed and the lamp is on.',
+               'zh': '上图：电路在 S2 处断开。下图：S2 接通，灯亮了。', 'ja': '上：回路が S2 で切れている。下：S2 が閉じて、ランプがついている。'}
+CIRCUIT_ROWS = [
+    demo_banks.q(
+        'The lamp L in the drawing is off. Which switch do you have to close so that it lights up?\n\nA. Only S1\nB. Only S2\nC. S1 and S2\nD. None, the battery is missing',
+        '图中的灯 L 没有亮。要让它亮起来，需要合上哪个开关？\n\nA. 只合上 S1\nB. 只合上 S2\nC. 合上 S1 和 S2\nD. 都不用，缺少电池',
+        '図のランプ L は消えています。点灯させるには、どのスイッチを閉じればよいですか？\n\nA. S1 だけ\nB. S2 だけ\nC. S1 と S2\nD. どれでもない。電池がない',
+        demo_banks.ans('B', 'S1 is closed already. The circuit is broken only at S2; once S2 is closed, the current can flow all the way round.', 'No closed loop, no light.',
+                       'B', 'S1 已经接通，电路只在 S2 处断开。合上 S2 后，电流就能流过整个回路。', '回路不通，灯不亮。',
+                       'B', 'S1 はすでに閉じています。回路が切れているのは S2 だけなので、S2 を閉じると電流が一周できます。', '輪がつながらなければ、明かりはつかない。')),
+    demo_banks.q(
+        'What does a battery do in a circuit?\n\nA. It opens the switch\nB. It drives the current\nC. It cools the lamp',
+        '电池在电路里起什么作用？\n\nA. 断开开关\nB. 提供电流\nC. 给灯降温',
+        '回路の中で電池は何をしますか？\n\nA. スイッチを開く\nB. 電流を流す\nC. ランプを冷やす',
+        demo_banks.ans('B', 'The battery drives the current through the closed circuit.', 'Battery: the pump of the circuit.',
+                       'B', '电池推动电流流过接通的电路。', '电池就像电路里的水泵。',
+                       'B', '電池は、つながった回路に電流を流します。', '電池は回路のポンプ。')),
+]
+
+
+def _circuit(y, closed, mark=''):
+    """One circuit, 1080 wide and 560 high from `y`: battery below, lamp L above, S1 (closed) left, S2 right."""
+    line = 'stroke="#1f2328" stroke-width="10" fill="none" stroke-linecap="round"'
+    ring = {'': '', 'bad': '<circle cx="860" cy="290" r="105" stroke="#d1242f" stroke-width="12" fill="none"/>',
+            'good': '<circle cx="860" cy="290" r="105" stroke="#1a7f37" stroke-width="12" fill="none"/>'}[mark]
+    rays = ''.join('<path d="M%d %d L%d %d" stroke="#e3a008" stroke-width="12" stroke-linecap="round"/>' % r for r in (
+        (540, 5, 540, 35), (430, 45, 455, 65), (650, 45, 625, 65))) if closed else ''
+    return ('<g transform="translate(0 %d)"><path d="M480 110 H220 V500 H515 M565 500 H860 V350 M860 230 V110 H600" %s/>'
+            '<circle cx="540" cy="110" r="60" fill="%s" stroke="#1f2328" stroke-width="10"/><path d="M498 68 L582 152 M582 68 L498 152" %s/>'
+            '<path d="M515 440 V560 M565 465 V535" %s/><circle cx="220" cy="230" r="13"/><circle cx="220" cy="350" r="13"/>'
+            '<path d="M860 350 L%s" %s/><circle cx="860" cy="230" r="13"/><circle cx="860" cy="350" r="13"/>%s%s'
+            '<text x="690" y="80">L</text><text x="95" y="308">S1</text><text x="%d" y="308">S2</text></g>'
+            % (y, line, '#ffe08a' if closed else '#ffffff', line, line, '860 230' if closed else '790 245', line, ring, rays, 985 if mark else 910))
+
+
+def _svg(h, body):
+    return ('<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="%d"><rect width="1080" height="%d" fill="#ffffff"/>'
+            '<g font-family="Arial, \'Noto Sans CJK SC\', \'Noto Sans CJK JP\', \'Microsoft YaHei\', \'Yu Gothic\', sans-serif" font-size="56" font-weight="bold" '
+            'fill="#1f2328">%s</g></svg>' % (h, h, body))
+
+
+def _explained(lang):
+    bad, good = CIRCUIT_TEXT[lang]
+    return _svg(1500, ('<text x="60" y="80" fill="#d1242f">\u2717 %s</text>%s<path d="M40 750 H1040" stroke="#d0d7de" stroke-width="6"/>'
+                       '<text x="60" y="835" fill="#1a7f37">\u2713 %s</text>%s') % (bad, _circuit(135, False, 'bad'), good, _circuit(890, True, 'good')))
+
+
+JS_SVG_PNG = r"""(async (svg) => { const img = new Image(); img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+  await img.decode(); const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+  c.getContext('2d').drawImage(img, 0, 0); return c.toDataURL('image/png').split(',')[1]; })"""
+
+# Starts with only the picture bank ticked and waits for the first picture; returns the question number line
+JS_START_CIRCUITS = r"""(async (kind, name) => {
+  const row = window.__qa('.home-bank').find(b => b.textContent.includes(name));
+  if (!row) return 'the bank ' + name + ' is not on the page';
+  row.querySelector('.home-bankhead input[type=checkbox]').click(); await window.__wait(300);
+  await window.__start(kind);
+  for (let i = 0; i < 60 && !document.querySelector('.figs img')?.complete; i++) await window.__wait(100);
+  window.scrollTo(0, 0);
+  return document.querySelector('.figs img')?.naturalWidth || 'no picture'; })"""
+
+
+def _v37_scenes(s, base, cookie):
+    """The two v3.7 images: an exam question with its picture, and on a phone the picture of an explanation after Check answer."""
+    if not any(s.wanted(n) for n in V37_SCENES):
+        return
+    admin = _admin_session(base, cookie)
+    s.desktop()
+    s.nav()
+
+    def drawing(svg):
+        return base64.b64decode(s.js('(%s)(%s)' % (JS_SVG_PNG, json.dumps(svg))))
+
+    pictures = [('A1', drawing(_svg(600, _circuit(20, False))), CIRCUIT_ALT['stem'])] + [
+        (cell, drawing(_explained(lang)), CIRCUIT_ALT[lang]) for cell, lang in (('D1', 'en'), ('E1', 'zh'), ('F1', 'ja'))]
+    with tempfile.TemporaryDirectory(prefix='xexam-shots-') as folder:
+        admin.import_new(seed_pictures.save(os.path.join(folder, CIRCUITS + '.xlsx'), 'Circuits', CIRCUIT_ROWS, pictures))
+    bank = next(b['id'] for b in admin.call('/api/banks')['banks'] if b['name'] == CIRCUITS)
+    try:
+        def start(kind):
+            s.js(JS_CLEAR_SAVED)
+            s.nav()
+            width = s.js('(%s)(%s, %s)' % (JS_START_CIRCUITS, json.dumps(kind), json.dumps(CIRCUITS)))
+            if width != 1080:
+                raise AssertionError('the picture of the question is not on the page: %s' % width)
+
+        if s.wanted(V37_SCENES[0]):
+            start('exam')
+            s.page(V37_SCENES[0], cap=1400, to_footer=True)
+        if s.wanted(V37_SCENES[1]):
+            s.iphone()
+            start('practice')
+            s.js("(async () => { await window.__answer(false); await window.__wait(200); document.querySelector('[data-focus=\"q-check\"]').click(); "
+                 "await window.__wait(1200); document.activeElement?.blur?.(); return 1 })()")
+            top = s.js("Math.floor(document.querySelector('.pverdict').getBoundingClientRect().top + scrollY - 76)")
+            _expect(s.js("window.__qa('.figs img').length === 2 ? [] : ['the explanation has no picture']"), 'the explanation picture')
+            s.png(V37_SCENES[1], PHONE_W, PHONE_H, True, scroll_y=top)
+    finally:
+        s.js(JS_CLEAR_SAVED)
+        admin.call('/api/banks/delete', {'id': bank, 'withRecords': True})
+        s.desktop()
+        s.nav()
 
 
 # v3.0: one practice question answered and checked with the answer effects on; resolves once the effect layer (.fx-layer)

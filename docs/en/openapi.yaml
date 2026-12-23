@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Xexam API
-  version: "3.6"
+  version: "3.7"
   description: |
     The REST API of Xexam. The endpoints that existed in the legacy Python implementation behave as it did, and the Rust
     backend stays consistent with it (172 golden responses compared item by item, see tests/baseline/). The intentional
@@ -9,7 +9,8 @@ info:
     "Changes in v0.5", "Changes in v0.6", "Changes in v0.7", "Changes in v0.7.5", "Changes in v0.8" and "Changes in v0.9". Endpoints
     and fields marked (v0.5), (v0.6), (v0.7), (v0.8), (v0.9) or (v1.0) were added in that version.
 
-    All responses carry `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`, and no `Server` header.
+    All responses carry `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`, and no `Server` header; only a picture
+    (v3.7, GET /api/figure) may be kept by the browser.
     JSON is UTF-8 and the key order is fixed (see the order of the properties in each schema).
     Errors are always `{"error": "<reason, in Chinese>"}` (a 429 adds `retryAfter`; the v3.1 answers of the device, push and category routes add a stable `code`; the v1.0 `ai.callLimit` 429 adds `cap`, `limit`, `retryAt`); docs/en/api.md lists every message with
     its English meaning. Only the low-level answers of the request layer keep the old short English text (`bad content type`,
@@ -730,12 +731,13 @@ paths:
       summary: "Upload an .xlsx and get a preview (**nothing is written to the database**) and a one-time confirmation code"
       x-access: BankManager
       description: |
-        The request body is the raw bytes of the .xlsx, at most 20 MiB (counted in real bytes; Content-Length is not trusted).
+        The request body is the raw bytes of the .xlsx, at most 80 MiB (20 before v3.7; counted in real bytes;
+        Content-Length is not trusted).
         Whether it is an .xlsx is judged only by its **content** (magic number + ZIP + workbook + no DOCTYPE / entity declarations),
         never by the file name. The parsed result is held in memory in **the uploader's own slot** (uploading again replaces it;
         other users' slots are untouched) and stays valid for 30 minutes.
 
-        (v0.7) All staged previews together share a memory budget of 128 MiB (estimated from their content). Staging a new
+        (v0.7) All staged previews together share a memory budget of 192 MiB (128 before v3.7; estimated from their content). Staging a new
         upload drops expired previews, then the oldest previews of other users while the total is above the budget; the newest
         upload is always kept. A dropped preview answers 409 at confirm, as after the time limit.
 
@@ -747,6 +749,10 @@ paths:
         or four-column layout → 400 `只能导入六列格式（A–C 列：英文、中文、日文题目；D–F 列：英文、中文、日文答案）。这个文件是旧的三列或四列格式，请改成六列格式后再导入。`
         ("Only the six-column layout can be imported … Rewrite it in the six-column layout and import it again."), for a new
         bank and for an update alike; nothing is staged.
+
+        (v3.7) PNG, JPEG and GIF pictures lying over a cell of columns A to F are read too: A, B, C = question in English, Chinese,
+        Japanese; D, E, F = explanation. A picture that cannot be used never stops the import; the preview lists it (`figureNotes`).
+        A cell that holds a picture instead of text ("Place in Cell") counts as empty.
       parameters:
         - name: X-Filename
           in: header
@@ -779,7 +785,7 @@ paths:
         "403": { $ref: "#/components/responses/ForbiddenBank" }
         "404": { $ref: "#/components/responses/BankNotFound" }
         "413":
-          description: "Larger than 20 MiB: `文件太大了（最大 20 MB）。题库通常只有 1–2 MB，请确认选对了文件。`"
+          description: "Larger than 80 MiB: `文件太大了（最大 80 MB）。请把图片存小一点，或者分成两个题库文件。`"
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -892,6 +898,10 @@ paths:
         `xexam-bank-<id>_<codes>.<ext>`). A bad `langs` (`langs=`, `fr`, `zh,zh`, `ZH`, `zh,,en`, or given twice) is a 400, checked
         before the bank lookup, with no activity row.
 
+        (v3.7) Both files contain the pictures of the questions and explanations, unchanged. `xlsx`: small (at most 80 x 40 px) over the
+        cell each one came from, the original inside; importing the file again reports everything as unchanged. `docx`: after the
+        question text and before the explanation, at most 12 x 14 cm. A bank without pictures gives the same file as before.
+
         A successful download writes the activity entry `bank.download` (detail `{format, langs, sheets, questions}`; `langs`
         lists the chosen codes in en, zh, ja order).
       parameters:
@@ -922,6 +932,43 @@ paths:
         "404": { $ref: "#/components/responses/BankNotFound" }
         "500":
           description: "Building the file failed: `服务器内部出错，请稍后再试。`"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+  /api/figure:
+    get:
+      tags: [banks]
+      summary: "(v3.7) One picture of a question or explanation"
+      x-access: SignedIn
+      description: |
+        The picture as it was in the workbook, under the access rule of its bank, read from the database on every request. `bank` and
+        `hash` come from the question (`bank`, `figures[].hash`). `HEAD` answers the headers without a body. The route does not count
+        as activity and sets no cookie. Nginx: 60 requests a second per address (burst 120), its own limit.
+      parameters:
+        - { name: bank, in: query, required: true, schema: { type: integer }, description: "The bank id" }
+        - { name: hash, in: query, required: true, schema: { type: string, pattern: "^[0-9a-f]{32}$" } }
+      responses:
+        "200":
+          description: The picture
+          headers:
+            Cache-Control: { schema: { type: string, example: "private, max-age=2592000, immutable" } }
+            Cross-Origin-Resource-Policy: { schema: { type: string, example: same-origin } }
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+            image/jpeg:
+              schema: { type: string, format: binary }
+            image/gif:
+              schema: { type: string, format: binary }
+        "400":
+          description: "`bank` or `hash` missing, malformed or given twice: `请求的格式不对。`"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: "The same answer for an unknown bank, a bank the user may not see and an unknown picture: `这张图不存在。`"
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -4703,9 +4750,9 @@ components:
       type: object
       description: |
         Key order: kind, tag, stem, options, items, answer, translation, zh, [english, en,] [lang, ja,] explanation, mnemonic,
-        note, [explain,] id, sheet, row, bank. The keys in brackets appear only for the layout that has them: `english` / `en`
-        for the four-column layout, `lang` / `ja` / `explain` for the six-column layout (v0.7); a three-column question has none
-        of them, so its output is byte-for-byte the same as before.
+        note, [explain,] [figures,] id, sheet, row, bank. The keys in brackets appear only for the layout that has them: `english` /
+        `en` for the four-column layout, `lang` / `ja` / `explain` for the six-column layout (v0.7); a three-column question has
+        none of them, so its output is byte-for-byte the same as before. `figures` (v3.7) appears only for a question with pictures.
       required: [kind, tag, stem, options, items, answer, translation, zh, explanation, mnemonic, note, id, sheet, row, bank]
       properties:
         kind: { type: string, enum: [single, multi, hotspot] }
@@ -4729,10 +4776,32 @@ components:
         mnemonic: { type: string, description: Same rule as explanation }
         note: { type: string, description: Same rule as explanation }
         explain: { $ref: "#/components/schemas/Explain" }
+        figures: { type: array, items: { $ref: "#/components/schemas/Figure" }, description: "(v3.7) The pictures: question en, zh, ja, then explanation en, zh, ja; absent without pictures" }
         id: { type: string, description: "Question identity (content fingerprint of sheet + question text + first option, 12 hex digits; duplicates get -2, -3 …). In banks other than the legacy bank it is scoped to the bank (see docs/en/database.md 4.1)", example: 1a2b3c4d5e6f }
         sheet: { type: string }
         row: { type: integer, description: Row number in Excel (for display only) }
         bank: { type: integer, nullable: true, description: "(v0.5) Id of the question's bank; always the last key" }
+    Figure:
+      type: object
+      description: "(v3.7) One picture of a question; the bytes come from GET /api/figure"
+      required: [at, lang, hash, w, h]
+      properties:
+        at: { type: string, enum: [stem, explain], description: "stem = the question, explain = its explanation" }
+        lang: { type: string, enum: [en, zh, ja] }
+        hash: { type: string, pattern: "^[0-9a-f]{32}$" }
+        w: { type: integer, description: "Width in pixels, as a browser shows it" }
+        h: { type: integer, description: "Height in pixels" }
+        alt: { type: string, description: "The alt text from Excel, at most 300 characters; absent when there is none" }
+    FigureNote:
+      type: object
+      description: |
+        (v3.7) A picture of the workbook that is not imported (`format`, `tooLarge`, `pixels`, `tooMany`, `total`, `outside`, `noCell`,
+        `inCell`, `hidden`, `linked`, `broken`, `drawn`) or is imported but worth a look (`cropped`, `small`, `several`).
+      required: [cell, code]
+      properties:
+        cell: { type: string, example: E12, description: "Empty when the note is about no single cell" }
+        code: { type: string, enum: [format, tooLarge, pixels, tooMany, total, outside, noCell, inCell, hidden, linked, broken, drawn, cropped, small, several] }
+        w: { type: integer, description: "`small` only: the width in pixels" }
     RecordQuestion:
       description: "(v0.5) A question as in /api/bank plus a trailing `active` (deactivated questions are included)"
       allOf:
@@ -5130,8 +5199,9 @@ components:
     SheetPlan:
       type: object
       description: |
-        Key order: name, total, usable, skipped, added, updated, removed, restored, [warnings,] then in the preview only
-        skippedMore, skippedCount, [warningsMore, warningsCount]. The keys in brackets appear only on sheets with warnings (v0.7).
+        Key order: name, total, usable, skipped, added, updated, removed, restored, [warnings,] [figures, figureNotes,
+        [figureNotesMore, figureNotesRefused],] then in the preview only skippedMore, skippedCount, [warningsMore, warningsCount]. The keys in brackets
+        appear only on sheets with warnings (v0.7) or pictures (v3.7).
       required: [name, total, usable, skipped, added, updated, removed, restored]
       properties:
         name: { type: string }
@@ -5149,6 +5219,10 @@ components:
             (v0.7) Six-column layout: rows imported with the English answer although the Chinese (E) or Japanese (F) answer
             differs from it (in the preview at most 30). Reasons: `E 列的中文答案和 D 列的英文答案不一致（已按英文答案导入）`,
             `F 列的日文答案和 D 列的英文答案不一致（已按英文答案导入）`.
+        figures: { type: array, minItems: 6, maxItems: 6, items: { type: integer }, description: "(v3.7) Pictures used, per column A to F" }
+        figureNotes: { type: array, maxItems: 30, items: { $ref: "#/components/schemas/FigureNote" }, description: "(v3.7) Not-imported pictures first" }
+        figureNotesMore: { type: integer, description: "(v3.7) How many notes are not listed" }
+        figureNotesRefused: { type: integer, description: "(v3.7) Only together with figureNotesMore: how many pictures of the sheet are not imported, the ones not listed included" }
         skippedMore: { type: integer, description: "Preview only: how many entries of the 'unreadable' list are not shown after it was truncated (at most 30 are listed per sheet)" }
         skippedCount: { type: integer, description: "Preview only: the total number of unreadable rows in this sheet" }
         warningsMore: { type: integer, description: "(v0.7) Preview only, sheets with warnings only: how many warnings are not shown" }
@@ -5168,6 +5242,8 @@ components:
         removed_samples: { type: array, items: { type: string }, description: "The first 40 characters of the question text of the questions to be deactivated, at most 5 entries" }
         removed_stats: { type: integer, description: How many of the questions to be deactivated have answer records }
         warnings: { type: integer, description: "(v0.7) The total number of rows with a warning; present only when there are any" }
+        figures: { type: integer, description: "(v3.7) The number of pictures used; present only when there are any" }
+        figuresLost: { type: integer, description: "(v3.7) Active questions that have pictures now and lose all of one side (question or explanation) in at least one language; present only when there are any" }
     ImportPreview:
       allOf:
         - { $ref: "#/components/schemas/ImportPlan" }

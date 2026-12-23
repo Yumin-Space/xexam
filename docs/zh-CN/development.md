@@ -20,12 +20,13 @@
 cd backend
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo test --all-targets          # 919 个测试
+cargo test --all-targets          # 1057 个测试
 cargo run -- serve --data ../data --no-browser     # 监听 127.0.0.1:8765
 ```
 
 - 测试对着 `tests/baseline/` 里已提交的**旧版快照**运行；不需要 Python。
 - 所有测试都用临时目录里的新数据库，或 `tests/baseline/fixtures/sample.db` 的副本，**永远不碰 `data/`**。除了 `src/` 里的单元测试，测试文件有：`api_basic.rs`、`api_import.rs`、`api_misc.rs` 和 `api_golden.rs`（路由、守卫、旧版的响应），`db_golden.rs`（数据库对照旧版快照），`parser_golden.rs`、`parser_hardening.rs`、`parser_four_columns.rs`、`parser_six_columns.rs` 和 `id_vectors.rs`（解析器），以及每个版本一个文件：`v05_banks_records_settings.rs`（schema v2、题库、记录、设置）、`v06_users_and_sign_in.rs`（schema v3、账户、会话、登录限制）、`v065_bank_access_and_practice.rs`（schema v4、题库权限、可管理题库的用户、所有权、练习）、`v07_bank_access_and_layouts.rs`（勾选的题库和 **包括以后导入的题库**、预发布版 v4 数据库的转换、拒绝旧格式和下架它们的题）、`v07_wal_and_logs.rs`（WAL 模式、检查点、服务器运行时的 `reset-password`、系统日志）、`v07_log_floods.rs`（大量被拒绝的请求和失败的登录被汇总）`v08_ai_link.rs`（schema v5、AI+ 功能授权、内部令牌、认证步骤和内部路由；其中一个测试运行真正的程序）、`v20_db.rs`（*v2.0*：数据库整理。每个更老的 schema 都能升到 11 并和全新文件一致、孤儿规则、AUTOINCREMENT 计数、身份标记重复、什么都不改的失败重建、强制执行的外键、对回退的容忍；辅助文件 `tests/common/mod.rs` 构造真正的旧 schema 文件；AI 数据库见 `ai-service/tests/v20_schema.rs`：schema 1 到 9 都能升到 10 并和全新文件一致、被删密钥的保密、原子性、不带回退役列的修复）和 `v09_ai_study.rs`（schema v6 及其备份、保存的记录的会话 `key` 和 `startedAt` 以及它的 `recordId`，以及内部链接的三个学习路由：会话绑定、AI+ 检查、范围、上限、答错的题的随机抽样、同一个「未找到」）。
+- *（v3.7）* **图片**：`v37_figures.rs`（解析器：属于哪个单元格、各种上限、每一种说明）、`v37_pictures.rs`（预览、导入、清理、`GET /api/figure`、升级到 schema 14、告诉 AI 的内容）和 `v37_export.rs`（两种下载；下载的题库再导入时全部「没变化」）。它们用 `tests/figure_common/mod.rs` 在代码里生成工作簿；不要提交用真正的 Excel 保存的文件，里面可能有你的名字和本地路径。
 - 测试通过辅助代码登录；没有任何开关能关掉登录，测试也不例外。
 - **测试里的旧格式。** 正式运行时会拒绝三列和四列格式的工作簿（`services::check_layout`）。黄金测试套件重放旧版的导入，那些都是三列格式的文件，所以它们建立的 API 状态设置了 `old_layouts: OldLayouts::AllowForTests`（在 `backend/tests/api_common/mod.rs` 里，以及 `v05_banks_records_settings.rs` 和 `v065_bank_access_and_practice.rs` 里，这两个文件通过 API 导入已提交的三列格式夹具 `tests/baseline/fixtures/demo.xlsx`）。它是 API 状态的一个字段，只有测试代码会设置：`AppState::new` 和 `import` 命令始终用 `OldLayouts::Refuse`，没有任何环境变量、参数或设置能改变它。`v07_bank_access_and_layouts.rs` 测试正式运行时的规则。存储层的方法本身接受任何题目，所以数据库的黄金测试原样运行。
 - 常用的环境变量：`XEXAM_DATA`、`XEXAM_PORT`、`XEXAM_ALLOWED_HOSTS`、`XEXAM_LOG`（日志级别，例如 `debug`）、`XEXAM_SQLITE_JOURNAL`（`delete` 保留回滚日志，不用 WAL）、`XEXAM_COOKIE_SECURE`、`XEXAM_LINK_DIR` 和 `XEXAM_INTERNAL_TOKEN`（和 ai-service 的连接，第 3 节）。完整的列表见 `xexam-backend --help` 和 [deployment.md](deployment.md)。
@@ -43,7 +44,7 @@ AI 服务是 `ai-service/` 里一个单独的 crate（包和可执行程序叫 `
 cd ai-service
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo test --all-targets          # 1393 个测试（以及 1 个文档测试，`cargo test --doc`：提示的提示词不能接受解答）
+cargo test --all-targets          # 1443 个测试（以及 1 个文档测试，`cargo test --doc`：提示的提示词不能接受解答）
 cargo tree -e normal --target all | grep -E 'aws-lc|openssl-sys|native-tls'   # 必须什么都不打印（CI 的 TLS 检查）
 ```
 
@@ -145,9 +146,9 @@ docker compose -f docker/docker-compose.build.yml up -d --build
 
 # 检查脚本都用临时的项目名和临时卷，从不碰 xexam_* 卷
 docker build -f nginx/Dockerfile -t xexam-frontend:test .
-python -I tests/integration/nginx_check.py xexam-frontend:test 18080   # 141 项检查，用一个假的后端和一个假的 ai-service
+python -I tests/integration/nginx_check.py xexam-frontend:test 18080   # 403 项检查，用一个假的后端和一个假的 ai-service
                                                                       # （限流、认证步骤、去掉请求头、流式输出）
-python -I tests/integration/stack_check.py 18090                      # 314 项检查：整栈（会构建三个镜像），带虚构的
+python -I tests/integration/stack_check.py 18090                      # 470 项检查：整栈（会构建三个镜像），带虚构的
                                                                       # AI 服务商：登录、导入、交卷、AI 设置、
                                                                       # 流式回答、AI+ 功能及其暂停、
                                                                       # 心跳和 docker stop、回复语言、自由模式（按用户）、
@@ -155,7 +156,7 @@ python -I tests/integration/stack_check.py 18090                      # 314 项�
                                                                       # 和它们的标题、已保存的回答、应用忙时的流程、什么都不记录）、
                                                                       # 持久化、WAL、系统日志、
                                                                       # reset-password、docker stop、每个卷里有什么
-python -I tests/integration/migrate_check.py backend/target/debug/xexam-backend   # 78 项检查（Linux 上 80 项）：progress.json 迁移、WAL 和 DELETE
+python -I tests/integration/migrate_check.py backend/target/debug/xexam-backend   # 195 项检查（Linux 上 197 项）：progress.json 迁移、WAL 和 DELETE
                                                                       # 选项、schema 3 → 6、4 → 6 和 5 → 6、内部令牌（先 cargo build）
 ```
 
@@ -219,11 +220,11 @@ python tools/phone-walk/walk.py --out <dir> --chrome <path>
 |---|---|
 | `check` | `VERSION` 里**正好有一行** `CODE_VERSION=` 和**一行** `RELEASE_VERSION=`，两者都形如 `0.7` 或 `0.6.5`，而且 `RELEASE_VERSION` 不比 `CODE_VERSION` 新；三份更新日志（`docs/en/changelog.md`、`docs/ja/changelog.md`、`docs/zh-CN/changelog.md`）各自最新的条目 = `CODE_VERSION`，三份的 `### vX.Y — 日期` 标题相同、顺序相同；README 里不再有更新日志条目，每份 README 都链接到自己语言的更新日志；每份 README 顶部的发布徽章 = `RELEASE_VERSION`；`backend/Cargo.toml`、`ai-service/Cargo.toml` 和 `frontend/package.json` 写的是 `CODE_VERSION`；文件布局（根目录只有 `README.md`，另外两份 README 在 `README/` 里，compose 文件和 `.env.example` 在 `docker/` 里）、`docker/docker-compose.yml` 从 Docker Hub 拉取三个镜像，以及文档检查（第 9 节）。它输出的 `version`（`CODE_VERSION`）供后面的任务使用 |
 | `frontend · test (x86)` | 类型检查、单元测试、构建 |
-| `backend · test (x86)` | fmt、clippy、919 个测试，以及 `progress.json` 迁移检查；Rust 缓存每次用新的键，并恢复同一份 `Cargo.lock` 最新的缓存 |
-| `ai-service · test (x86)` | fmt、clippy、ai-service 的 1393 个测试，以及 TLS 检查：`cargo tree` 里不能有 `aws-lc`、`openssl-sys` 或 `native-tls`；Rust 缓存的处理与 `backend` 相同 |
+| `backend · test (x86)` | fmt、clippy、1057 个测试，以及 `progress.json` 迁移检查；Rust 缓存每次用新的键，并恢复同一份 `Cargo.lock` 最新的缓存 |
+| `ai-service · test (x86)` | fmt、clippy、ai-service 的 1443 个测试，以及 TLS 检查：`cargo tree` 里不能有 `aws-lc`、`openssl-sys` 或 `native-tls`；Rust 缓存的处理与 `backend` 相同 |
 | `<component> · image build (x86\|arm64)` | 三个同名的任务：x86 的 frontend 镜像单独一个（这样 `Nginx · test` 在它就绪后就能开始），x86 的 backend 和 ai-service 镜像一个，arm64 的镜像一个。合起来：三个镜像（frontend、backend、ai-service）各自在两种架构上原生构建（x86 用 `ubuntu-latest`，arm64 用 `ubuntu-24.04-arm`，不模拟；最多 60 分钟），在 `check` 之后立即开始，与测试同时进行。每次构建都把镜像层写进 GitHub Actions 缓存，范围是 `<component>-<arch>`（例如 `backend-x86`）；然后启动镜像并检查：后端在 `/api/info` 里报告正确的架构（`x86_64` 或 `aarch64`）和 `CODE_VERSION`，前端响应 `/healthz` 并提供 `index.html`，单独运行的 ai-service 通过它的健康检查（`xexam-ai-service healthcheck`），并在 `/healthz` 里报告同样的内容 |
-| `Nginx · test (x86)` | 在 frontend 的 x86 镜像构建就绪后立即开始（不等另外两个）：用 `frontend-x86` 的缓存再构建一次 `xexam-frontend` 镜像（不再做 npm 的工作），跑 141 项 Nginx 检查 |
-| `end-to-end · test (x86)` | 在三个 x86 镜像都构建好之后：启动完整的 compose 栈（三个镜像通过合并后的 compose 文件和 `crazy-max/ghaction-github-runtime`，用同样的缓存范围 `backend-x86`、`frontend-x86`、`ai-service-x86` 构建，不再重新编译；虚构的 AI 服务商），跑 314 项端到端检查（最多 45 分钟） |
+| `Nginx · test (x86)` | 在 frontend 的 x86 镜像构建就绪后立即开始（不等另外两个）：用 `frontend-x86` 的缓存再构建一次 `xexam-frontend` 镜像（不再做 npm 的工作），跑 403 项 Nginx 检查 |
+| `end-to-end · test (x86)` | 在三个 x86 镜像都构建好之后：启动完整的 compose 栈（三个镜像通过合并后的 compose 文件和 `crazy-max/ghaction-github-runtime`，用同样的缓存范围 `backend-x86`、`frontend-x86`、`ai-service-x86` 构建，不再重新编译；虚构的 AI 服务商），跑 470 项端到端检查（最多 45 分钟） |
 | `<component> · image publish (x86\|arm64)` 和 `<component> · image tags` | 只有 `main`，在所有测试、镜像构建、`Nginx · test` 和 `end-to-end · test` 都通过之后：`image publish` 让三个镜像各自在原生 runner 上并行构建（amd64 用 `ubuntu-latest`，arm64 用 `ubuntu-24.04-arm`，复用镜像构建里 `<component>-<arch>` 缓存的镜像层）并按摘要推送；`image tags` 再把两者合成每个镜像一个多架构镜像，以 `latest`、`v<CODE_VERSION>` 和 `sha-<提交>` 标签发布到 Docker Hub（`docker.io/yuminspace/`，公开，`docker/docker-compose.yml` 拉取的就是它）和 ghcr.io（公开的镜像副本），并在两边都核对清单和标签。需要仓库机密 `DOCKERHUB_USERNAME` 和 `DOCKERHUB_TOKEN`（变量 `DOCKERHUB_NAMESPACE` 可选）；没有它们时，会在推送任何东西之前停下 |
 | `release` | 只有 `main`（在 `image tags` 之后）：建立（或更新）GitHub Release `v<CODE_VERSION>`，说明取自 `docs/en/changelog.md`（`scripts/release-notes.py`）。比 `main` 上已经记录的发布更旧的版本的运行，不会把它的 Release 标成最新版。它的最后一步记录这次发布（第 8.1 节） |
 | `phone walk · plan` | 只有 `dev`（以及其他分支上的手动运行），紧接在 `check` 之后：运行 `python3 tools/phone-walk/ci_plan.py`，把检查编号按功能（"AI chat"、"quiz and answer sheet"、"home dashboard"、"users, logs and records"、"banks and AI import"、"common checks · <页面>" 等）分组，再装箱（最长的先放，放到负载最小的 runner，优先同功能的 runner），让所有分片差不多同时结束，并在 8 到 19 之间选出预测总耗时最短的分片数（GitHub 免费套餐同时最多跑 20 个任务）。比目标长的功能组按检查编号拆开，仍然更长的单个检查或页面按主题拆开（`--themes light` / `--themes dark`，两个分片）。输出就是下一个任务的矩阵（`fromJSON`），计划表写进任务摘要，计划本身存为构件 `walkplan`。每个已知的检查编号恰好在一个分片里（计划在被接受前会校验）；耗时未知的编号用默认估计值，包含 "other checks" 的分片是兜底分片（对其他所有分片的编号做 `--skip`），所以不会漏掉任何检查 |
@@ -262,7 +263,7 @@ python tools/phone-walk/walk.py --out <dir> --chrome <path>
 
 ### 9.1 截图
 
-README 和文档里的图片（`docs/<lang>/screenshots`，每种语言 30 张电脑截图和 12 张 iPhone 截图，从 v3.1 起一共 42 张）由在仓库根目录运行的 `python tools/screenshots/retake.py` 生成。它用 `backend/Dockerfile` 和 `ai-service/Dockerfile` 以唯一的标签（`xexam-shots-backend:<十六进制>`、`xexam-shots-ai-service:<十六进制>`）构建后端和 ai-service 的镜像，在一个新的 Docker 网络上用新卷（各自的 `/data`，以及一个共用的链接卷，对 ai-service 是只读的）和 `TZ=UTC` 运行它们，旁边运行虚构的 AI 服务商 `tests/integration/ai_stub.py`（网络名 `ai-stub`）。它用 Vite 构建前端，在一个空闲端口上用 `vite preview` 提供它（认证插件和 Nginx 一样，用后端检查每个 AI 请求），然后通过 API 往这个实例里填入虚构的演示题库、用户和记录，并用虚构的服务商和虚构的密钥设置好 AI，这都是通过 API 完成的；之后才给 sam 和 alex 开启 AI+ 功能（AI+ 功能不可用时后端会拒绝这一步），并暂停 alex 的 AI+ 功能，所以图片里有亮色、暗色和没有徽章的三种，也有一行 **使用中** 和一行 **已暂停**。重启之后，它会等到 `GET /api/users` 回答 `aiAvailable: true`。它会重启后端，让系统日志里只有短短一段登录和用户修改，然后为每种语言在无头 Chrome 里操作真正的界面：AI 对话的场景先打开管理员的自由模式（这样会显示绿色的 **自由模式** 标签），开始一个对话，通过页面发送第二个问题（用这次运行的语言，所以回答也是这种语言），之后删除这个对话并关闭自由模式，v0.9 的学习场景则打开一道练习题的 AI 提示窗口、一张考试成绩卡片的 AI 解析窗口和一条学习记录的 AI 总结窗口（`desktop-17-ai-hint`、`desktop-18-ai-result`、`desktop-19-ai-summary`、`iphone-5-ai-hint`），里面是虚构服务商的文字；同一次运行还会检查布局（检查失败就会停下）：练习的操作栏在 390 px 宽时最多两行，学习记录在 800 px 宽时（英语和日语）用卡片布局，没有横向滚动；AI 设置的场景按下 **测试**，并用两张图片显示这个页面（设置部分和带 AI+ 功能一列的 AI+ 用户；然后是用量、对话保留和安全上限），所以各种语言的用量数字会略有不同。图片在不会切断文字或卡片的地方裁开，并去掉 PNG 元数据。容器、卷、网络、镜像标签、临时文件夹和进程在最后都会删掉，出错时也一样。
+README 和文档里的图片（`docs/<lang>/screenshots`，每种语言 32 张电脑截图和 13 张 iPhone 截图，从 v3.7 起一共 45 张）由在仓库根目录运行的 `python tools/screenshots/retake.py` 生成。它用 `backend/Dockerfile` 和 `ai-service/Dockerfile` 以唯一的标签（`xexam-shots-backend:<十六进制>`、`xexam-shots-ai-service:<十六进制>`）构建后端和 ai-service 的镜像，在一个新的 Docker 网络上用新卷（各自的 `/data`，以及一个共用的链接卷，对 ai-service 是只读的）和 `TZ=UTC` 运行它们，旁边运行虚构的 AI 服务商 `tests/integration/ai_stub.py`（网络名 `ai-stub`）。它用 Vite 构建前端，在一个空闲端口上用 `vite preview` 提供它（认证插件和 Nginx 一样，用后端检查每个 AI 请求），然后通过 API 往这个实例里填入虚构的演示题库、用户和记录，并用虚构的服务商和虚构的密钥设置好 AI，这都是通过 API 完成的；之后才给 sam 和 alex 开启 AI+ 功能（AI+ 功能不可用时后端会拒绝这一步），并暂停 alex 的 AI+ 功能，所以图片里有亮色、暗色和没有徽章的三种，也有一行 **使用中** 和一行 **已暂停**。重启之后，它会等到 `GET /api/users` 回答 `aiAvailable: true`。它会重启后端，让系统日志里只有短短一段登录和用户修改，然后为每种语言在无头 Chrome 里操作真正的界面：AI 对话的场景先打开管理员的自由模式（这样会显示绿色的 **自由模式** 标签），开始一个对话，通过页面发送第二个问题（用这次运行的语言，所以回答也是这种语言），之后删除这个对话并关闭自由模式，v0.9 的学习场景则打开一道练习题的 AI 提示窗口、一张考试成绩卡片的 AI 解析窗口和一条学习记录的 AI 总结窗口（`desktop-17-ai-hint`、`desktop-18-ai-result`、`desktop-19-ai-summary`、`iphone-5-ai-hint`），里面是虚构服务商的文字；同一次运行还会检查布局（检查失败就会停下）：练习的操作栏在 390 px 宽时最多两行，学习记录在 800 px 宽时（英语和日语）用卡片布局，没有横向滚动；AI 设置的场景按下 **测试**，并用两张图片显示这个页面（设置部分和带 AI+ 功能一列的 AI+ 用户；然后是用量、对话保留和安全上限），所以各种语言的用量数字会略有不同。图片在不会切断文字或卡片的地方裁开，并去掉 PNG 元数据。容器、卷、网络、镜像标签、临时文件夹和进程在最后都会删掉，出错时也一样。
 
 选项：`--lang en|ja|zh-CN|all`、`--out DIR`（写到 `DIR/<lang>/`，这样可以在动 `docs/` 之前先比较）、`--only desktop-13-logs.png,...`、`--chrome PATH`（或 `XEXAM_CHROME` / `CHROME_PATH`），以及没有 Docker 时用的 `--backend cargo`（这样运行会跳过系统日志的图片）。它需要带 `openpyxl` 的 Python 3.8+、Node.js、Docker 以及 Chrome 或 Chromium；见 `tools/screenshots/README.md`。用 `--backend cargo` 时，它用 cargo 构建 `backend/` 和 `ai-service/`，并把虚构的服务商作为本地的 Python 进程运行。有两个页面在页面本身里被缩短，好让卡片在图片里结束：题库管理显示的格式说明打开后只有前两部分，关于页面只显示最新版本的前几点。可以同时运行两三次（被别的运行先占用的端口会换一个新的重试，`npm ci` 在一个锁文件后面运行）。请用 `python tools/screenshots/retake.py` 启动它，不要用 `python -I`：`-I` 会隐藏通常装着 `openpyxl` 的用户 site-packages。改了界面或版本之后重新截图，先看一遍，然后才写进 `docs/`。
 

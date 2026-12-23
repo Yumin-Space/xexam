@@ -32,6 +32,7 @@ import {
 } from '../domain/bank-download.ts';
 import { copyOutsidePrompt, outsidePrompt } from '../domain/outside-prompt.ts';
 import { retiredOnly } from '../domain/bank-status.ts';
+import { isUsed, noteTotals } from '../domain/figures.ts';
 import { cleanCategoryName, groupBanks, moveInList, validCategoryName, type BankGroup } from '../domain/categories.ts';
 import { deletionPlan, selectionCount, sheetSelKey, type SelBank } from '../domain/bank-select.ts';
 import { sheetWarnings, warningTotal, type RowWarning } from '../domain/import-warnings.ts';
@@ -49,7 +50,7 @@ import { PHONE_MQ, TOUCH_MQ, matches } from '../utils/media.ts';
 import { toast } from '../utils/toast.ts';
 
 /** Upload limit of the backend (config::MAX_UPLOAD); checked here too so a wrong, huge file is not sent at all */
-const MAX_MB = 20;
+const MAX_MB = 80;
 const MAX_BYTES = MAX_MB * 1024 * 1024;
 /** How many imports the history shows */
 const HISTORY_SHOWN = 8;
@@ -395,7 +396,7 @@ async function uploadFile(file: File | undefined): Promise<void> {
   }
   if (pv) {
     pending = { pv, target, file, category: null };
-    warnListOpen = false;
+    openLists.clear();
     after = { scroll: 'bk-import', focus: 'bk-import-h' };
   } else {
     after = { scroll: 'bk-import' };
@@ -698,8 +699,23 @@ function warnWhat(r: RowWarning): string {
 
 /** Fewer listed rows than this are shown at once; a longer list is folded under "Show the rows" */
 const WARN_UNFOLDED = 8;
-/** The preview's fold of the warning rows is open (kept across re-renders of the same preview) */
-let warnListOpen = false;
+/** The unfolded lists of the preview (kept across re-renders of the same preview) */
+const openLists = new Set<string>();
+
+/** The rows of a notice: a short list as it is, a long one folded, so the buttons under it stay near */
+function rowList(key: string, items: HTMLElement[]): HTMLElement | null {
+  if (!items.length) return null;
+  const list = h('ul', { class: 'bk-warn-rows' }, items);
+  if (items.length < WARN_UNFOLDED) return list;
+  const d = h('details', { class: 'bk-warn-fold', open: openLists.has(key) },
+    h('summary', null, t('banks.warn6.show'), icon(ICON_CHEVRON, 'ico bk-chev')),
+    list);
+  d.addEventListener('toggle', () => {
+    if (d.open) openLists.add(key);
+    else openLists.delete(key);
+  });
+  return d;
+}
 
 /**
  * Six-column files (v0.7): answers in column E (Chinese) or F (Japanese) that differ from the English answer in column D.
@@ -714,22 +730,36 @@ function warningsBox(pv: ImportPreview): HTMLElement | null {
     ...s.rows.map((r) => h('li', null, t('banks.warn6.row', { sheet: s.sheet, row: r.row, what: warnWhat(r) }))),
     ...(s.more ? [h('li', { class: 'dim' }, t('banks.warn6.more', { sheet: s.sheet, n: s.more }))] : []),
   ]);
-  let list: HTMLElement | null = null;
-  if (items.length && items.length < WARN_UNFOLDED) {
-    list = h('ul', { class: 'bk-warn-rows' }, items);
-  } else if (items.length) {
-    const d = h('details', { class: 'bk-warn-fold', open: warnListOpen },
-      h('summary', null, t('banks.warn6.show'), icon(ICON_CHEVRON, 'ico bk-chev')),
-      h('ul', { class: 'bk-warn-rows' }, items));
-    d.addEventListener('toggle', () => {
-      warnListOpen = d.open;
-    });
-    list = d;
-  }
   return h('div', { class: 'callout mark bk-warn6', role: 'note', 'aria-labelledby': 'bk-warn6-t' },
     h('p', { class: 'bk-warn6-t', id: 'bk-warn6-t' }, tn('banks.warn6.title', total)),
     h('p', null, t('banks.warn6.body')),
-    list);
+    rowList('answers', items));
+}
+
+/** v3.7: the notes about pictures that have a text */
+const FIG_CODES = new Set(['format', 'tooLarge', 'pixels', 'tooMany', 'total', 'outside', 'noCell', 'inCell', 'linked', 'broken', 'drawn', 'hidden', 'small', 'cropped', 'several']);
+
+/** v3.7: which pictures are not imported and which are but deserve a look, each with its cell and what to do */
+function figuresBox(pv: ImportPreview): HTMLElement | null {
+  const rows = pv.sheets.flatMap((s) => (s.figureNotes ?? []).map((n) => ({ sheet: s.name, n })));
+  if (!rows.length) return null;
+  const { refused, look, more } = noteTotals(pv.sheets);
+  // The heading says the whole number, also when the list ends before its first row
+  const part = (used: boolean, total: number): Child[] => (total ? [
+    h('h3', null, tn(used ? 'banks.fig.look' : 'banks.fig.refused', total)),
+    rowList(used ? 'figLook' : 'figRefused', rows.filter((r) => isUsed(r.n.code) === used).map(({ sheet, n }) => h('li', null,
+      n.cell ? t('banks.fig.at', { sheet, cell: n.cell }) : t('banks.fig.atSheet', { sheet }),
+      t(`banks.fig.${FIG_CODES.has(n.code) ? n.code : 'broken'}` as MsgKey, { w: n.w ?? 0, mb: MAX_MB - 2 })))),
+  ] : []);
+  return h('div', { class: 'callout mark bk-figs', role: 'note' }, part(false, refused), part(true, look),
+    more ? h('p', { class: 'dim' }, t('banks.fig.more', { n: more })) : null);
+}
+
+/** v3.7: the used pictures per column, so a shifted column is seen */
+function figureColumns(pv: ImportPreview): HTMLElement | null {
+  if (!pv.figures) return null;
+  const n = [0, 1, 2, 3, 4, 5].map((i) => pv.sheets.reduce((sum, s) => sum + (s.figures?.[i] ?? 0), 0));
+  return h('p', { class: 'bk-hint' }, t('banks.fig.columns', { a: n[0] ?? 0, b: n[1] ?? 0, c: n[2] ?? 0, d: n[3] ?? 0, e: n[4] ?? 0, f: n[5] ?? 0 }));
 }
 
 function previewView(p: Pending): Child[] {
@@ -770,11 +800,12 @@ function previewView(p: Pending): Child[] {
         h('p', null, pv.skipped ? t('banks.preview.nothingSkipped') : t('banks.preview.nothingHint')))
       : h('p', { class: 'bk-hint' }, t('banks.preview.lead')),
     chips(isNew
-      ? [[pv.added, 'banks.pill.added', 'g'], [pv.skipped, 'banks.pill.unreadable', 'r']]
+      ? [[pv.added, 'banks.pill.added', 'g'], [pv.figures ?? 0, 'banks.pill.figures', 'b'], [pv.skipped, 'banks.pill.unreadable', 'r']]
       : [
         [pv.added, 'banks.pill.added', 'g'], [pv.updated, 'banks.pill.updated', 'b'], [pv.restored, 'banks.pill.restored', 'b'],
-        [pv.removed, 'banks.pill.retired', 'r'], [pv.unchanged, 'banks.pill.unchanged', ''], [pv.skipped, 'banks.pill.unreadable', 'r'],
+        [pv.removed, 'banks.pill.retired', 'r'], [pv.unchanged, 'banks.pill.unchanged', ''], [pv.figures ?? 0, 'banks.pill.figures', 'b'], [pv.skipped, 'banks.pill.unreadable', 'r'],
       ]),
+    figureColumns(pv),
     twin ? h('div', { class: 'bk-info' },
       h('p', null, t('banks.preview.sameFile', { name: twin.name, update: t('banks.target.update') })),
       h('div', { class: 'acts' },
@@ -783,6 +814,8 @@ function previewView(p: Pending): Child[] {
     otherFile ? h('div', { class: 'bk-info' },
       h('p', null, t('banks.preview.otherFile', { name: otherFile.name, old: otherFile.filename, file: pv.filename }))) : null,
     nothing ? null : warningsBox(pv),
+    nothing ? null : figuresBox(pv),
+    pv.figuresLost ? h('div', { class: 'warnbox' }, h('p', null, tn('banks.fig.lost', pv.figuresLost))) : null,
     pv.removed ? h('div', { class: 'warnbox' },
       h('p', null, sentences(
         tn('banks.retire.box', pv.removed, { name }),
@@ -823,9 +856,11 @@ function doneBox(d: Done): HTMLElement {
     h('p', null, sentences(
       d.isNew ? null : t('banks.done.counts', { added: d.plan.added, updated: d.plan.updated, restored: d.plan.restored, retired: d.plan.removed }),
       tn('banks.done.total', d.total),
+      d.plan.figures ? tn('banks.done.figures', d.plan.figures) : null,
       d.plan.skipped ? tn('banks.done.skipped', d.plan.skipped) : null,
       d.isNew ? (d.catFallback ? t('banks.done.catFallback', { none: t('banks.cat.none') })
         : d.category ? t('banks.done.category', { name: d.category }) : null) : null)),
+    d.plan.figures && mayDownloadBanks(S.user) ? h('p', null, t('banks.done.figuresWord')) : null,
     h('div', { class: 'acts' },
       h('button', { class: 'btn primary', type: 'button', onclick: () => navigate({ name: 'study' }) }, t('banks.done.start'))));
 }
@@ -1767,7 +1802,7 @@ function outsideAiBody(): Child[] {
 function guidePanel(): HTMLElement {
   // Folded by default: the summary is the panel's heading row. Column letters are Excel's own (the same in every language).
   // v0.7 (owner): the six-column layout is the only one that can be imported; the guide explains only that one.
-  // v1.0 (BK-2): the six parts fold on their own (the first is open), and "Collapse" at the end closes the whole guide.
+  // v1.0 (BK-2): the parts fold on their own (the first is open), and "Collapse" at the end closes the whole guide.
   const d = h('details', { class: 'bk-guide-d', id: 'bk-guide-d', open: guideOpen },
     h('summary', { class: 'bk-guide-s', id: 'bk-guide-s' }, h('h2', { id: 'bk-guide-h' }, t('banks.guide.title')), icon(ICON_CHEVRON, 'ico bk-chev')),
     h('div', { class: 'bk-guide-body' },
@@ -1793,6 +1828,17 @@ function guidePanel(): HTMLElement {
           rich('li', t('banks.guide.hExplain')),
           rich('li', t('banks.guide.hMnemonic'))),
         rich('p', t('banks.guide.headingsMore'))),
+      sub('pictures', 'banks.guide.figTitle',
+        rich('p', t('banks.guide.figLead')),
+        h('ul', { class: 'bk-points' },
+          rich('li', t('banks.guide.figOver')),
+          rich('li', t('banks.guide.figFormat', { mb: MAX_MB - 2 })),
+          rich('li', t('banks.guide.figSize')),
+          rich('li', t('banks.guide.figKeep')),
+          rich('li', t('banks.guide.figDraw')),
+          rich('li', t('banks.guide.figAlt')),
+          rich('li', t('banks.guide.figOne')),
+          rich('li', t('banks.guide.figCheck')))),
       sub('examples', 'banks.guide.exTitle',
         rich('p', t('banks.guide.exLead')),
         EXAMPLES.map((x) => example(x.title, x.pairs))),

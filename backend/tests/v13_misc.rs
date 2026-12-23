@@ -212,6 +212,7 @@ fn six(stem: &str, multi: bool) -> Question {
             }),
             ja: None,
         }),
+        figures: Vec::new(),
         id: String::new(),
         sheet: String::new(),
         row: 0,

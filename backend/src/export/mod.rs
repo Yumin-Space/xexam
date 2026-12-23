@@ -5,8 +5,15 @@
 //! v1.9: the download can be limited to some of the three languages ([`Langs`], query `langs=en,zh,ja`). Excel keeps all
 //! six columns in place and leaves the cells of unticked languages empty; Word holds only the ticked languages. A subset
 //! adds `_<codes>` to the file name.
-use crate::models::Question;
+//!
+//! v3.7: both files hold the pictures of the questions, unchanged and each different one once ([`Media`]). A bank without
+//! pictures gives exactly the file v3.6 gave.
+use crate::models::{Figure, FigureData, Question};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+use std::collections::BTreeMap;
+use std::io::{Seek, Write};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
 
 pub mod docx;
 pub mod xlsx;
@@ -178,6 +185,99 @@ pub fn export_with(
     match format {
         ExportFormat::Xlsx => xlsx::write_xlsx_langs(bank, langs),
         ExportFormat::Docx => docx::write_docx_langs(bank, langs, now),
+    }
+}
+
+/// v3.7: the pictures of one side (`"stem"` / `"explain"`) of `q`: all of the first language in `order` that has any.
+fn figures_of<'a>(q: &'a Question, at: &str, order: &[&str]) -> Vec<&'a Figure> {
+    order
+        .iter()
+        .map(|lang| -> Vec<&Figure> {
+            q.figures
+                .iter()
+                .filter(|f| f.at == at && f.lang == *lang && f.data.is_some())
+                .collect()
+        })
+        .find(|own| !own.is_empty())
+        .unwrap_or_default()
+}
+
+/// v3.7: the picture files of a package or of one of its parts, each different picture once, in the order of their hashes.
+#[derive(Default)]
+struct Media<'a>(BTreeMap<&'a str, &'a FigureData>);
+
+impl<'a> Media<'a> {
+    fn add(&mut self, f: &'a Figure) {
+        if let Some(data) = f.data.as_deref() {
+            self.0.insert(&f.hash, data);
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The buffer of a package with these pictures: large enough from the start, because growing it would copy all of them
+    /// and hold up to three times their size. 8 MB are for the texts.
+    fn buffer(&self) -> Vec<u8> {
+        if self.is_empty() {
+            return Vec::new();
+        }
+        let pictures: usize = self.0.values().map(|d| d.bytes.len()).sum();
+        Vec::with_capacity(pictures + 8 * 1024 * 1024)
+    }
+
+    fn extension(data: &FigureData) -> &'static str {
+        match data.mime {
+            "image/jpeg" => "jpeg",
+            "image/gif" => "gif",
+            _ => "png",
+        }
+    }
+
+    /// The relationship id of a picture (an id must not start with a digit)
+    fn rid(hash: &str) -> String {
+        format!("f{hash}")
+    }
+
+    /// One `<Relationship>` per picture; `folder` is the media folder as seen from the part that names them
+    fn relationships(&self, folder: &str) -> String {
+        self.0
+            .iter()
+            .map(|(hash, data)| {
+                format!(
+                    r#"<Relationship Id="{}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="{folder}/{hash}.{}"/>"#,
+                    Self::rid(hash),
+                    Self::extension(data)
+                )
+            })
+            .collect()
+    }
+
+    /// One `<Default>` content type per file extension in use
+    fn content_types(&self) -> String {
+        let used: BTreeMap<&str, &str> = self
+            .0
+            .values()
+            .map(|d| (Self::extension(d), d.mime))
+            .collect();
+        used.iter()
+            .map(|(ext, mime)| format!(r#"<Default Extension="{ext}" ContentType="{mime}"/>"#))
+            .collect()
+    }
+
+    /// Writes the files, stored as they are: pictures are compressed already
+    fn write<W: Write + Seek>(
+        &self,
+        zip: &mut ZipWriter<W>,
+        folder: &str,
+    ) -> Result<(), ExportError> {
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for (hash, data) in &self.0 {
+            zip.start_file(format!("{folder}/{hash}.{}", Self::extension(data)), opts)?;
+            zip.write_all(&data.bytes)?;
+        }
+        Ok(())
     }
 }
 

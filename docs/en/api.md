@@ -30,6 +30,7 @@ Every route has one access level (the route table `ROUTES` in `backend/src/api/a
 | GET | `/api/bank` | Signed in | The questions of every bank the user may see (active questions only) | No |
 | GET | `/api/banks` | Signed in | The question banks the user may see, with their sheets and counts *(v0.5)* | No |
 | GET | `/api/banks/download?id=<int>&format=xlsx\|docx` | Bank downloader | One question bank as an Excel or Word file *(v1.6)* | No (one activity row) |
+| GET | `/api/figure?bank=<int>&hash=<32 hex>` | Signed in | One picture of a question or explanation *(v3.7)* | No |
 | GET | `/api/progress` | Signed in | The user's study records | No |
 | GET | `/api/dashboard` | Signed in | The Home dashboard: leaderboard *(v2.5)* and the caller's most missed questions *(v2.6)* | No |
 | GET | `/api/records` | Signed in | Every kept study record of the user, newest first *(v0.5)* | No |
@@ -77,7 +78,7 @@ Every route has one access level (the route table `ROUTES` in `backend/src/api/a
 
 ## 2. What every response has in common
 
-- `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`, and no `Server` header.
+- `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`, and no `Server` header. The one exception *(v3.7)* is a picture (`GET /api/figure`, 200 only), which the browser may keep.
 - JSON is UTF-8, and Japanese and Chinese characters are not escaped as `\uXXXX`. The separators are `", "` and `": "` (a space after the colon), and the key order is fixed (the order shown in this document and in [openapi.yaml](openapi.yaml)). **This is part of the contract**: the golden tests (`backend/tests/api_golden.rs`) compare the JSON byte for byte with the responses of the old version.
 - Errors look like `{"error": "<reason>"}`. The reason is a Chinese sentence that can be shown to the user as is (the frontend translates it into the interface language); section 4 lists every one of them with its English meaning. Only the low-level answers of the request layer keep the short English text of the old version: `bad content type` (415), `too large` (413), `bad json` (400), `not found` (404) and `method not allowed` (405). The 429 answer of a sign-in lock adds one key, `retryAfter`.
 - *(v3.1)* New error answers carry a second key: `{"error": "<Chinese message>", "code": "<code>"}` (for example `banks.categoryTaken`, `devices.current`, `push.staleKey`). The `code` is stable and meant for programs; the message is the sentence for people. The codes are listed with the messages in section 4.
@@ -100,7 +101,7 @@ flowchart LR
     S -->|"OK (GET)"| R["Route"]
     S -->|"OK (POST)"| D["Is Content-Type correct?<br/>JSON endpoints: application/json<br/>Upload: application/octet-stream"]
     D -->|No| X3["415"]
-    D -->|Yes| E["Is the body within the limit?<br/>JSON 1,000,000 bytes<br/>Upload 20 MiB"]
+    D -->|Yes| E["Is the body within the limit?<br/>JSON 1,000,000 bytes<br/>Excel upload 80 MiB"]
     E -->|No| X4["413"]
     E -->|Yes| F["Does the JSON parse, and is it an object?"]
     F -->|No| X5["400"]
@@ -308,13 +309,15 @@ Admin. Body: `{"id": <int>}`. Clears the account's sign-in state completely, for
 Signed in. `file` / `mtime` are the file name and time of the most recent import (of a bank the user may see); `questions` contains only active questions, of every bank the user may see, grouped by bank id (ascending) and in each bank's order; in `sheets`, each sheet name has a count of usable questions and a count of deactivated ones (sheets with the same name in different banks are counted together; `GET /api/banks` has the per-bank numbers). For the fields of a question, see `Question` in [openapi.yaml](openapi.yaml).
 Since v0.5 every question ends with one more key, `"bank": <bank id>` (after `row`).
 
-The key order of a question is `kind, tag, stem, options, items, answer, translation, zh, [english, en,] [lang, ja,] explanation, mnemonic, note, [explain,] id, sheet, row, bank`. The keys in brackets appear only for the layouts that have them, so the output for older files is byte-for-byte the same as before. Since v0.7 only the six-column layout can be imported and the questions of the older layouts are retired at every start, so `GET /api/bank` normally holds six-column questions only; the older forms still appear in `GET /api/record`, for the retired questions of earlier records:
+The key order of a question is `kind, tag, stem, options, items, answer, translation, zh, [english, en,] [lang, ja,] explanation, mnemonic, note, [explain,] [figures,] id, sheet, row, bank`. The keys in brackets appear only for the questions that have them, so the output for older files is byte-for-byte the same as before. Since v0.7 only the six-column layout can be imported and the questions of the older layouts are retired at every start, so `GET /api/bank` normally holds six-column questions only; the older forms still appear in `GET /api/record`, for the retired questions of earlier records:
 
 - **Three-column layout** (A question, B Chinese, C answer): none of them.
 - **Four-column layout** (A English, B Chinese, C Japanese, D answer): `english` (the original text of column A) and `en` (the English split up following the Japanese structure). `stem`, `options`, `items` and `answer` come from the Japanese in column C.
 - **Six-column layout** *(v0.7)* (A English, B Chinese, C Japanese question; D English, E Chinese, F Japanese answer and explanation): English is authoritative, so `stem`, `options`, `items` and `answer` are the English ones and `"lang": "en"` says so; `zh` (column B) and `ja` (column C) are the other two languages split up along the English structure (`null` / missing when they do not line up); `explain` holds the explanation, memory aid and answer note of each language: `{"en": {"explanation", "mnemonic", "note"}, "zh": {…}, "ja": {…}}`, a language without any of the three left out. `explanation` / `mnemonic` / `note` stay for older clients (the Chinese text when there is one, else the Japanese, else the English). A hotspot question's `tag` is `HOTSPOT` (`ホットスポット` in the older layouts).
 
 A hotspot question in `zh` / `en` / `ja` has one more key, `choices`: the options for each sub-item, written in that language.
+
+**Pictures** *(v3.7)*: a question that has pictures, for itself or for its explanation, has `figures`, a list of `{"at", "lang", "hash", "w", "h"[, "alt"]}`: `at` is `stem` (question) or `explain` (explanation), `lang` is `en`, `zh` or `ja`, `w` and `h` are the size in pixels, `alt` is the alt text from Excel (left out when there is none). The picture itself comes from `GET /api/figure` with the question's `bank` and this `hash`; it is never inside this answer. A question without pictures does not have the key. The same list is in the questions of `GET /api/record` and `GET /api/users/record`.
 
 ### `GET /api/banks` *(v0.5)*
 Signed in. A question bank is one imported workbook. The banks the user may see, ordered by `id`:
@@ -332,6 +335,14 @@ Signed in. A question bank is one imported workbook. The banks the user may see,
 - `categoryId` and `sort` *(v3.1)*, after `manageable`: the category of the bank (`null` = uncategorised) and its position in its group (1 to n once placed; `0` = not placed yet). The banks of a group are ordered by `((sort = 0), sort, id)`, so a bank that was never placed comes after the placed ones. Moving a bank never changes `updatedAt`. The AI-bank key `ai` (below) stays last.
 - `categories` *(v3.1)*, a top-level key after `banks`: `[{"id": 1, "name": "Everyday life", "sort": 0}]`, ordered by `(sort, id)`. An administrator gets every category; everyone else only the categories that hold at least one bank they can see (empty when no category exists, and then every page looks as before). Section 4.11 of [database.md](database.md).
 - The `ETag` of this answer (section 4, `GET /api/bank`) changes with the categories and with every bank's place too, so a page that is open refreshes when only the order changed; the `library` stamp does not (it follows the questions only).
+
+### `GET /api/figure?bank=<int>&hash=<32 hex>` *(v3.7)*
+Signed in. One picture of a question or explanation, exactly as it was in the workbook; `HEAD` answers the same headers without a body. `bank` and `hash` are the ones of the question (`figures` in `GET /api/bank`), each given exactly once; `hash` is 32 lower-case hex digits.
+
+- **200**: the bytes, with `Content-Type: image/png`, `image/jpeg` or `image/gif`, `Cache-Control: private, max-age=2592000, immutable` (30 days) and `Cross-Origin-Resource-Policy: same-origin`. The address contains the hash of the content, so a changed picture has a new address.
+- **400** `请求的格式不对。`: a parameter is missing, malformed or given twice.
+- **404** `这张图不存在。` ("This picture does not exist."): the same answer for a bank that does not exist, a bank the user may not see and a picture the bank does not have. The user's access is read from the database on every request.
+- The route does not count as activity (it keeps no session alive) and sets no cookie. At most 8 pictures are read from the database at a time.
 
 ### `GET /api/dashboard`
 *(v2.5; v2.6)* Signed in; read only (it writes nothing and takes no body). The two blocks of the Home dashboard, from two queries:
@@ -373,6 +384,12 @@ Each sheet lists at most 30 unreadable rows (`skipped`, each `{"row", "reason"}`
 
 **Warnings** *(v0.7)*: a row whose Chinese (E) or Japanese (F) answer differs from the English answer (D) is still imported, with the English answer, and is listed as a warning. Only then do the keys appear, so a preview without warnings has exactly the keys of earlier versions: a sheet with warnings gets `warnings` (at most 30 `{"row", "reason"}`, right after `restored`) and, at its end, `warningsMore` and `warningsCount`; the preview gets a total `warnings` count after `removed_stats`. The reasons are `E 列的中文答案和 D 列的英文答案不一致（已按英文答案导入）` ("The Chinese answer in column E differs from the English answer in column D (imported with the English answer)") and the same for the Japanese answer in column F.
 
+**Pictures** *(v3.7)*: the preview also says which pictures of the workbook will be used. Like the warnings, the keys appear only when there is something to say.
+
+- A sheet with pictures gets `figures`, six counts for the columns A to F, for example `[2, 0, 0, 15, 15, 15]`. A sheet with notes gets `figureNotes`, at most 30 `{"cell", "code"[, "w"]}`, and `figureNotesMore` when there are more; then `figureNotesRefused` says how many pictures of the sheet are not imported in all. `cell` is for example `E12`, or empty when the note is about no single cell.
+- **Not imported** (these notes come first): `format`, `tooLarge`, `pixels`, `tooMany`, `total`, `outside`, `noCell`, `inCell`, `hidden`, `linked`, `broken`, `drawn`. **Imported, but worth a look**: `cropped`, `small` (with the width `w`), `several`. Section 12.6 of [usage.md](usage.md) says what each one means. The question itself is always imported.
+- The preview gets `figures` (pictures used) and `figuresLost` (questions of the bank that lose all pictures of the question or of the explanation in at least one language), after `removed_stats` and `warnings`. The answer of the confirm has the same keys.
+
 **Target bank** *(v0.5)*: the optional header `X-Bank-Target` says which bank the file goes to. The preview has the same keys in every case; it is computed against the target bank only.
 
 | `X-Bank-Target` | Meaning |
@@ -384,9 +401,9 @@ Each sheet lists at most 30 unreadable rows (`skipped`, each `{"row", "reason"}`
 
 The header is read after the guards and the size limit, and before the file is parsed. A bank manager may update only a bank they own *(v0.7)*: an existing bank of somebody else (also the legacy bank, for an upload without the header) → **403** `这个题库不是你上传的，只能更新或删除你自己上传的题库。`, before the file is parsed. A rejected upload does not touch the pending slot.
 
-**Memory budget** *(v0.7)*: every administrator and bank manager has a slot, and one parsed workbook near the parser's limits holds more than 100 MB, so all staged previews together share a budget of 128 MiB (estimated from their content). Staging a new upload first drops expired previews, then the oldest previews of other users while the total is above the budget. The newest upload is always kept. A user whose preview was dropped gets **409** at confirm, exactly as after the 30 minutes.
+**Memory budget** *(v0.7)*: every administrator and bank manager has a slot, and one parsed workbook near the parser's limits holds more than 100 MB, so all staged previews together share a budget of 192 MiB (estimated from their content, pictures included; 128 MiB before v3.7). Staging a new upload first drops expired previews, then the oldest previews of other users while the total is above the budget. The newest upload is always kept. A user whose preview was dropped gets **409** at confirm, exactly as after the 30 minutes.
 
-Other answers: **413** `文件太大了（最大 20 MB）。…` ("The file is too large (20 MB at most) …"); **400** with the reason the file was rejected (not an .xlsx, damaged, too large once decompressed, parsing took too long, an old layout, …).
+Other answers: **413** `文件太大了（最大 80 MB）。…` ("The file is too large (80 MB at most) …"; 20 MB before v3.7); **400** with the reason the file was rejected (not an .xlsx, damaged, too large once decompressed, parsing took too long, an old layout, …).
 
 ### `POST /api/import/confirm`
 Bank manager. The request body is `{"token": "…"}`, or *(v3.4)* `{"token": "…", "categoryId": <int>|null}`.
@@ -410,6 +427,7 @@ Bank downloader (administrators, and plain users with the **Download banks** per
 
 - **`xlsx`** (`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`): the six-column import layout, one worksheet per sheet of the bank in the order of the questions, one question per row. Importing the file again (as a new bank or as an update) gives the same questions; the round trip is tested.
 - **`docx`** (`application/vnd.openxmlformats-officedocument.wordprocessingml.document`): the bank name as the title, then the English text of every sheet, then the Chinese, then the Japanese, each language on a new page, with Word's built-in heading styles, the correct options marked, the answer, the explanation, the mnemonic and the note.
+- **Pictures** *(v3.7)*: both files contain the pictures of the questions and explanations, unchanged. In the Excel file each one lies small (at most 80 × 40 pixels) over the cell it came from, with the original inside, so importing the file again reports everything as unchanged. In the Word file they stand after the question text and before the explanation, at most 12 × 14 cm. With `langs`, pictures of the other languages are left out; when none of the chosen languages has a picture, the file gets the one the app would show. A bank without pictures gives the same file as before.
 - Only active questions are exported (retired ones are left out); a sheet with none is left out. The file name is the bank name plus `.xlsx` or `.docx`, sent in `Content-Disposition: attachment` with both `filename` and `filename*` (the plain `filename` is `xexam-bank-<id>.<ext>` when the name is not printable ASCII).
 - A bank that does not exist and a bank the user may not see both answer **404** `这个题库不存在（可能已被删除），请刷新页面后再试。`. A plain user without the permission gets **403** `你没有下载题库的权限，请联系管理员。` ("You do not have permission to download question banks. Please contact an administrator.") before anything is read; the permission is read from the database on every request.
 - The file is built outside the database lock, in a blocking task that shares the concurrency gate of the import parser; a failure to build it is **500** `服务器内部出错，请稍后再试。`.
@@ -605,6 +623,7 @@ Like every backend message they are Chinese and stable (the frontend translates 
 | 404 | `这个题库不存在（可能已被删除），请刷新页面后再试。` | This question bank does not exist (it may have been deleted). Reload the page and try again. | `X-Bank-Target`, confirm, bank delete |
 | 404 | `这条考试记录不存在（可能已被删除），请刷新页面后再试。` | This exam record does not exist (it may have been deleted). Reload the page and try again. | `/api/record`, `/api/records/delete` |
 | 404 | `这个用户不存在（可能已被删除），请刷新页面后再试。` | This user does not exist (it may have been deleted). Reload the page and try again. | Users routes |
+| 404 | `这张图不存在。` | This picture does not exist. | `GET /api/figure` *(v3.7)* |
 | 409 | `这次上传的预览已经过期或已被处理，请重新上传。` | The preview of this upload has expired or has already been handled. Please upload the file again. | Confirm |
 | 409 | `这场考试的题目已经被删除，成绩没有保存。` | The questions of this exam have been deleted, so the result was not saved. | `POST /api/attempt` *(v0.7)* |
 | 409 | `这个邮箱已经有人用了。` | This e-mail is already in use. | Users: create, update (the login is another account's login or display name) *(v2.6)* |
@@ -996,7 +1015,7 @@ Allowed combinations: a hint is only for `mode` `practice` with `source` `practi
 
 In this order: validation, then the access checks of `send` (403 `ai.disabled` / `ai.notAllowed` / `ai.suspended`, 503 `ai.backendDown`, 409 `ai.keyProblem`); then the question from the backend (503 `ai.backendDown` when the backend cannot be reached or its answer cannot be read; 403 `ai.notAllowed` when the backend says the session is gone or the user has no AI+ feature; 404 `ai.notFound` for a question that does not exist, belongs to a bank the user may not see, or is not in the named record); then the chat; then the places: 409 `ai.busy` with `running`, 409 `ai.chatLimit` / `ai.messageLimit` (`limit`) before anything is saved. After that the answer streams.
 
-What the model gets: a **hint** gets the question without its answer key (never the right answer, its explanation or its notes); an **analysis** gets the question, the answer key and the stored explanation, and on a result page (`source` `result`) also what the user answered, or that the question was left unanswered. The question is shown in `qlang` where it has that translation. The stored user message is the question text without any answer part, cut to 4000 characters.
+What the model gets: a **hint** gets the question without its answer key (never the right answer, its explanation or its notes); an **analysis** gets the question, the answer key and the stored explanation, and on a result page (`source` `result`) also what the user answered, or that the question was left unanswered. The question is shown in `qlang` where it has that translation. The stored user message is the question text without any answer part, cut to 4000 characters. *(v3.7)* Pictures are never sent; for a question with pictures the text says so.
 
 *(v0.9.1)* **Asking again.** When the chat already holds an answer to the same question with the same `kind` and `source`, whatever its status (done, failed, stopped or withheld), the ask is a regenerate: its provider request ends with the numbered note of `retry` (5.2), with N = 1 + the answers already held, and on Cloudflare AI Gateway it carries `cf-aig-skip-cache: true`. `summary/ask` does the same with the summaries its chat already holds. A first ask carries neither, so a caching gateway may answer it from its cache. The note is never stored or shown.
 
@@ -1263,7 +1282,7 @@ Anything else under `/internal/`, a wrong method, or a token route with a missin
   - **`POST /internal/ai/record`** `{"sid", "id", "recordId", "max": 1..70, "elang"}` → `{"ok": true, "uiLang", "record": {"id", "at", "kind", "mode", "total", "correct", "answered": n|null, "detail": bool, "key": str|null, "startedAt": n|null}, "wrong": n, "usable": n, "items": [{"seq": n, "answer": [str|n|null], "question": StudyQuestion, "solution": Solution}], "budgetCut": bool}`. `wrong` counts the items answered wrong; `usable` those of them whose question still exists and is visible; `items` holds at most `max` of the usable ones, chosen at random without repeats and returned in `seq` order, with shorter caps than the single-question route and together at most 120 000 characters of text (`budgetCut` says whether that cut anything). A record without detail gives `detail: false`, `wrong: 0`, `usable: 0` and no items.
   - **`POST /internal/ai/record-info`** `{"sid", "id", "recordId"}` → `{"ok": true, "uiLang", "record": {"id", "at", "kind", "key": str|null, "startedAt": n|null}}`, or `reason` `session` / `notFound`.
   - **`POST /internal/ai/assess`** *(v2.5)* `{"sid", "id"}` and nothing else → {"ok": true, "uiLang", "today": "YYYY-MM-DD", "latestAt": "YYYY-MM-DD HH:MM", "basis": {"days": 30, "records", "practice", "exams", "answered", "correct", "unanswered", "activeDays", "daysSinceLast", "longestGapDays", "avgSecPerItem", "medianMinutes", "examAvgPercent": n|null, "timedExams", "timeUps", "weekdays": [7 counts, Mon..Sun], "dayparts": [4 counts: 0-5, 6-11, 12-17, 18-23 h], "weeks": [4 x {"answered", "correct"}, oldest first], "modes": {"<mode>": n}, "allTime": {"records", "seen", "answers", "correct", "notebookOpen", "mastered"}}}. A projection of the caller's own study records of the last 30 days (`attempts.at` from midnight 29 days ago); `unanswered` follows the not-answered rule (`answer` null and wrong); `allTime` counts saved records (at most 500) and, from the per-question statistics, the questions seen, answers, correct answers, notebook questions (`wrong > 0` with a streak below 2) and mastered ones (streak 2 or more). With fewer than 3 saved records the answer is `{"ok": false, "reason": "few"}`; the session refusals are as above. **Sent**: counts and averages only. **Never read or sent**: the per-record sheet lists, banks, question ids or texts, user names.
-  - `StudyQuestion` is `{"id": str, "kind": "single"|"multi"|"hotspot", "lang": "en"|"zh"|"ja", "stem": str, "options": [{"key": "A".."H", "text": str}], "items": [{"text": str, "choices": [str]}], "active": bool, "cut": bool}` (`options` for single and multiple choice, `items` for hotspot questions; `lang` is the language the text is really in, which is the base language when the question has no translation into `qlang`; `cut` says a text or a count was cut to the caps). It never holds the answer key or the explanation. `Solution` is `{"answer": [str] | [n], "explanation": str, "mnemonic": str, "note": str, "explainLang": "en"|"zh"|"ja"|"", "keyTexts": [str]}`: the answer key (letters, or one chosen index per hotspot item), the explanation in the preferred language when it has text, else in another language it has (`explainLang` names it, `""` for a question without per-language explanations), and `keyTexts` the text of the correct option(s) in every language the question has. On the record route `mnemonic` and `note` are `""` and `keyTexts` is `[]`. Every text is cut to a cap that includes the final `…`.
+  - `StudyQuestion` is `{"id": str, "kind": "single"|"multi"|"hotspot", "lang": "en"|"zh"|"ja", "stem": str, "options": [{"key": "A".."H", "text": str}], "items": [{"text": str, "choices": [str]}], "active": bool, "cut": bool}` (`options` for single and multiple choice, `items` for hotspot questions; `lang` is the language the text is really in, which is the base language when the question has no translation into `qlang`; `cut` says a text or a count was cut to the caps). It never holds the answer key or the explanation. *(v3.7)* A question with pictures ends its `stem` with one line that says how many it has, that they are not attached, and what their alt texts say; a picture of the explanation is never mentioned. `Solution` is `{"answer": [str] | [n], "explanation": str, "mnemonic": str, "note": str, "explainLang": "en"|"zh"|"ja"|"", "keyTexts": [str]}`: the answer key (letters, or one chosen index per hotspot item), the explanation in the preferred language when it has text, else in another language it has (`explainLang` names it, `""` for a question without per-language explanations), and `keyTexts` the text of the correct option(s) in every language the question has. On the record route `mnemonic` and `note` are `""` and `keyTexts` is `[]`. Every text is cut to a cap that includes the final `…`.
 
 ### v1.3 internal routes *(v1.3)*
 
@@ -1302,7 +1321,7 @@ The table below lists where the new Rust backend **intentionally differs** from 
 | Malformed `Content-Length` (non-numeric, negative, duplicated) | Treated as 0, or 413 | 400, connection closed | The HTTP layer rejects it before it reaches the handler; browsers and Nginx never send such a request |
 | `Content-Type: Application/JSON` (different case) | 415 | Accepted | MIME types are case-insensitive |
 | `Content-Type: text/plain;application/json` | Accepted | 415 | It must really be `application/json` (the Python v0.2 was changed too) |
-| Chunked upload | Treated as an empty file (400) | Counted as a stream; over 20 MiB returns 413 | `Content-Length` is not trusted |
+| Chunked upload | Treated as an empty file (400) | Counted as a stream; over the limit (80 MiB since v3.7) returns 413 | `Content-Length` is not trusted |
 | DOCTYPE / entity declarations | Scanned only the ASCII bytes of lowercase `.xml` / `.rels`; UTF-16, `.dat` and `.XML` could get around it and be expanded | Rejected for any extension and any encoding, and the XML parsing layer also rejects any DOCTYPE | Security hardening |
 | Duplicate ZIP entry names | The last one is used | Rejected (corrupted) | So that the check and the read cannot see different content |
 | Number of ZIP entries | Unlimited | At most 10,000 | Resource limit |
@@ -1503,6 +1522,12 @@ Only the AI routes change, and every change is additive or a default; the other 
 - **Changed**: `wrongTop` of `GET /api/dashboard` has the new field `banks`, one list per practised bank, and a question leaves the lists after two correct answers in a row. `wrongTop.items` keeps its shape but now holds the list of the bank answered last, no longer one list over all banks.
 - **Changed**: a sign-in beyond the limit of 20 sessions always keeps the new session; a hint, analysis or summary without any text ends with `ai.up.protocol` or `ai.up.tooLong` instead of `done`; `lastUsedAt`, `tokensIn` and `tokensOut` of `AdminUserRow` include bank generation and file import; the activity log keeps a country name in full.
 - **Unchanged**: every other route, field and message. No schema change.
+
+### Changes in v3.7 (relative to v3.6)
+
+- **New**: `GET /api/figure`; `figures` in the questions that have pictures; `figures`, `figureNotes`, `figureNotesMore`, `figureNotesRefused` and `figuresLost` in the import preview and in the answer of the confirm; 404 `这张图不存在。`.
+- **Changed**: an upload may have 80 MiB (20 before), and Nginx receives at most 4 uploads at a time from one address and 6 from all addresses together (429). The Excel and Word downloads contain the pictures. In an uploaded workbook, a cell of columns A to F that holds a picture instead of text (Excel's "Place in Cell", or a cell picture of WPS) counts as empty.
+- **Unchanged**: every other route, field and message; the answers for questions and workbooks without pictures; the AI import (20 MB by default). The main database is schema 14 (section 6.23 of [database.md](database.md)); the AI database stays at schema 11.
 
 ## 8. Examples
 

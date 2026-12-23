@@ -498,8 +498,8 @@ async fn viewer_of(st: &AppState, authed: Option<&Authed>) -> Result<Viewer, App
 
 /// `GET /api/banks/download?id=<bank id>&format=xlsx|docx[&langs=en,zh,ja]` (v1.6, `langs` v1.9): one bank as a file. `authorize` has checked the session
 /// and the download permission. 400 for a missing or bad `id` / `format` (any key twice too), 404 `MSG_BANK_NOT_FOUND` for a
-/// missing bank and an invisible one alike, 500 when building the file fails. The file is built outside the database lock,
-/// in a blocking task that holds a `parse_gate` permit. A successful download (not HEAD) is recorded in the activity log.
+/// missing bank and an invisible one alike, 500 when building the file fails. One `parse_gate` permit covers reading the bank
+/// and building the file; the latter happens outside the database lock. A successful download (not HEAD) is recorded in the activity log.
 async fn download_bank(
     st: &AppState,
     query: Option<&str>,
@@ -517,16 +517,17 @@ async fn download_bank(
         Some(s) => export::Langs::parse(&s).ok_or_else(bad_request)?,
     };
     let v = viewer_of(st, authed).await?;
-    let store = st.0.store.clone();
-    let bank = blocking(move || store.export_bank_as(&v, id))
-        .await?
-        .ok_or(AppError::NotFoundMsg(MSG_BANK_NOT_FOUND))?;
+    // v3.7: the permit comes before the reading, because a bank with pictures can hold 78 MB
     let permit =
         st.0.parse_gate
             .clone()
             .acquire_owned()
             .await
             .map_err(|_| AppError::Internal)?;
+    let store = st.0.store.clone();
+    let bank = blocking(move || store.export_bank_as(&v, id))
+        .await?
+        .ok_or(AppError::NotFoundMsg(MSG_BANK_NOT_FOUND))?;
     let built = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let bytes = export::export_with(&bank, format, langs, jiff::Timestamp::now());
@@ -647,6 +648,44 @@ async fn user_records(
     Ok(json_resp(StatusCode::OK, &value, head_only))
 }
 
+/// Pictures read from the database at the same time (a review page asks for many at once).
+const FIGURE_CONCURRENCY: usize = 8;
+
+/// `GET /api/figure?bank=<id>&hash=<32 hex>` (v3.7): one picture, under exactly the access rule of its bank, checked against the
+/// database at every request. 400 for a missing, repeated or malformed parameter. An unknown bank, a bank the viewer may
+/// not see and an unknown picture get the same 404, so nobody can test what another bank contains. Only a 200 may be
+/// cached. The route is no activity and sets no cookie (see `auth::ROUTES`).
+async fn figure(
+    st: &AppState,
+    query: Option<&str>,
+    head_only: bool,
+    authed: Option<&Authed>,
+) -> Result<Response, AppError> {
+    // Process-wide (one backend per process), so the `Inner` literals in the test helpers stay unchanged
+    static GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(FIGURE_CONCURRENCY);
+    let bank = query_once(query, "bank")?
+        .as_deref()
+        .and_then(id_from_text)
+        .ok_or_else(bad_request)?;
+    let hash = query_once(query, "hash")?
+        .filter(|h| h.len() == 32 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        .ok_or_else(bad_request)?;
+    let gone = || AppError::NotFoundMsg(response::MSG_FIGURE_NOT_FOUND);
+    if !viewer_of(st, authed).await?.scope.allows(Some(bank)) {
+        return Err(gone());
+    }
+    let permit = GATE.acquire().await.map_err(|_| AppError::Internal)?;
+    let store = st.0.store.clone();
+    let (mime, bytes) = blocking(move || {
+        // Held by the task itself: a client that disconnects does not free it early
+        let _permit = permit;
+        store.figure(bank, &hash)
+    })
+    .await?
+    .ok_or_else(gone)?;
+    Ok(response::picture(mime, bytes, head_only))
+}
+
 async fn get_route(
     st: &AppState,
     path: &str,
@@ -704,6 +743,9 @@ async fn get_route(
     }
     if path == "/api/banks/download" {
         return download_bank(st, query, head_only, authed).await;
+    }
+    if path == "/api/figure" {
+        return figure(st, query, head_only, authed).await;
     }
     if path == "/api/devices"
         || path == "/api/users/devices"
@@ -860,8 +902,8 @@ async fn post_body(
             body::drain(&mut body, 0, DRAIN_CAP).await;
             return Err(AppError::UnsupportedMediaType);
         }
-        let data = match body::read_limited(body, declared, MAX_UPLOAD).await {
-            Ok(d) => d,
+        let data: Vec<u8> = match body::read_limited(body, declared, MAX_UPLOAD).await {
+            Ok(d) => d.into(),
             Err(BodyError::TooLarge) => {
                 tracing::warn!("upload rejected: larger than {} bytes", MAX_UPLOAD);
                 return Err(AppError::UploadTooLarge {
@@ -880,7 +922,7 @@ async fn post_body(
             clean_filename(hdr(headers, &HeaderName::from_static("x-filename")).as_deref());
         let v = viewer_of(st, authed).await?;
         let username = authed.map(|a| a.user.username.as_str()).unwrap_or("");
-        return upload(st, &v, username, target, filename, data.to_vec()).await;
+        return upload(st, &v, username, target, filename, data).await;
     }
 
     if py_strip(ctype.split(';').next().unwrap_or("")).to_lowercase() != "application/json" {

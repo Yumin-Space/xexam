@@ -130,13 +130,18 @@ const EXACT: ReadonlyMap<string, Texts> = new Map<string, Texts>([
   }],
 
   // ---- api/response.rs
-  ['文件太大了（最大 20 MB）。题库通常只有 1–2 MB，请确认选对了文件。', {
-    en: 'The file is too large (20 MB at most). A question bank is usually only 1–2 MB, so check that you chose the right file.',
-    ja: 'ファイルが大きすぎます（最大 20 MB）。問題集は通常 1〜2 MB ほどです。正しいファイルを選んだか確認してください。',
+  ['文件太大了（最大 80 MB）。请把图片存小一点，或者分成两个题库文件。', {
+    en: 'The file is too large (80 MB at most). Save the pictures smaller, or split the bank into two files.',
+    ja: 'ファイルが大きすぎます（最大 80 MB）。図を小さく保存するか、問題集を 2 つのファイルに分けてください。',
   }],
   ['这次上传的预览已经过期或已被处理，请重新上传。', {
     en: 'The preview of this upload has expired or has already been handled. Please upload the file again.',
     ja: 'このアップロードのプレビューは有効期限が切れたか、すでに処理されています。もう一度アップロードしてください。',
+  }],
+  // v3.7 (GET /api/figure; the page shows its own text instead, a script may meet this one)
+  ['这张图不存在。', {
+    en: 'This picture does not exist.',
+    ja: 'この図は存在しません。',
   }],
   ['在 Docker 里请用 docker compose stop 停止容器。', {
     en: 'When Xexam runs in Docker, stop the containers with docker compose stop.',

@@ -23,6 +23,7 @@ import { toast } from '../utils/toast.ts';
 import { reanchorAiPanel } from './ai-panel.ts';
 import { aiPlusNow, studyDock, studyState, type StudyTarget } from './ai-plus-controls.ts';
 import { aiSetMark, bankName, kindLabel } from './common.ts';
+import { figureBlock } from './figure.ts';
 import { langSwitch } from './lang-switch.ts';
 import { miniIcon } from './mini-icons.ts';
 
@@ -197,11 +198,14 @@ export function answerReview(q: Question, view: Shown, ans: Answer, correct: boo
 /**
  * The explanation, memory aid and answer note of a question in a language (six-column questions have their own per
  * language; older ones show their single explanation in every language). Empty parts are left out.
+ * v3.7: the explanation's pictures come first, above the text: they are meant to be understood before reading. This is the only
+ * place that asks for them, so an open question can never show one.
  */
-export function explainBlocks(q: Question, lang: Lang): Array<HTMLElement | null> {
+export function explainBlocks(q: Question, lang: Lang, fig: { want: Lang; no: number; eager?: boolean }): Array<HTMLElement | null> {
   const ex = explainOf(q, lang);
   const text = (x: LangText, tag: 'p' | 'span', cls?: string): HTMLElement => h(tag, { class: cls, lang: langAttr(x.lang) }, x.text);
   return [
+    figureBlock(q, 'explain', fig.want, fig),
     ex.explanation.text ? h('div', { class: 'explain' }, h('h4', null, t('result.q.explain')), text(ex.explanation, 'p', 'pre')) : null,
     ex.mnemonic.text ? h('div', { class: 'mnemo' }, h('h4', null, t('result.q.mnemonic')), text(ex.mnemonic, 'p')) : null,
     ex.note.text ? h('p', { class: 'note' }, withEl(t('result.q.note'), 'note', text(ex.note, 'span'))) : null,
@@ -259,10 +263,11 @@ export function reviewItem(e: ReviewEntry, opts: ReviewOptions): HTMLElement {
       ...[
         opts.retired ? h('p', { class: 'rv-retired' }, t('result.q.retiredHint')) : null,
         h('div', { class: 'stem' }, paras(view.stem, undefined, htmlLang(view.lang))),
+        figureBlock(q, 'stem', want, { no: opts.no }),
         body,
         verdict,
         dock,
-        ...explainBlocks(q, view.lang),
+        ...explainBlocks(q, view.lang, { want, no: opts.no }),
         stats,
       ].filter((x): x is HTMLElement => !!x));
     // Switching redraws the card: the focus goes back to the pressed button instead of being lost

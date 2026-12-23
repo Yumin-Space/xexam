@@ -46,6 +46,11 @@ v1.9: the upstreams and the DNS resolver are no longer fixed names in nginx.conf
   parser matrix (good and bad values of all three variables, an https upstream turns the certificate check on, nothing is
   left behind after a refusal, the message is cut to 200 characters) and a container with a bad value that exits non-zero.
 
+v3.7: GET /api/figure (the pictures of questions) has its own location: the same proxy, header, timeout and error lines as /api/
+  except that answers are buffered in memory and never in a file, GET / HEAD only, its own rate limit zone (a flood of
+  pictures leaves the API budget alone and the other way round), the answer and its headers arrive unchanged; the Excel upload
+  takes 80 MiB, at most four at a time from one address (the limit and the 413 text are the backend's own), every other /api/ route and the AI import stay at 20 MiB.
+
 Usage: python -I tests/integration/nginx_check.py <image, default xexam-frontend:test> [port, default 18080]
 Uses only Docker and the standard library; the containers and the network carry the prefix xexam-nginxcheck- plus a random
 suffix and are removed at the end."""
@@ -80,6 +85,7 @@ AI_OTHER = 'xexam-nginxcheck-aio-' + RUN   # v1.9: a second fake AI service (ali
 #  backend: GET /internal/ai/auth answers by the session cookie (good... -> 204 + an identity built from the X-Original-*
 #           headers; pw / guard -> 403 + X-Xexam-Deny; down -> 502; anything else -> 401 + X-Xexam-Deny: signin)
 #           GET /api/etag answers 200 with ETag "v1" and 304 when If-None-Match is "v1"
+#           GET / HEAD /api/figure answers PICTURE_LEN bytes with the picture headers of the real backend
 #  ai-service: POST /api/ai/send, retry, regenerate, edit, study/ask, summary/ask and assess/ask stream text/event-stream (an "echo" event with what arrived, then one
 #           "delta" event per second for 4 s); POST /api/ai/admin/connections/test?delay=N waits N seconds before its
 #           answer; a POST whose query holds capped=1 answers 429 JSON with Retry-After: 17 (v1.0 per-user caps);
@@ -130,6 +136,15 @@ class H(http.server.BaseHTTPRequestHandler):
             if self.headers.get("If-None-Match") == '"v1"':
                 return self._send(304, headers=[("ETag", '"v1"')])
             return self._send(200, b'{"etag": "v1"}', [("ETag", '"v1"'), ("Content-Type", "application/json")])
+        if NAME == "backend" and self.path.startswith("/api/figure"):
+            self.send_response(200)
+            for k, v in (("X-Echo-Name", NAME), ("Content-Type", "image/png"), ("Content-Length", "200000"),
+                         ("Cache-Control", "private, max-age=2592000, immutable"), ("Cross-Origin-Resource-Policy", "same-origin")):
+                self.send_header(k, v)
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(b"p" * 200000)
+            return
         if NAME == "ai-service" and self.command == "POST" and self.path in ("/api/ai/send", "/api/ai/retry", "/api/ai/regenerate", "/api/ai/edit", "/api/ai/study/ask", "/api/ai/summary/ask", "/api/ai/assess/ask"):
             self.send_response(200)
             self.send_header("X-Echo-Name", NAME)
@@ -224,7 +239,7 @@ def echo_log(name):
 
 def backend_constant(name):
     src = open(os.path.join(ROOT, 'backend', 'src', 'api', 'response.rs'), encoding='utf-8').read()
-    m = re.search(r'pub const %s: &str = "([^"]*)";' % name, src)
+    m = re.search(r'pub const %s: &str =\s*"([^"]*)";' % name, src)
     return m.group(1) if m else None
 
 
@@ -325,6 +340,7 @@ try:
     conf_text = r.stdout
     for spec, snip in (('/api/ai/', 'ai-proxy.conf'), ('= /api/ai/import/upload', 'ai-proxy.conf'), (STREAM_SPEC, 'ai-proxy.conf'),
                        (ADMIN_SPEC, 'ai-proxy.conf'), ('/api/', 'api-proxy.conf'), ('= /api/upload', 'api-proxy.conf'),
+                       ('= /api/figure', 'api-proxy.conf'),
                        ('= /api/auth/login', 'api-proxy.conf')):
         i = conf_text.index('location %s {' % spec)
         body = conf_text[i:conf_text.index('\n        }', i)]
@@ -358,10 +374,28 @@ try:
        'Default /tmp/xexam-upstreams.conf: Docker DNS resolver, backend:8765 and ai-service:8766, no proxy_ssl lines. Actual %r' % up_lines)
     own_conf = no_comments(r.stdout.replace(up_conf, ''))
     ok(not re.search(r'^\s*resolver\s', own_conf, re.M), 'nginx.conf itself has no resolver line any more (the generated file has the only one)')
-    ok(r.stdout.count('set $backend_upstream $xexam_backend_upstream;') == 3
+    ok(r.stdout.count('set $backend_upstream $xexam_backend_upstream;') == 4
        and 'set $ai_auth_upstream $xexam_backend_upstream/internal/ai/auth;' in r.stdout
        and 'http://backend:8765' not in own_conf and 'http://ai-service:8766' not in own_conf,
-       'The three backend locations and /_ai_auth use $xexam_backend_upstream; no fixed service address is left in nginx.conf')
+       'The four backend locations and /_ai_auth use $xexam_backend_upstream; no fixed service address is left in nginx.conf')
+    # v3.7: the pictures: a copy of /api/ with four differences (methods, zone, buffering, no temporary file); the upload's own limit
+    api, fig, upload = (location_block(r.stdout, x) for x in ('/api/', '= /api/figure', '= /api/upload'))
+    ok(None not in (api, fig, upload), 'nginx -T shows the locations /api/, = /api/figure and = /api/upload')
+    api_only, fig_only = sorted(set(api) - set(fig)), sorted(set(fig) - set(api))
+    ok(api_only == ['limit_except GET HEAD POST { deny all; }', 'limit_req zone=api burst=120 nodelay;', 'proxy_buffering off;']
+       and fig_only == ['limit_except GET HEAD { deny all; }', 'limit_req zone=figure burst=120 nodelay;', 'proxy_buffering on;',
+                        'proxy_buffers 16 16k;', 'proxy_max_temp_file_size 0;'],
+       'The picture location equals /api/ except for its methods, its zone and buffering in memory. Only in /api/: %r, only here: %r' % (api_only, fig_only))
+    ok(re.search(r'limit_req_zone \$binary_remote_addr +zone=figure:1m +rate=60r/s;', own_conf), 'The zone figure allows 60 requests per second per address')
+    config_rs = open(os.path.join(ROOT, 'backend', 'src', 'config', 'mod.rs'), encoding='utf-8').read()
+    max_mb = re.search(r'pub const MAX_UPLOAD: usize = (\d+) \* 1024 \* 1024;', config_rs)
+    ok(max_mb and [l for l in upload if l.startswith('client_max_body_size')] == ['client_max_body_size %sm;' % max_mb.group(1)],
+       'The body limit of /api/upload equals MAX_UPLOAD of the backend. Actual %r' % [l for l in upload if l.startswith('client_max_body_size')])
+    page = open(os.path.join(ROOT, 'frontend', 'src', 'pages', 'banks.ts'), encoding='utf-8').read()
+    ok(max_mb and 'const MAX_MB = %s;' % max_mb.group(1) in page, 'The page refuses a larger file with the same limit before it is sent')
+    ok('limit_conn uploads 4;' in upload and 'proxy_request_buffering on;' in upload, 'At most 4 Excel uploads of one address are received at the same time')
+    ok('limit_conn uploads_all 6;' in upload and re.search(r'limit_conn_zone \$server_name +zone=uploads_all:1m;', own_conf),
+       'At most 6 Excel uploads of all addresses together are received at the same time')
     ok('connections/enabled' not in ADMIN_SPEC and 'connections/enabled' not in own_conf,
        'The v1.9 route /api/ai/admin/connections/enabled has no location of its own: the /api/ai/ prefix location serves it')
     # v2.6: GET /api/ai/assess/latest (the Home AI card) is a plain read under /api/ai/: it matches no streaming location and has
@@ -1017,14 +1051,34 @@ try:
     sh('docker', 'rm', '-f', WEB3, check=False)
     sh('docker', 'rm', '-f', BE_OTHER, AI_OTHER, check=False)
 
+    # -- The pictures (v3.7) --
+    pic = '/api/figure?bank=1&hash=' + '0a' * 16
+    st, hh, b = req('GET', pic, host='localhost', headers={'Accept-Encoding': 'gzip'})
+    ok(st == 200 and hh.get('x-echo-name') == 'backend' and b == b'p' * 200000 and 'content-encoding' not in hh,
+       'GET /api/figure: the picture arrives whole and is not compressed. Actual %d, %d bytes, %r' % (st, len(b), hh.get('content-encoding')))
+    ok(hh.get('content-type') == 'image/png' and hh.get('cache-control') == 'private, max-age=2592000, immutable'
+       and hh.get('cross-origin-resource-policy') == 'same-origin' and 'nosniff' in hh.get('x-content-type-options', ''),
+       'GET /api/figure: the headers of the backend arrive unchanged. Actual %r' % hh)
+    ok('GET ' + pic in echo_log(BACK), 'GET /api/figure: bank and hash reach the backend unchanged')
+    st, hh, b = req('HEAD', pic, host='localhost')
+    ok(st == 200 and b == b'' and hh.get('content-length') == '200000', 'HEAD /api/figure is passed on. Actual %d %r' % (st, hh.get('content-length')))
+    for m in ('POST', 'PUT', 'DELETE'):
+        st, _, _ = req(m, pic, host='localhost', body=b'x')
+        ok(st == 403, '%s /api/figure is rejected by Nginx. Actual %d' % (m, st))
+
     # -- Upload size --
     st, hh, b = req('POST', '/api/upload', host='localhost', headers={'Content-Type': 'application/octet-stream', 'X-Filename': 'a.xlsx'}, body=b'x' * (5 * 1024 * 1024))
     ok(st == 200 and json.loads(b)['body_len'] == 5 * 1024 * 1024, '5 MB upload passes (and arrives at the backend intact). Actual %d' % st)
-    st, hh, b = req('POST', '/api/upload', host='localhost', headers={'Content-Type': 'application/octet-stream', 'X-Filename': 'a.xlsx'}, body=b'x' * (20 * 1024 * 1024 + 1))
-    ok(st == 413, 'Over 20 MB is rejected by Nginx (413). Actual %d' % st)
+    st, hh, b = req('POST', '/api/upload', host='localhost', headers={'Content-Type': 'application/octet-stream', 'X-Filename': 'a.xlsx'}, body=b'x' * (80 * 1024 * 1024), timeout=60)
+    ok(st == 200 and json.loads(b)['body_len'] == 80 * 1024 * 1024, 'A 80 MB upload passes (and arrives at the backend intact). Actual %d' % st)
+    st, hh, b = req('POST', '/api/upload', host='localhost', headers={'Content-Type': 'application/octet-stream', 'X-Filename': 'a.xlsx'}, body=b'x' * (80 * 1024 * 1024 + 1), timeout=60)
+    ok(st == 413, 'Over 80 MB is rejected by Nginx (413). Actual %d' % st)
     ok('json' in hh.get('content-type', ''), '413 is JSON, not HTML. Actual %r' % hh.get('content-type'))
-    ok('文件太大了' in json.loads(b)['error'], '413 carries the same Chinese message as the backend')
+    ok(json.loads(b)['error'] == backend_constant('MSG_UPLOAD_TOO_LARGE'), '413 carries the same Chinese message as the backend. Actual %r' % json.loads(b)['error'])
     ok(json.loads(b).get('code') == 'net.tooLarge', '413 carries the code net.tooLarge. Actual %r' % json.loads(b).get('code'))
+
+    st, hh, b = req('POST', '/api/attempt', host='localhost', headers={'Content-Type': 'application/json'}, body=b'x' * (20 * 1024 * 1024 + 1), timeout=60)
+    ok(st == 413, 'Every other /api/ route stays at 20 MB. Actual %d' % st)
 
     # -- Rate limiting --
     codes = [req('POST', '/api/upload', host='localhost', headers={'Content-Type': 'application/octet-stream', 'X-Filename': 'a.xlsx'}, body=b'x')[0] for _ in range(12)]
@@ -1046,6 +1100,17 @@ try:
     codes = [st for st, _, _ in flood]
     ok(codes.count(200) >= 120 and 429 in codes,
        'API: a flood of 600 requests gets 429 after the burst. Actual %d x 200, %d x 429' % (codes.count(200), codes.count(429)))
+    # v3.7: the pictures have their own budget, in both directions
+    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
+        codes = list(pool.map(lambda _: req('GET', pic, host='localhost')[0], range(100)))
+    ok(codes.count(200) == 100, 'Pictures: 100 at once all pass right after the API flood. Actual %r' % sorted(set(codes)))
+    time.sleep(6)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
+        codes = list(pool.map(lambda _: req('HEAD', pic, host='localhost')[0], range(800)))
+    ok(codes.count(200) >= 120 and 429 in codes and set(codes) == {200, 429},
+       'Pictures: a flood of 800 requests gets 429 after the burst. Actual %d x 200, %d x 429' % (codes.count(200), codes.count(429)))
+    st, hh, b = req('GET', '/api/info', host='localhost')
+    ok(st == 200, 'Pictures: their flood does not limit other API routes. Actual %d' % st)
     limited = next(hh for st, hh, _ in flood if st == 429)
     ok('json' not in limited.get('content-type', ''),
        "API: Nginx's own 429 is not JSON (the frontend tells it apart from the sign-in lock by that). Actual %r" % limited.get('content-type'))

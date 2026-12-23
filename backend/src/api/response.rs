@@ -11,7 +11,7 @@ pub const JSON_CT: &str = "application/json; charset=utf-8";
 pub const TEXT_CT: &str = "text/plain; charset=utf-8";
 
 pub const MSG_UPLOAD_TOO_LARGE: &str =
-    "文件太大了（最大 20 MB）。题库通常只有 1–2 MB，请确认选对了文件。";
+    "文件太大了（最大 80 MB）。请把图片存小一点，或者分成两个题库文件。";
 pub const MSG_PENDING_GONE: &str = "这次上传的预览已经过期或已被处理，请重新上传。";
 pub const MSG_SHUTDOWN_DISABLED: &str = "在 Docker 里请用 docker compose stop 停止容器。";
 pub const MSG_INTERNAL: &str = "服务器内部出错，请稍后再试。";
@@ -81,6 +81,8 @@ pub const MSG_PUSH_TEST_BUSY: &str = "测试通知发得太频繁了，请稍后
 pub const MSG_PUSH_REQUIRED: &str = "通知需要保持开启，不能关闭。";
 pub const MSG_PUSH_REQUIRES_FEATURE: &str = "需要先开启通知功能。";
 pub const MSG_PUSH_DISABLED: &str = "通知功能目前未开启。";
+/// v3.7, 404 of `GET /api/figure`: the same for an unknown bank, a bank the viewer may not see and an unknown picture
+pub const MSG_FIGURE_NOT_FOUND: &str = "这张图不存在。";
 
 pub fn make(status: StatusCode, ctype: &'static str, body: Vec<u8>, head_only: bool) -> Response {
     let len = body.len();
@@ -112,6 +114,21 @@ pub fn attachment(
     if let Ok(v) = HeaderValue::from_str(disposition) {
         resp.headers_mut().insert(header::CONTENT_DISPOSITION, v);
     }
+    resp
+}
+
+/// v3.7: a picture. Its address holds the hash of its content, so the browser may keep it (`private`: no shared cache may).
+pub fn picture(mime: &'static str, body: Vec<u8>, head_only: bool) -> Response {
+    let mut resp = make(StatusCode::OK, mime, body, head_only);
+    let h = resp.headers_mut();
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=2592000, immutable"),
+    );
+    h.insert(
+        header::HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
     resp
 }
 

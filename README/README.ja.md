@@ -71,8 +71,8 @@ AI 機能はすべて任意で、管理者がプロバイダーを接続し、AI
 
 | | |
 |---|---|
-| 現在のバージョン | **v3.6**（[更新履歴](../docs/ja/changelog.md)、またはリポジトリの [Releases](../../../releases) ページを参照。アプリでは：メニュー → **Xexam v3.6**） |
-| イメージ | 3 つ。Docker Hub（公開、ログイン不要）：`docker.io/yuminspace/xexam-frontend`、`docker.io/yuminspace/xexam-backend`、`docker.io/yuminspace/xexam-ai-service`。タグは `latest` / `v3.6` / `sha-<コミット>`（`sha-` のタグは問題の調査用）。ミラー：`ghcr.io/yumin-space/xexam-frontend`、`ghcr.io/yumin-space/xexam-backend`、`ghcr.io/yumin-space/xexam-ai-service`（公開、タグは同じ） |
+| 現在のバージョン | **v3.7**（[更新履歴](../docs/ja/changelog.md)、またはリポジトリの [Releases](../../../releases) ページを参照。アプリでは：メニュー → **Xexam v3.7**） |
+| イメージ | 3 つ。Docker Hub（公開、ログイン不要）：`docker.io/yuminspace/xexam-frontend`、`docker.io/yuminspace/xexam-backend`、`docker.io/yuminspace/xexam-ai-service`。タグは `latest` / `v3.7` / `sha-<コミット>`（`sha-` のタグは問題の調査用）。ミラー：`ghcr.io/yumin-space/xexam-frontend`、`ghcr.io/yumin-space/xexam-backend`、`ghcr.io/yumin-space/xexam-ai-service`（公開、タグは同じ） |
 | CPU アーキテクチャ | `linux/amd64`、`linux/arm64`（同じタグの中から自動的に適切なものが選ばれます） |
 | ポート | `8765`（既定ではローカルマシンのみにバインド） |
 | ライセンス | [MIT](../LICENSE) |
@@ -97,6 +97,7 @@ AI 機能はすべて任意で、管理者がプロバイダーを接続し、AI
 - **試験**：提出するまでは採点されません。提出すると、得点と、間違えた問題（またはすべての問題）ごとに、あなたの回答、正解、解説、覚え方が表示されます。問題の間を自由に移動でき、あとで見直したい問題に印を付けたり、保存して中断し、あとで続けたりできます。
 - **練習**：答えるたびにすぐ答え合わせをして、正解と解説を表示します。v3.0 からは、正解なら紙吹雪が舞い、不正解なら 2 本の爪痕が走ります（設定の **正誤エフェクト**、既定はオン）。
 - **自分の問題集**：インポートした Excel ブックは、それぞれが独立した問題集になり、ブック内の各ワークシートは、選んで出題できる問題グループになります。ブックは 6 列形式で書きます：問題と答えを英語で、必要なら中国語と日本語でも書きます。保存する前に、インポートで何が変わるかをプレビューで確認できます。
+- **図**（v3.7）：問題と解説に図を付けられます。Excel ブックで、対応するセルの上に図を置くだけです。使えない図とその理由は、プレビューに表示されます。タップすると全画面で見られ、解説の図は解答と一緒にだけ表示されます。Excel と Word のダウンロードにも図が入ります。
 - **問題集の分類**（v3.1）：管理者は問題集を 1 階層の分類にまとめられます（追加、名前の変更、並べ替え、問題集の移動。v3.4 からは **移動…** で 1 つずつ移せ、新しい問題集の分類は Excel インポート、AI インポート、AI 問題作成で作るときに選べます）。選択画面、絞り込み、ユーザーの問題集アクセスにグループが表示され、分類がなければ何も変わりません。
 - **3 つの言語**：画面は英語・中国語・日本語で使え、問題、答え、解説はどれも **English**、**中文**、**日本語** に切り替えられます。
 - **学習記録と間違いノート**：試験と練習はすべて回答と一緒に残ります。間違えた問題は、2 回続けて正解するまで間違いノートに残ります。
@@ -143,7 +144,7 @@ docker compose up -d
 | 操作 | コマンド |
 |---|---|
 | 最新バージョンに更新 | `docker compose pull` の後に `docker compose up -d`（先に [アップグレード](#アップグレード) を読んでください） |
-| 特定のバージョンに固定 | `docker-compose.yml` 内の 3 つのイメージの `:latest` をすべて `:v3.6` に変更してから、`docker compose up -d` を実行 |
+| 特定のバージョンに固定 | `docker-compose.yml` 内の 3 つのイメージの `:latest` をすべて `:v3.7` に変更してから、`docker compose up -d` を実行 |
 | 状態を確認 | `docker compose ps`（3 つのコンテナがすべて `healthy` になっていれば正常） |
 | 停止 / 再起動 | `docker compose stop` / `docker compose start` |
 | ログを見る | `docker compose logs -f backend` と `docker compose logs -f ai-service`（管理者はメニューの **システムログ** でも見られます。AI サービスの行も表示されます） |

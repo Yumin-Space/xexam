@@ -105,12 +105,17 @@ const fn quiet(method: &'static str, path: &'static str, access: Access) -> Rout
     }
 }
 
+/// v3.7: the pictures. A page asks for many of them at once, so this route is no activity (it keeps no session alive), links
+/// no device and never sets a cookie.
+const FIGURE: &str = "/api/figure";
+
 /// Every route the backend serves, with its access rule. The dispatch function answers 404 for anything else.
 pub const ROUTES: &[Route] = &[
     quiet("GET", "/api/info", Access::Public),
     quiet("GET", "/api/auth/state", Access::Public),
     route("GET", "/api/bank", Access::SignedIn),
     route("GET", "/api/banks", Access::SignedIn),
+    quiet("GET", FIGURE, Access::SignedIn),
     route("GET", "/api/banks/download", Access::BankDownloader),
     route("GET", "/api/progress", Access::SignedIn),
     route("GET", "/api/dashboard", Access::SignedIn),
@@ -567,12 +572,13 @@ pub async fn session_user_untouched(
 }
 
 /// Looks up the session of the request (if it carries a token-shaped cookie). `counts`: the route counts as activity.
-/// `Err` with [`expired`] when the session ended.
+/// `links`: a session without a device may be linked to one. `Err` with [`expired`] when the session ended.
 async fn session(
     st: &AppState,
     headers: &HeaderMap,
     origin: Option<&str>,
     counts: bool,
+    links: bool,
     is_post: bool,
 ) -> Result<Option<Authed>, AppError> {
     let Some(token) = auth::session_token(headers) else {
@@ -585,10 +591,10 @@ async fn session(
     let token_hash = auth::token_hash(&token);
     let client = ClientInfo::from_headers(headers);
     // v3.1: only a request whose scheme is known may create a device cookie (it would lack `Secure` behind HTTPS otherwise)
-    let link = DeviceLink {
+    let link = links.then(|| DeviceLink {
         did: auth::device_id_token(headers),
         create: force_secure || (is_post && origin.is_some()),
-    };
+    });
     let looked = session_lookup(
         st,
         token_hash.clone(),
@@ -596,7 +602,7 @@ async fn session(
         counts,
         may_resend,
         Some(client.clone()),
-        Some(link),
+        link,
     )
     .await?;
     match looked {
@@ -634,7 +640,8 @@ pub async fn authorize(
         return Ok(None);
     }
     let counts = route.is_none_or(|r| r.activity);
-    let authed = session(st, headers, origin, counts, method == "POST").await?;
+    let links = path != FIGURE;
+    let authed = session(st, headers, origin, counts, links, method == "POST").await?;
     if access == Access::Public {
         return Ok(authed);
     }

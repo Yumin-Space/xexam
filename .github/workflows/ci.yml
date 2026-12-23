@@ -1031,7 +1031,7 @@ jobs:
           retention-days: 1
 
   # (3b) One job per image: the two digests (x86, arm64) become one multi-arch image with the tags latest, vX.Y and
-  #      sha-<commit>, on both registries; then both registries are read back once.
+  #      sha-<commit>, on both registries; then both registries are read back (with some tries, a new tag can take seconds to appear).
   merge:
     name: ${{ matrix.component }} · image tags
     needs: [check, publish]
@@ -1123,21 +1123,30 @@ jobs:
           done
 
       # After publishing, look back once at both registries: every tag must point to the same manifest list, which must contain both amd64 and arm64
+      # A registry can answer "not found" or the old image for some seconds after a tag was written, so the whole look at an image
+      # is repeated, up to 7 times with 10 seconds between; a tag that is still missing or wrong after that minute fails the job.
       - name: Verify published manifest
         run: |
           set -eu
-          for img in "$HUB_IMAGE" "$IMAGE"; do
-            DIGEST=$(docker buildx imagetools inspect "$img:v$VERSION" | awk '/^Digest:/{print $2; exit}')
-            [ -n "$DIGEST" ] || { echo "Could not read the digest of $img:v$VERSION"; exit 1; }
-            out=$(docker buildx imagetools inspect "$img@$DIGEST")
-            echo "$out"
-            echo "$out" | grep -Eq 'Platform: +linux/amd64' || { echo "$img is missing amd64"; exit 1; }
-            echo "$out" | grep -Eq 'Platform: +linux/arm64' || { echo "$img is missing arm64"; exit 1; }
-            # The first "Digest:" line of the default output is the digest of this tag (the top-level manifest)
-            for t in latest "v$VERSION"; do
-              got=$(docker buildx imagetools inspect "$img:$t" | awk '/^Digest:/{print $2; exit}')
-              [ "$got" = "$DIGEST" ] || { echo "Tag $t of $img does not point to the same image as v$VERSION ($got vs $DIGEST)"; exit 1; }
+          digest_of() { docker buildx imagetools inspect "$1" | awk '/^Digest:/{print $2; exit}'; }   # the first "Digest:" line = the top-level manifest
+          look_at() {   # prints what is wrong and returns 1, or returns 0 with $DIGEST and $out set
+            DIGEST=$(digest_of "$1:v$VERSION")
+            [ -n "$DIGEST" ] || { echo "Could not read the digest of $1:v$VERSION"; return 1; }
+            out=$(docker buildx imagetools inspect "$1@$DIGEST") || { echo "Could not read $1@$DIGEST"; return 1; }
+            for arch in amd64 arm64; do
+              echo "$out" | grep -Eq "Platform: +linux/$arch" || { echo "$1 is missing $arch"; return 1; }
             done
+            got=$(digest_of "$1:latest")
+            [ "$got" = "$DIGEST" ] || { echo "Tag latest of $1 does not point to the same image as v$VERSION (${got:-not found} vs $DIGEST)"; return 1; }
+          }
+          for img in "$HUB_IMAGE" "$IMAGE"; do
+            try=1
+            until look_at "$img"; do
+              [ "$try" -lt 7 ] || { echo "::error::$img is still not right after $try tries"; exit 1; }
+              try=$((try + 1))
+              sleep 10
+            done
+            echo "$out"
             echo "Published: $img:latest and $img:v$VERSION, both containing amd64 and arm64 (digest $DIGEST)"
           done
 

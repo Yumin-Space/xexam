@@ -13,6 +13,7 @@
     Oracle Cloud 的 Ampere A1 用 Ampere Altra（据 Wikipedia 是 Arm Neoverse N1 核心），不是 Cortex-A53，所以不受影响；
     如果你要在 Cortex-A53 核心的板子上跑（部分老款开发板），请别用这个镜像，先告诉我。
 - 宿主机上有 `/etc/localtime`（常见的 Linux 发行版都有）。没有的话，见第 3.1 节。
+- 要导入带图片的大工作簿时，内存至少 1 GB，最好 2 GB（见第 6 节的 v3.7 注意事项）。
 
 ## 2. 启动
 
@@ -275,7 +276,7 @@ sequenceDiagram
 
 Nginx 把浏览器（或隧道）发来的 `Host` **原样**转给后端，并清掉 `X-Forwarded-*`；后端只读真实的 `Host`。
 
-**隧道后面的所有人共用一个限流额度。** Nginx 按客户端地址限制请求数：`/api/` 每秒 30 个请求，突发 120；`/api/upload` 每秒 1 个，突发 5；`/api/ai/` 每秒 30 个，突发 120（见 [security.md](security.md) 第 9 节）。通过隧道时，所有用户都来自 cloudflared 的地址，所以都算在同一个额度里。打开一个页面大约发十个请求，开着的系统日志页每秒两个，远低于这个额度；万一还是达到了，页面会重试它的读取，然后显示 **请求太频繁**（见 [usage.md](usage.md) 第 19 节）。开始生成 AI 回答则改为按会话限制（每分钟 20 个，突发 10，AI 对话的发送和重试，以及从 v0.9 起的 AI 提示、解析和总结一起计数），所以同一个隧道后面的用户不共用这个额度。连续快速地点许多题的 **AI 解析** 可能会达到它；弹出框这时会说请等几秒。
+**隧道后面的所有人共用一个限流额度。** Nginx 按客户端地址限制请求数：`/api/` 每秒 30 个请求，突发 120；`/api/upload` 每秒 1 个，突发 5（v3.7 起同时最多 4 个，所有地址加起来 6 个）；`/api/figure`（图片，v3.7）每秒 60 个，突发 120；`/api/ai/` 每秒 30 个，突发 120（见 [security.md](security.md) 第 9 节）。通过隧道时，所有用户都来自 cloudflared 的地址，所以都算在同一个额度里。打开一个页面大约发十个请求，开着的系统日志页每秒两个，远低于这个额度；万一还是达到了，页面会重试它的读取，然后显示 **请求太频繁**（见 [usage.md](usage.md) 第 19 节）。开始生成 AI 回答则改为按会话限制（每分钟 20 个，突发 10，AI 对话的发送和重试，以及从 v0.9 起的 AI 提示、解析和总结一起计数），所以同一个隧道后面的用户不共用这个额度。连续快速地点许多题的 **AI 解析** 可能会达到它；弹出框这时会说请等几秒。
 
 **通过隧道使用 AI 对话和学习帮助。** AI 对话和 AI+ 学习帮助（提示、解析、总结）的回答以 server-sent events 流（`text/event-stream`）送来。Nginx 不缓冲地转发它们，cloudflared 对这种内容类型也不缓冲，服务商没有动静时，ai-service 每 15 秒发一条 keep-alive 注释，远低于 Cloudflare 大约 100 秒的空闲上限；所以在你的网络之外，文字也会一段一段地出现。万一连接还是断了（手机休眠、隧道重新连接），回答仍然会生成并保存，页面能再连到 Xexam 时就会接上它。AI 设置里有一个请求可能很久：**测试** 要等模型的一个回答（AI 服务在 90 秒内答复，Nginx 最多等 100 秒）；Cloudflare 可能在大约 100 秒后用它自己的错误页结束这样的请求。测试在 ai-service 里仍然会完成；刷新 AI 设置就能看到结果。
 
@@ -321,6 +322,7 @@ ai-service 对自己的数据库也这样做：v0.9 的 ai-service 第一次启�
 
 逐步的检查清单、升级后的检查和回退见 [migration.md](migration.md)：
 
+- **从 v3.6 升级到 v3.7**（migration.md 的“v3.6 → v3.7”一节）：`docker compose pull && docker compose up -d`，没有新变量，也不用改 `docker-compose.yml`。主库从 schema 13 升到 14（备份 `xexam-schema13-<日期-时间>.db` 在 `xexam_backend_data` 里），AI 库仍是 schema 11。你自己的反向代理要允许 80 MB 的上传。回退到 v3.6 不需要恢复数据。
 - **从 v3.5 升级到 v3.6**（migration.md 的“v3.5 → v3.6”一节）：`docker compose pull && docker compose up -d`，schema 没有变化，没有新变量，也不用改 `docker-compose.yml`。
 - **从 v3.1（或 v3.1.1 到 v3.4）升级到 v3.5**（migration.md 的“v3.1 → v3.5”一节）：`docker compose pull && docker compose up -d`，schema 没有变化，也没有新变量。如果在 `.env` 里设置了 `XEXAM_PUSH_SUBJECT` 或 `XEXAM_PUSH_VAPID_KEY`（旧的文件不会把它们传给后端），或者使用自带的 `cloudflared`（版本更新了），请同时换上新的 `docker-compose.yml`。
 - **从 v1.9 升级到 v2.0**（migration.md 的“v1.9 → v2.0”一节）：`docker compose pull && docker compose up -d`，不用改 compose，也没有新变量。这是一次看不出变化的数据库整理：主数据库从 schema 10 升到 11（备份 `xexam_backend_data` 里的 `xexam-schema10-<日期时间>.db`），AI 数据库从 schema 9 升到 10（备份 `xexam_ai_data` 里的 `xexam-ai-schema9-<日期时间>.db`）。请留出约两倍主数据库大小的空闲空间；学习记录很多时第一次启动可能更久。回到 v1.9 需要恢复 AI 的副本，主数据库不用。
@@ -335,6 +337,13 @@ ai-service 对自己的数据库也这样做：v0.9 的 ai-service 第一次启�
 - **从 v0.4**（migration.md 第 4 节）：schema v1 → v6 一步到位，备份 `xexam-schema1-<日期时间>.db`。从 v0.5.1 起，镜像来自 Docker Hub（`docker.io/yuminspace/…`，公开，不用登录），不再来自 `ghcr.io`：把你的 `docker-compose.yml` 换成新的那份（或者把里面的两行 `image:` 改成 `docker.io/yuminspace/xexam-backend:latest` 和 `docker.io/yuminspace/xexam-frontend:latest`）。源码构建时，compose 文件现在在 `docker/` 里：把仓库根目录的 `.env` 移到 `docker/.env`。
 
 升级后，`/api/info` 显示你拉取的镜像版本（本版本为 `"version": "1.1"`）。以后再启动不会再迁移；没有剩下要下架的旧格式题目时，下架这一步也什么都不写。**回退**就是恢复 `backups/` 里的副本，然后运行较早的镜像（从 v0.9 回到 v0.8，只有 AI 数据库需要它的副本：v0.8 的后端会原样打开 schema 6 的主数据库，而 v0.8 的 ai-service 会拒绝 schema 3 的 AI 数据库，恢复时 AI 在升级之后写的一切都会丢失）；除了应急，不要在迁移过的数据库上长时间运行较早的版本。具体的命令见 [migration.md](migration.md)；背景见 [database.md](database.md) 第 6 节。
+
+### v3.7 注意事项：大文件上传、内存和磁盘
+
+- **Xexam 前面的反向代理**要在 `/api/upload` 上允许 80 MB 的请求体，否则大的工作簿还没到 Xexam 就会被它以 413 拒绝（Nginx：`client_max_body_size 80m;`）。Xexam 自带的 Nginx 已经设置好了。Cloudflare 的 Free 和 Pro 套餐允许 100 MB。
+- **内存。** 上传期间，Nginx 把文件放在 `/tmp` 里，也就是内存里（tmpfs）。然后后端读取文件，并保留图片，直到你确认、取消或过了 30 分钟；所有打开着的预览加起来最多约占 192 MB。一份约 80 MB 的工作簿，三个容器一共约需要 250 MB，两份同时进行约 560 MB。这些是在一台机器上测试得出的估计值，你的服务器可能不同。小的工作簿要少得多。
+- **frontend 容器的 `/tmp`** 在 compose 文件里没有单独限制大小，所以最多可能用到机器内存的一半。如果你要给它设大小，请为每个可能同时进行的上传留 80 MB。Nginx 同时最多接收同一个地址的 4 个上传，所有地址加起来 6 个，所以给它们留 480 MB 就够了；每个 AI 文件导入再加 20 MB。
+- **磁盘。** 图片存在 `xexam.db` 里，所以数据库和 `backups/` 里的每份副本都会增大，增大的量就是图片的大小（见 [database.md](database.md) 第 4.18 节）。
 
 ### v3.4 注意事项：三个镜像一起升级
 

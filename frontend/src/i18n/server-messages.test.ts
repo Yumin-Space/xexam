@@ -28,6 +28,7 @@ const REQUIRED_FILES = [
 
 /** Files left out as a whole, with the reason. Test files (`tests.rs`, `tests/`) are always left out. */
 const FILE_SKIPS: Record<string, string> = {
+  'parser/figures.rs': 'v3.7 alt texts that Office writes by itself, compared with the workbook and dropped; the notices of this file are codes, not sentences',
   'main.rs': 'console output of the command-line program; never sent to the browser',
   'database/schema.rs': 'SQL schema text (its comments are Chinese); not a message',
   'export/docx.rs': 'v1.6 Word download: document labels and headings written into the file; not a message',
@@ -60,6 +61,15 @@ const NOT_MESSAGES: ReadonlyArray<{ reason: string; values: readonly string[] }>
   {
     reason: 'six-column layout: extra section heading words (parser/question.rs classify_heading_any) and hotspot first-line markers (is_hotspot_marker); workbook data',
     values: ['覚え方', '答え', '热点题', '熱點題', '热点', '熱點'],
+  },
+  {
+    reason: 'v3.7: the line about the pictures of a question for the AI, written in the language asked (database/store/study.rs figure_line)',
+    values: [
+      '（本题有 {n} 张图，这里没有附上。）',
+      '（本题有 {n} 张图，这里没有附上。图的说明：{alt}）',
+      '（この問題には図が {n} 枚ありますが、ここには添付されていません。）',
+      '（この問題には図が {n} 枚ありますが、ここには添付されていません。図の説明：{alt}）',
+    ],
   },
   {
     reason: 'default file name of an upload without one (security/mod.rs clean_filename); shown as a file name, not a message',
@@ -537,9 +547,9 @@ test('v0.7: the refusal of the old 3- / 4-column layouts is translated', () => {
 });
 
 test('concrete translations', () => {
-  const tooLarge = '文件太大了（最大 20 MB）。题库通常只有 1–2 MB，请确认选对了文件。';
-  assert.equal(localizeServerMessage(tooLarge, 'en'), 'The file is too large (20 MB at most). A question bank is usually only 1–2 MB, so check that you chose the right file.');
-  assert.equal(localizeServerMessage(tooLarge, 'ja'), 'ファイルが大きすぎます（最大 20 MB）。問題集は通常 1〜2 MB ほどです。正しいファイルを選んだか確認してください。');
+  const tooLarge = '文件太大了（最大 80 MB）。请把图片存小一点，或者分成两个题库文件。';
+  assert.equal(localizeServerMessage(tooLarge, 'en'), 'The file is too large (80 MB at most). Save the pictures smaller, or split the bank into two files.');
+  assert.equal(localizeServerMessage(tooLarge, 'ja'), 'ファイルが大きすぎます（最大 80 MB）。図を小さく保存するか、問題集を 2 つのファイルに分けてください。');
   assert.equal(localizeServerMessage(tooLarge, 'zh'), tooLarge);
   // surrounding whitespace does not matter
   assert.equal(localizeServerMessage(`  ${tooLarge}\n`, 'en'), localizeServerMessage(tooLarge, 'en'));

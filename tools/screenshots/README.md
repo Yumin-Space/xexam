@@ -1,7 +1,7 @@
 # Screenshot tool
 
-Retakes every screenshot of the READMEs and docs (`docs/<lang>/screenshots/`, 31 desktop and 12 iPhone images per
-language, 43 in all, plus two iPhone images of the practice answer effects for the README gallery) from a throw-away Xexam instance that holds only made-up demo data. Every value the images show is
+Retakes every screenshot of the READMEs and docs (`docs/<lang>/screenshots/`, 32 desktop and 13 iPhone images per
+language, 45 in all, plus two iPhone images of the practice answer effects for the README gallery) from a throw-away Xexam instance that holds only made-up demo data. Every value the images show is
 made up, also on the AI pages: the stub's address `http://ai-stub:9000/v1`, the fake key (shown as `…9c21`), the
 `demo-*` models, the demo users and banks. The tool never connects to any other instance, so real addresses, keys or
 model choices cannot appear. Run it from the repository root:
@@ -104,6 +104,10 @@ A full run of the three languages takes a few minutes, plus the image builds whe
      iPhone with the phone guide card at step 1; Settings on an iPhone from Notifications down to Install as an app. The setup of
      every other scene sets `localStorage['xexam.guide.v1'] = 'dismissed'` (`JS_SETUP`), because 127.0.0.1 is a secure context and
      an iPhone user agent would show the guide on every phone Home image; only `iphone-13-guide` clears it, and sets it again after.
+   - **v3.7** (`desktop-31-question-picture`, `iphone-15-explanation-picture`): a made-up bank "Simple circuits" with pictures, an exam
+     question with its picture, and on a phone the same question in a practice after Check answer. The drawings are SVG text in
+     `scenes.py`, turned into PNG by the page itself; `tools/phone-walk/seed_pictures.py` writes the workbook. The bank is deleted again
+     right after.
    Their asks are saved in AI Chat; the run deletes the administrator's AI chats before the AI Chat scenes and at the
    end. Each language adds a few calls to the AI usage numbers, so they differ slightly between the languages. PNG text,
    time and EXIF chunks are removed (`browser.strip_png`).

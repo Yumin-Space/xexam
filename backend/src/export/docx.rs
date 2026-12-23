@@ -3,13 +3,15 @@
 //! on its own page and holding every sheet with every question, its answer and explanation. Headings use Word's built-in
 //! "heading 1" / "heading 2" styles (navigation pane). Runs carry `w:lang` (and font hints only), so the viewer picks the
 //! right CJK glyph shapes from its own fonts. A missing Chinese or Japanese text falls back to the English text.
+//!
+//! v3.7: the pictures of a question stand after its text, those of the explanation before the explanation text.
 use std::io::{Cursor, Write};
 
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use super::{xml_text, ExportBank, ExportError, Langs};
-use crate::models::{Answer, ExplainText, Kind, Question, Zh};
+use super::{figures_of, xml_text, ExportBank, ExportError, Langs, Media};
+use crate::models::{Answer, ExplainText, Figure, Kind, Question, Zh};
 
 /// The Word document of `bank` (see the v1.6 contract §4): bank title, then English, Chinese and Japanese, each with every
 /// sheet and every question with its answer and explanation. `now` goes into docProps/core.xml.
@@ -23,23 +25,34 @@ pub fn write_docx_langs(
     langs: Langs,
     now: jiff::Timestamp,
 ) -> Result<Vec<u8>, ExportError> {
-    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    let (document, media) = document_xml(bank, langs);
+    let mut zip = ZipWriter::new(Cursor::new(media.buffer()));
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     let parts: [(&str, String); 9] = [
-        ("[Content_Types].xml", CONTENT_TYPES.to_string()),
+        (
+            "[Content_Types].xml",
+            CONTENT_TYPES.replacen("<Override ", &(media.content_types() + "<Override "), 1),
+        ),
         ("_rels/.rels", ROOT_RELS.to_string()),
         ("docProps/core.xml", core_xml(&bank.name, now)),
         ("docProps/app.xml", APP_XML.to_string()),
-        ("word/document.xml", document_xml(bank, langs)),
+        ("word/document.xml", document),
         ("word/styles.xml", STYLES_XML.to_string()),
         ("word/settings.xml", SETTINGS_XML.to_string()),
         ("word/fontTable.xml", FONT_TABLE_XML.to_string()),
-        ("word/_rels/document.xml.rels", DOCUMENT_RELS.to_string()),
+        (
+            "word/_rels/document.xml.rels",
+            DOCUMENT_RELS.replace(
+                "</Relationships>",
+                &(media.relationships("media") + "</Relationships>"),
+            ),
+        ),
     ];
     for (name, body) in &parts {
         zip.start_file(*name, opts)?;
         zip.write_all(body.as_bytes())?;
     }
+    media.write(&mut zip, "word/media")?;
     Ok(zip.finish()?.into_inner())
 }
 
@@ -289,7 +302,10 @@ struct Para {
     after: Option<u32>,
     /// Twips of left indent
     left: Option<u32>,
+    centered: bool,
     runs: Vec<Run>,
+    /// A picture after the runs (see [`picture_xml`])
+    picture: String,
 }
 
 impl Para {
@@ -310,13 +326,99 @@ impl Para {
         if let Some(l) = self.left {
             ppr.push_str(&format!("<w:ind w:left=\"{l}\"/>"));
         }
+        if self.centered {
+            ppr.push_str("<w:jc w:val=\"center\"/>");
+        }
         let ppr = if ppr.is_empty() {
             String::new()
         } else {
             format!("<w:pPr>{ppr}</w:pPr>")
         };
         let runs: String = self.runs.iter().map(Run::xml).collect();
-        format!("<w:p>{ppr}{runs}</w:p>")
+        format!("<w:p>{ppr}{runs}{}</w:p>", self.picture)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Pictures
+
+/// The largest size of a picture on the page: 12 cm x 14 cm (360,000 EMU = 1 cm)
+const MAX_CX: f64 = 12.0 * 360_000.0;
+const MAX_CY: f64 = 14.0 * 360_000.0;
+/// One pixel at 96 dpi, the natural size
+const EMU_PER_PX: f64 = 9525.0;
+
+/// Width and height in EMU: in proportion, at most the largest size, never enlarged.
+#[allow(clippy::cast_possible_truncation)]
+fn picture_size(f: &Figure) -> (i64, i64) {
+    let (w, h) = (
+        f64::from(f.w.max(1)) * EMU_PER_PX,
+        f64::from(f.h.max(1)) * EMU_PER_PX,
+    );
+    let k = (MAX_CX / w).min(MAX_CY / h).min(1.0);
+    ((w * k).round() as i64, (h * k).round() as i64)
+}
+
+/// The run of an inline picture; `id` is unique in the document.
+fn picture_xml(f: &Figure, id: usize) -> String {
+    let (cx, cy) = picture_size(f);
+    let descr = if f.alt.is_empty() {
+        String::new()
+    } else {
+        format!(" descr=\"{}\"", xml_text(&f.alt))
+    };
+    let props = format!("id=\"{id}\" name=\"Figure {id}\"{descr}");
+    format!(
+        "<w:r><w:drawing>\
+         <wp:inline xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">\
+         <wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:docPr {props}/>\
+         <a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">\
+         <a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
+         <pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
+         <pic:nvPicPr><pic:cNvPr {props}/><pic:cNvPicPr><a:picLocks noChangeAspect=\"1\"/></pic:cNvPicPr></pic:nvPicPr>\
+         <pic:blipFill><a:blip r:embed=\"{}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>\
+         <pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm>\
+         <a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr>\
+         </pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>",
+        Media::rid(&f.hash)
+    )
+}
+
+/// The pictures used so far and their number (for the ids).
+#[derive(Default)]
+struct Pictures<'a> {
+    media: Media<'a>,
+    count: usize,
+}
+
+impl<'a> Pictures<'a> {
+    /// The pictures of one side of `q`, one paragraph each, in the section language, else in English, then Chinese, then
+    /// Japanese. Two or more are numbered as in the app.
+    fn paras(&mut self, q: &'a Question, at: &str, lang: Lang, out: &mut Vec<Para>) {
+        let figures = figures_of(q, at, &[lang.code(), "en", "zh", "ja"]);
+        for (i, f) in figures.iter().enumerate() {
+            if figures.len() > 1 {
+                out.push(Para {
+                    keep_next: true,
+                    centered: true,
+                    runs: vec![Run {
+                        text: format!("{} {}", lang.labels().figure, i + 1),
+                        lang,
+                        bold: false,
+                        color: Some("666666"),
+                        size: Some(18),
+                    }],
+                    ..Para::default()
+                });
+            }
+            self.count += 1;
+            self.media.add(f);
+            out.push(Para {
+                centered: true,
+                picture: picture_xml(f, self.count),
+                ..Para::default()
+            });
+        }
     }
 }
 
@@ -329,9 +431,18 @@ struct Labels {
     memory: &'static str,
     note: &'static str,
     none: &'static str,
+    figure: &'static str,
 }
 
 impl Lang {
+    fn code(self) -> &'static str {
+        match self {
+            Lang::En => "en",
+            Lang::Zh => "zh",
+            Lang::Ja => "ja",
+        }
+    }
+
     fn labels(self) -> Labels {
         match self {
             Lang::En => Labels {
@@ -340,6 +451,7 @@ impl Lang {
                 memory: "Memory aid: ",
                 note: "Note: ",
                 none: "(no questions)",
+                figure: "Figure",
             },
             Lang::Zh => Labels {
                 answer: "答案：",
@@ -347,6 +459,7 @@ impl Lang {
                 memory: "记忆口诀：",
                 note: "备注：",
                 none: "（没有题目）",
+                figure: "图",
             },
             Lang::Ja => Labels {
                 answer: "正解：",
@@ -354,6 +467,7 @@ impl Lang {
                 memory: "覚え方：",
                 note: "備考：",
                 none: "（問題がありません）",
+                figure: "図",
             },
         }
     }
@@ -488,7 +602,12 @@ fn is_correct_letter(q: &Question, key: &str) -> bool {
     matches!(&q.answer, Answer::Letters(l) if l.iter().any(|a| a.trim().eq_ignore_ascii_case(key.trim())))
 }
 
-fn question_paras(q: &Question, n: usize, lang: Lang) -> Vec<Para> {
+fn question_paras<'a>(
+    q: &'a Question,
+    n: usize,
+    lang: Lang,
+    pictures: &mut Pictures<'a>,
+) -> Vec<Para> {
     let labels = lang.labels();
     let mut out: Vec<Para> = Vec::new();
 
@@ -513,6 +632,7 @@ fn question_paras(q: &Question, n: usize, lang: Lang) -> Vec<Para> {
         runs: vec![Run::plain(&stem_of(q, lang))],
         ..Para::default()
     });
+    pictures.paras(q, "stem", lang, &mut out);
 
     let hotspot = q.kind == Kind::Hotspot;
     if hotspot {
@@ -598,7 +718,8 @@ fn question_paras(q: &Question, n: usize, lang: Lang) -> Vec<Para> {
     };
     out.push(label_value(labels.answer, lang, value));
 
-    // 6-8. Explanation, memory aid, note
+    // 6-8. Pictures, explanation, memory aid, note
+    pictures.paras(q, "explain", lang, &mut out);
     let (ex, ex_lang) = explain_of(q, lang);
     for (label, text) in [
         (labels.explanation, &ex.explanation),
@@ -642,8 +763,10 @@ fn heading(style: &'static str, text: &str, lang: Lang, page_break: bool) -> Par
     }
 }
 
-fn document_xml(bank: &ExportBank, langs: Langs) -> String {
+/// `word/document.xml` and the pictures it names.
+fn document_xml(bank: &ExportBank, langs: Langs) -> (String, Media<'_>) {
     let mut body = String::new();
+    let mut pictures = Pictures::default();
     body.push_str(
         &Para {
             style: Some("Title"),
@@ -679,7 +802,7 @@ fn document_xml(bank: &ExportBank, langs: Langs) -> String {
         for sheet in &bank.sheets {
             body.push_str(&heading("Heading2", &sheet.name, lang, false).xml());
             for (qi, q) in sheet.questions.iter().enumerate() {
-                for p in question_paras(q, qi + 1, lang) {
+                for p in question_paras(q, qi + 1, lang, &mut pictures) {
                     body.push_str(&p.xml());
                 }
             }
@@ -690,8 +813,9 @@ fn document_xml(bank: &ExportBank, langs: Langs) -> String {
          <w:pgMar w:top=\"1134\" w:right=\"1134\" w:bottom=\"1134\" w:left=\"1134\" w:header=\"567\" w:footer=\"567\" w:gutter=\"0\"/>\
          </w:sectPr>",
     );
-    format!(
+    let document = format!(
         "{XML_DECL}<w:document xmlns:w=\"{W_NS}\" \
          xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><w:body>{body}</w:body></w:document>"
-    )
+    );
+    (document, pictures.media)
 }

@@ -121,7 +121,7 @@ pub enum AppError {
     UnsupportedMediaType,
     #[error("too large")]
     JsonTooLarge,
-    /// Upload exceeds 20 MB
+    /// Upload exceeds `config::MAX_UPLOAD`
     #[error("upload too large")]
     UploadTooLarge { max_mb: u64 },
     #[error("bad json")]

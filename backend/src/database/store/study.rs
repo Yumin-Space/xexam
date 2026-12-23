@@ -17,6 +17,7 @@
 //!   another user all give `Ok(None)`; the route turns it into the same bytes (`{"ok": false, "reason": "notFound"}`).
 //! - **Wrong answers** are record items with `correct = 0` AND an answer (answered wrong, the rule of the records' `answered`
 //!   count). Unanswered items are neither counted nor sent.
+//! - **Pictures** (v3.7) are not sent; a question picture is only mentioned, an explanation picture never.
 //! - **Never included**: the raw column-B `translation`, the four-column raw `english`, `tag`, `sheet`, `row`, bank id / name,
 //!   owner, any user name, statistics.
 //! - **Caps** ([`FULL`] for one question, [`COMPACT`] for the record route): texts are cut to at most `cap` characters, the
@@ -30,7 +31,7 @@ use super::banks::viewer_of;
 use super::{load_questions, Store, StoredQuestion, QUESTION_COLUMNS};
 use crate::error::DbError;
 use crate::models::{
-    setting_valid, Answer, AttemptKind, ExplainText, Kind, Question, Zh, SETTING_UI_LANG,
+    setting_valid, Answer, AttemptKind, ExplainText, Figure, Kind, Question, Zh, SETTING_UI_LANG,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -235,8 +236,55 @@ fn kind_name(k: Kind) -> &'static str {
     }
 }
 
+/// v3.7: the line that tells the AI about the pictures of the QUESTION (the AI gets no pictures), in the language asked; `None`
+/// without such a picture. It counts the pictures of one language, the ones the page shows for `want`, and names their alt
+/// texts, cut to `cap` characters together. Neutral wording, because AI Chat shows the sent question to the user.
+/// Explanation pictures are never mentioned: a hint must not learn the answer from them.
+fn figure_line(q: &Question, want: StudyLang, cap: usize) -> Option<(String, bool)> {
+    let shown: Vec<&Figure> = [want, StudyLang::En, StudyLang::Zh, StudyLang::Ja]
+        .into_iter()
+        .map(|l| {
+            q.figures
+                .iter()
+                .filter(|f| f.at == "stem" && f.lang == l.as_str())
+                .collect::<Vec<_>>()
+        })
+        .find(|of| !of.is_empty())?;
+    let n = shown.len();
+    let alts: Vec<&str> = shown
+        .iter()
+        .map(|f| f.alt.as_str())
+        .filter(|a| !a.is_empty())
+        .collect();
+    let (alt, cut) = cut_text(
+        &alts.join(if want == StudyLang::En { "; " } else { "；" }),
+        cap,
+    );
+    let line = match (want, alt.is_empty()) {
+        (StudyLang::Zh, true) => format!("（本题有 {n} 张图，这里没有附上。）"),
+        (StudyLang::Zh, false) => format!("（本题有 {n} 张图，这里没有附上。图的说明：{alt}）"),
+        (StudyLang::Ja, true) => {
+            format!("（この問題には図が {n} 枚ありますが、ここには添付されていません。）")
+        }
+        (StudyLang::Ja, false) => format!(
+            "（この問題には図が {n} 枚ありますが、ここには添付されていません。図の説明：{alt}）"
+        ),
+        (StudyLang::En, _) => {
+            let s = if n == 1 { "" } else { "s" };
+            let what = if alt.is_empty() {
+                String::new()
+            } else {
+                format!(" Picture description: {alt}")
+            };
+            format!("(This question has {n} picture{s}, not attached here.{what})")
+        }
+    };
+    Some((line, cut))
+}
+
 /// The hint-safe projection of a question (`StudyQuestion` of spec 4.5): `{"id", "kind", "lang", "stem", "options",
-/// "items", "active", "cut"}`. Holds no answer key and no explanation.
+/// "items", "active", "cut"}`. Holds no answer key and no explanation. A question with pictures says so in the last line of
+/// its stem ([`figure_line`]), inside the same length limit.
 pub fn project_question(
     id: &str,
     active: bool,
@@ -251,10 +299,18 @@ pub fn project_question(
         cut |= c;
         t
     };
-    let stem = take(sh.stem(), caps.stem);
+    let mut dropped = false;
+    let stem = match figure_line(q, qlang, caps.stem / 3) {
+        None => take(sh.stem(), caps.stem),
+        Some((line, line_cut)) => {
+            let room = caps.stem.saturating_sub(line.chars().count() + 1);
+            let text = take(sh.stem(), room);
+            dropped |= line_cut;
+            format!("{text}\n{line}")
+        }
+    };
     let mut options = Vec::new();
     let mut items = Vec::new();
-    let mut dropped = false;
     if q.kind == Kind::Hotspot {
         dropped |= q.items.len() > caps.items;
         for (i, it) in q.items.iter().take(caps.items).enumerate() {
@@ -1101,6 +1157,7 @@ mod tests {
                 }),
                 ja: None,
             }),
+            figures: Vec::new(),
             id: String::new(),
             sheet: "SHEET".into(),
             row: 7,
@@ -1210,6 +1267,41 @@ mod tests {
         let v = project_question("i", true, &short, StudyLang::Zh, &FULL);
         assert_eq!(v["options"][0]["text"], json!("苹果"));
         assert_eq!(v["options"][2]["text"], json!("Cherry"));
+    }
+
+    #[test]
+    fn a_question_picture_is_mentioned_inside_the_length_limit() {
+        let figure = |at: &str, lang: &str, alt: String| Figure {
+            at: at.into(),
+            lang: lang.into(),
+            hash: "HASH".into(),
+            w: 1080,
+            h: 1350,
+            alt,
+            data: None,
+        };
+        let mut q = six_column();
+        q.figures = vec![figure("explain", "en", "WHY".into())];
+        let plain = project_question("i", true, &six_column(), StudyLang::En, &FULL);
+        let v = project_question("i", true, &q, StudyLang::En, &FULL);
+        assert_eq!(v, plain, "an explanation picture changes nothing");
+        q.figures.insert(0, figure("stem", "en", "a".repeat(300)));
+        q.figures.insert(1, figure("stem", "en", "b".repeat(300)));
+        q.stem = "s".repeat(7000);
+        for caps in [&FULL, &COMPACT] {
+            let v = project_question("i", true, &q, StudyLang::En, caps);
+            let stem = v["stem"].as_str().unwrap();
+            assert_eq!(stem.chars().count(), caps.stem);
+            assert!(
+                stem.contains("s…\n(This question has 2 pictures, not attached here."),
+                "{stem}"
+            );
+            assert!(stem.ends_with(')'), "{stem}");
+            assert_eq!(v["cut"], json!(true));
+            for never in ["HASH", "WHY"] {
+                assert!(!v.to_string().contains(never), "{never}");
+            }
+        }
     }
 
     #[test]

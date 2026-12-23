@@ -6,6 +6,27 @@ The changes in each version of Xexam, newest first. The **About Xexam** page of 
 
 <!-- Every update adds one entry at the very top of all three changelogs (docs/en, docs/ja and docs/zh-CN): ### vX.Y — date, with the version equal to CODE_VERSION in VERSION and the same headings in all three (CI checks this). The About page shows the entries and the GitHub Release notes come from the English one, so keep to simple Markdown: paragraphs, "- " bullets, nested "  - " bullets, **bold** and `code`. Links are relative to this folder. -->
 
+### v3.7 — 2026-12-24
+
+**Questions and explanations can have pictures. Put them into the Excel workbook and import it. The main database moves to schema 14 after a backup copy, the AI database stays at schema 11; upgrade the three images together. If you run your own reverse proxy in front of Xexam, let it accept uploads of 80 MB ("v3.6 → v3.7" in [migration.md](migration.md)).**
+
+- **Pictures in questions and explanations**
+  - The picture of a question stands under its text, in exams, in practice, on results and in study records.
+  - The picture of an explanation stands above the explanation text and appears only together with the answer: in a practice after **Check answer**, and on results and in study records. It is never shown during an exam.
+  - Tap a picture to see it on the full screen, and tap again to enlarge it. Two fingers, the mouse and the plus and minus buttons work too. The X, a tap beside the picture, `Esc` or Back takes you back to the same place.
+  - The page does not jump while a picture loads. If one cannot be loaded, **Load again** tries once more. In the dark theme, pictures keep their white background.
+  - A drawing without words needs to be in one language only; the other languages show it too.
+- **Adding pictures with Excel**
+  - Place a picture over a cell: columns A, B and C are for the question, D, E and F for the explanation, in English, Chinese and Japanese. PNG, JPEG and GIF work, up to 2 MB each and up to 4 in a cell.
+  - The import preview counts the pictures and lists the ones that cannot be used (up to 30 per sheet), with the cell, the reason and what to do. It also warns when questions would lose the pictures they have now. A picture that cannot be used never stops the import.
+  - The guide on **Question banks** has a new part, **Pictures**; section 12.6 of [usage.md](usage.md) also says how to make pictures that are easy to read on a phone.
+  - An Excel file may now have up to 80 MB instead of 20 MB. The AI import keeps its limit.
+  - A picture placed *in* a cell takes the place of the cell's text. Such a cell now counts as empty, instead of showing an error value as text.
+- **Downloads**: the Excel and Word files contain the pictures. Importing a downloaded Excel file again changes nothing. The Word file is the quickest way to look at all pictures of a bank.
+- **AI**: pictures are not sent to the AI. When a question has one, the AI is told so, with the picture's alt text; pictures of explanations are not mentioned.
+- **Server**: large workbooks need more memory for a short time, an estimated 250 MB for one of 80 MB; 2 GB of RAM is comfortable. The database grows by the size of the pictures. At most 4 Excel uploads from one address, and 6 in all, run at the same time.
+- **API**: `GET /api/figure` is new; questions with pictures have `figures`; the import preview has `figures`, `figureNotes`, `figureNotesMore`, `figureNotesRefused` and `figuresLost`.
+
 ### v3.6 — 2026-12-24
 
 **Administrators can give the free mode of AI Chat to normal users, and AI Chat in free mode no longer has a request limit. Schemas unchanged (main 13, AI 11); upgrade the three images together, nothing else to do ("v3.5 → v3.6" in [migration.md](migration.md)).**
