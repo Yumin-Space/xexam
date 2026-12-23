@@ -571,26 +571,32 @@ pub fn create_chat(c: &Connection, user: i64, title: &str, now: i64) -> rusqlite
     Ok(c.last_insert_rowid())
 }
 
-/// The administrator's free mode (`users.free_mode`); a user without a row is not in free mode. The caller combines it
-/// with "is an administrator".
-pub fn free_mode(c: &Connection, user: i64) -> rusqlite::Result<bool> {
-    Ok(
-        c.query_row("SELECT free_mode FROM users WHERE id = ?1", [user], |r| {
+/// `users.free_mode`: switched on for (or by) an administrator account.
+const FREE_ADMIN: i64 = 1;
+/// `users.free_mode`: granted to a normal user by an administrator (v3.6).
+const FREE_GRANTED: i64 = 2;
+
+/// The effective free mode of a user (`users.free_mode`; a user without a row is not in free mode). For an administrator
+/// any stored value counts, for a normal user only a grant: what a former administrator had switched on never does.
+pub fn free_mode(c: &Connection, user: i64, admin: bool) -> rusqlite::Result<bool> {
+    let v = c
+        .query_row("SELECT free_mode FROM users WHERE id = ?1", [user], |r| {
             r.get::<_, i64>(0)
         })
         .optional()?
-        .is_some_and(|v| v != 0),
-    )
+        .unwrap_or(0);
+    Ok(if admin { v != 0 } else { v == FREE_GRANTED })
 }
 
-/// A-OWNER-21: sets the free mode of an administrator account by id (the row is created first when it is missing, under
-/// the account's current stamp; a row of an older account under the same id is purged by the caller first). Returns the
-/// previous value.
+/// An administrator sets the free mode of an account by id (the row is created first when it is missing, under the
+/// account's current stamp; a row of an older account under the same id is purged by the caller first). `admin` = the
+/// account is an administrator. Returns the previous effective value.
 pub fn set_free_mode_of(
     c: &Connection,
     id: i64,
     stamp: &str,
     username: &str,
+    admin: bool,
     free: bool,
     now: i64,
 ) -> rusqlite::Result<bool> {
@@ -599,20 +605,25 @@ pub fn set_free_mode_of(
          ON CONFLICT(id) DO NOTHING",
         params![id, stamp, username, now],
     )?;
-    let was = free_mode(c, id)?;
+    let was = free_mode(c, id, admin)?;
+    let value = match (free, admin) {
+        (false, _) => 0,
+        (true, true) => FREE_ADMIN,
+        (true, false) => FREE_GRANTED,
+    };
     c.execute(
         "UPDATE users SET free_mode = ?2 WHERE id = ?1",
-        params![id, i64::from(free)],
+        params![id, value],
     )?;
     Ok(was)
 }
 
-/// Sets the free mode of the caller (the row is created first when it is missing).
+/// Sets the free mode of the caller, an administrator (the row is created first when it is missing).
 pub fn set_free_mode(c: &Connection, who: &Identity, free: bool, now: i64) -> rusqlite::Result<()> {
     ensure_user(c, who, now)?;
     c.execute(
         "UPDATE users SET free_mode = ?2 WHERE id = ?1",
-        params![who.id, i64::from(free)],
+        params![who.id, if free { FREE_ADMIN } else { 0 }],
     )?;
     Ok(())
 }

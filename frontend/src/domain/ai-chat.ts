@@ -101,11 +101,11 @@ export interface StartData {
   chatTitle: string;
   userMessageId: number;
   assistantMessageId: number;
-  /** `''` when the server sent none (every non-administrator, v1.3 sprint 2) */
+  /** `''` when the server sent none (a normal user outside free mode) */
   model: string;
   newChat: boolean;
   retry: boolean;
-  /** The mode of this turn (free mode of the administrator) */
+  /** The turn is answered in free mode */
   free: boolean;
   /** v0.9: the kind of the chat the answer belongs to (null when the server sent none or an unknown one) */
   chatKind: AiChatKind | null;
@@ -535,18 +535,40 @@ export type Footer =
   | { kind: 'truncated' }
   | null;
 
-/** v1.4 (owner): AI Chat names the model only where the model can be chosen, i.e. for an administrator with the free mode
- *  on (Settings → AI chat mode); in the normal mode, and for everyone else, an answer is just "AI". The administrators'
- *  chat viewer in AI settings always shows it. */
-export const chatShowsModel = (admin: boolean, freeMode: boolean): boolean => admin && freeMode;
+/** What the line above an answer names: nothing (just "AI"), the model, or the API (connection) and the model */
+export type AnswerNames = 'none' | 'model' | 'api';
 
-/** v1.3 sprint 2 (owner): what the line above a message names. A question: "You". An answer: "connection · model" when
- *  `show` is true and the server sent a model (the connection when known); otherwise the neutral "AI" mark. The server never
- *  sends a model or connection to a non-administrator; `show` also keeps stale data from showing one. */
+/** v1.4, v3.6 (owner): AI Chat names the model in free mode only (AI settings → AI+ users): an administrator sees the API and
+ *  the model, a normal user the model alone. In the normal mode an answer is just "AI" for everyone. The administrators' chat
+ *  viewer in AI settings always shows both. */
+export const chatNames = (admin: boolean, freeMode: boolean): AnswerNames => (!freeMode ? 'none' : admin ? 'api' : 'model');
+
+/** v3.6: who may choose the API, the model and the thinking strength in AI Chat: an administrator in free mode. A normal user
+ *  in free mode only sees the model name (chatNames) */
+export const mayChooseModel = (admin: boolean, freeMode: boolean): boolean => admin && freeMode;
+
+/** v3.6: an answer of the open chat came without its model name. The server names models only to users in free mode, so a chat
+ *  read before free mode was switched on has none */
+export const lacksNames = (s: ChatView): boolean => s.messages.some((m) => m.role === 'assistant' && !m.model);
+
+/** v3.6: the model names of a fresh read put into the open chat; nothing else changes (an answer may be streaming).
+ *  The messages kept for a refused request (`pending.prev`, localFail) get them too */
+export function withNames(s: ChatView, fresh: readonly Pick<AiMessage, 'id' | 'model'>[]): ChatView {
+  const names = new Map(fresh.map((m) => [m.id, m.model]));
+  const named = (list: ViewMessage[]): ViewMessage[] =>
+    list.map((m) => (m.role === 'assistant' && !m.model && names.get(m.id) ? { ...m, model: names.get(m.id) ?? null } : m));
+  return { ...s, messages: named(s.messages), pending: s.pending?.prev ? { ...s.pending, prev: named(s.pending.prev) } : s.pending };
+}
+
+/** v1.3 sprint 2 (owner): what the line above a message names. A question: "You". An answer: the model when `names`
+ *  allows it and the server sent one, with 'api' also its connection when known; otherwise the neutral "AI" mark. The server
+ *  sends a normal user the model in free mode only and never a connection; `names` also keeps stale data from showing one. */
 export interface WhoParts { mark: 'you' | 'ai' | null; connection: string | null; model: string | null }
-export function whoParts(m: Pick<AiMessage, 'role' | 'model' | 'connection'>, show: boolean): WhoParts {
+export function whoParts(m: Pick<AiMessage, 'role' | 'model' | 'connection'>, names: AnswerNames): WhoParts {
   if (m.role === 'user') return { mark: 'you', connection: null, model: null };
-  if (show && typeof m.model === 'string' && m.model !== '') return { mark: null, connection: m.connection || null, model: m.model };
+  if (names !== 'none' && typeof m.model === 'string' && m.model !== '') {
+    return { mark: null, connection: names === 'api' ? m.connection || null : null, model: m.model };
+  }
   return { mark: 'ai', connection: null, model: null };
 }
 
@@ -606,7 +628,7 @@ export interface SendBody {
 
 /**
  * The body of `POST /api/ai/send`: the chat (null starts one), the text and the reply language. Free mode is a state of the
- * administrator on the server (`POST /api/ai/free`), so the body never carries it.
+ * user on the server (only administrators switch it), so the body never carries it.
  */
 export function sendBody(o: { chatId: number | null; text: string; lang: AiLang; model?: ModelRef | null; effort?: string | null }): SendBody {
   return {

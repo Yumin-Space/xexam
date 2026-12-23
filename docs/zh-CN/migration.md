@@ -4,6 +4,7 @@
 
 > 本文覆盖每一条升级路径，最新的在前。从 v0.8 → v0.9 起，每一节的名字就是下面这一条的名字（例如 **v3.0 → v3.1**）；更早的各节用编号：
 >
+> - **v3.5 → v3.6**：三个镜像 `docker compose pull` 和 `docker compose up -d`，不用做别的。schema 没有变化（主库 schema 13，AI 库 schema 11），没有新变量，也不用改 `docker-compose.yml` 或 Nginx。回退到 v3.5 不需要恢复数据。
 > - **v3.1 → v3.5**（从 v3.1.1、v3.2、v3.3、v3.4 升级也一样）：只需要 `docker compose pull` 和 `docker compose up -d`，不必做别的。schema 没有变化（主库 schema 13，AI 库 schema 11），没有新变量。只有在 `.env` 里设置了 `XEXAM_PUSH_SUBJECT` 或 `XEXAM_PUSH_VAPID_KEY`，或者使用自带的 `cloudflared` 时，才需要新的 `docker-compose.yml`。回退不需要恢复数据。
 > - **v3.0 → v3.1**：只需要 `docker compose pull` 和 `docker compose up -d`，不必做别的。主库在启动时先写备份 `backups/xexam-schema12-<日期-时间>.db`，然后升到 schema 13（5 张新表、3 个新列：题库分类、登录设备、通知、未完成练习的标记）；AI 库仍是 schema 11。有两个可选的新变量（`XEXAM_PUSH_SUBJECT`、`XEXAM_PUSH_VAPID_KEY`），标准安装不必改 `docker-compose.yml` 或 Nginx。回退到 v3.0 不需要恢复数据；回退之后如果要删除用户，需要 “回退到 v3.0”里的那段 SQL。
 > - **v2.9 → v3.0**：除了 `docker compose pull` 和 `docker compose up -d` 不用做别的。数据库没有变化（主库 schema 12，AI 库 schema 11），没有新变量，也不用改 `docker-compose.yml` 或 Nginx。回退到 v2.9 不需要恢复数据。
@@ -37,6 +38,27 @@
 > **从更早的版本直接升级到 v1.0**，用当前的镜像会一次做完下面各节的每一步：写一份以数据库原来的 schema 命名的备份，然后迁移到当前的 schema（主数据库是 6，AI 数据库是 4）。下面各节是为它们升级到的那个版本写的，所以某一节写 schema 5 的地方，v1.0 最后停在 schema 6，日志里会写 `Upgraded the database to schema 6`，`/api/info` 显示 `1.0`，ai-service 创建的数据库是 schema 4。
 >
 > **从 v0.6 或更早的版本升级，都会下架你所有的题。** 从 v0.7 起只能导入六列 Excel 格式，每次启动都会下架从以前版本的三列和四列格式导入的题；v0.6 及更早版本的每道题都是这两种格式之一。题库、学习记录和统计保留。升级之前请为每份工作簿准备好六列格式的版本（见 [usage.md](usage.md) 第 12 节），升级之后用它更新每个题库（第 2.4 节）。
+
+## v3.5 → v3.6
+
+### 有什么变化
+
+- **数据库**保持 schema 13（主库）和 schema 11（AI 库）。没有迁移，所以不写备份副本。
+- **普通用户的自由模式**：管理员可以在 **AI 设置** → **AI+ 用户** 里给每个用户单独开启。升级后所有普通用户都是关闭的；原来开着的管理员保持开启。
+- **自由模式的 AI 对话不再限次数**：不受每用户请求上限和全站每日 token 预算的限制，管理员也一样。它使用你的 API 额度；如果你为了限制管理员而取消勾选了 **管理员不受 AI 请求次数限制**，他们在自由模式下的对话现在也不受上限限制。
+- **调用 API 的脚本**照常工作。`POST /api/ai/admin/free` 接受任何账户（409 `ai.freeAdminOnly` 没有了），每个用户行都有 `freeMode`，状态里的 `calls` 可能带有 `chatExempt`（[api.md](api.md)）。
+
+### 升级
+
+先 `docker compose pull`，再 `docker compose up -d`；三个镜像要一起升级。`docker-compose.yml`、`.env` 和数据卷都原样不动。
+
+### 检查
+
+应用菜单里显示 **Xexam v3.6**，**AI 设置** → **AI+ 用户** 里每一行都有 **自由模式** 开关。
+
+### 回退到 v3.5
+
+把三个镜像的 `:latest` 改成 `:v3.5`，再 `docker compose up -d`。**不需要恢复数据。** 普通用户就不再处于自由模式（v3.5 会忽略这个值），用 v3.6 进行的自由模式对话会在按功能的用量里显示在 **AI 导入题库** 下；再次升级后两者都会恢复正常。想回退得更早，请接着看下一节。
 
 ## v3.1 → v3.5
 

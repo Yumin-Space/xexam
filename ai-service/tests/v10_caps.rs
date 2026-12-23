@@ -213,7 +213,7 @@ async fn the_day_cap_resets_at_midnight_and_names_tomorrow() {
 }
 
 #[tokio::test]
-async fn administrators_are_limited_too_and_free_mode_counts() {
+async fn administrators_are_limited_too_and_a_free_chat_is_outside() {
     let e = env().await;
     set_caps(&e.t, &e.admin, 2, 5, 10).await;
     // v1.3: an administrator is exempt unless the limit is switched off
@@ -237,7 +237,17 @@ async fn administrators_are_limited_too_and_free_mode_counts() {
             .expect("free");
     assert_eq!(ev[0].1["free"], json!(true));
     assert_eq!(terminal(&ev).0, "done");
-    let (s, _, v) = post_raw(&e.t, &e.admin, CHAT, chat_body("Three")).await;
+    // v3.6: the free chat did not count, so one more normal call passes and the next is refused
+    let (s, v) =
+        e.t.post("/api/ai/free", &e.admin, json!({"free": false}))
+            .await;
+    assert_eq!(s, 200, "{v}");
+    let ev =
+        e.t.send_all(&e.admin, chat_body("Three"))
+            .await
+            .expect("second counted call");
+    assert_eq!(terminal(&ev).0, "done");
+    let (s, _, v) = post_raw(&e.t, &e.admin, CHAT, chat_body("Four")).await;
     assert_eq!(
         (s, &v["code"], &v["cap"]),
         (429, &json!("ai.callLimit"), &json!("minute"))

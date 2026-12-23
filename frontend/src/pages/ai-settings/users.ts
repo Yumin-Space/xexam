@@ -1,16 +1,17 @@
 // AI settings page, Users tab: every administrator and every user with the AI+ feature: badge, role, whether the feature is
 // paused (Pause / Resume, no confirmation; a paused user stays listed and keeps their data; this page never changes the AI+
-// feature of User management), counts, the request counts against the caps, the per-user feature boxes, the free-mode switch of
-// an administrator, and the read-only viewer of the user's chats and memories. Below 900 px each user is a small card. A box of
-// a feature that is switched off for everyone is shown disabled with the tip "Switched off for everyone" (v1.9: the global
-// switches apply to administrators too; an administrator's boxes stay ticked and disabled, per-user boxes never limit them).
+// feature of User management), counts, the request counts against the caps, the per-user feature boxes, the free-mode switch
+// (v3.6: of every account; only administrators see this page), and the read-only viewer of the user's chats and memories.
+// Below 900 px each user is a small card. A box of a feature that is switched off for everyone is shown disabled with the tip
+// "Switched off for everyone" (v1.9: the global switches apply to administrators too; an administrator's boxes stay ticked and
+// disabled, per-user boxes never limit them).
 import { fetchAiUsers, resumeAiUser, setAiAdminFree, setAiUserFeatures, suspendAiUser } from '../../api/ai.ts';
 import { aiBadge } from '../../components/ai-badge.ts';
 import { iconButton } from '../../components/icon-button.ts';
 import { pagedTable, type PtColumn } from '../../components/paged-table.ts';
 import { miniIcon } from '../../components/mini-icons.ts';
 import { roleName } from '../../components/shell.ts';
-import { ALL_ON, FEATURE_GROUPS, featureLabelKey, itemOn, offList, readFeatures, withItem, type FeatureKey } from '../../domain/ai-features.ts';
+import { ALL_ON, FEATURE_GROUPS, featureLabelKey, freeModeIdle, itemOn, offList, readFeatures, withItem, type FeatureKey } from '../../domain/ai-features.ts';
 import { createLatest } from '../../domain/ai-reads.ts';
 import { badgeState, serviceReason } from '../../domain/badge-state.ts';
 import { blockTag, callsFigures, jobTime } from '../../domain/ai-settings.ts';
@@ -136,9 +137,10 @@ function featuresLine(u: AiAdminUserRow): HTMLElement {
   const row = h('div', { class: 'ais-feats', role: 'group', 'aria-label': `${t('ai.set.feat.title')}: ${u.username}`, title: admin ? t('ai.set.feat.adminAll') : null },
     h('span', { class: 'ais-feat-t' }, t('ai.set.feat.title')),
     h('div', { class: 'ais-fg' }, FEATURE_GROUPS.main.map(box)),
+    // Before the banks group: after it the switch would read as one more function of the AI banks
+    freeSwitch(u),
     h('div', { class: 'ais-fg ais-fg-banks' }, h('span', { class: 'ais-fg-l' }, t('ai.feature.group.banks') + colon), FEATURE_GROUPS.banks.map(box)),
     admin ? h('span', { class: 'sr-only' }, t('ai.set.feat.adminAll')) : null,
-    admin ? freeSwitch(u) : null,
     err ? h('p', { class: 'ais-ferr ais-feat-err', role: 'alert' }, err) : null);
   tidyFeatureGroups(row);
   return row;
@@ -166,14 +168,16 @@ function tidyFeatureGroups(row: HTMLElement): void {
   void document.fonts?.ready.then(fit);
 }
 
-/** A-OWNER-21: an administrator row's AI Chat free mode switch (ordinary users never get one); saved at once */
+/** A-OWNER-21, v3.6: the AI Chat free mode switch of a row (administrators and normal users); saved at once. While the user cannot
+ *  use AI Chat it stays usable but grey, with the reason first in its tip */
 function freeSwitch(u: AiAdminUserRow): HTMLElement {
   const on = u.freeMode === true;
   const input = h('input', {
     type: 'checkbox', role: 'switch', class: 'ais-fbox', id: `ais-free-${u.id}`, checked: on, disabled: A.featBusy != null,
     'aria-label': `${t('ai.set.free')}: ${u.username}`, onchange: () => void setFree(u, input.checked),
   });
-  return h('div', { class: 'ais-fg ais-fg-free' }, h('label', { class: 'ais-fl', title: t('ai.set.free.tip') }, input, h('span', null, t('ai.set.free'))));
+  const idle = freeModeIdle(u, A.settings?.featureSwitches ?? {});
+  return h('div', { class: 'ais-fg ais-fg-free' }, h('label', { class: 'ais-fl' + (idle ? ' idle' : ''), title: (idle ? t('ai.set.free.idle') + '\n' : '') + t(u.role === 'admin' ? 'ai.set.free.tip' : 'ai.set.free.tipUser') }, input, h('span', null, t('ai.set.free'))));
 }
 
 async function setFree(u: AiAdminUserRow, on: boolean): Promise<void> {
@@ -297,5 +301,7 @@ export function usersSection(s: AiSettings): HTMLElement {
     h('h2', { id: 'ais-users-h' }, t('ai.set.sec.users')),
     // the polite text after a features change (no toast, FP-4)
     h('p', { class: 'saved-note ais-feat-saved', role: 'status', 'aria-live': 'polite' }, ...(A.featSaved ? [miniIcon('check', 'saved-ic'), A.featSaved] : [])),
+    // v3.6: visible on phones too, once for the section
+    A.users?.length ? h('p', { class: 'ais-note ais-free-note' }, t('ai.set.free.note')) : null,
     body);
 }

@@ -80,6 +80,10 @@ export function callBlock(nowMs: number = Date.now()): AiCallBlock | null {
   return block && block.retryAt * 1000 > nowMs ? block : null;
 }
 
+/** v3.6: the block that would refuse a new AI Chat message or answer now: none in free mode, whose chat the caps do not limit
+ *  (hints, analyses, summaries and memory suggestions keep following callBlock()) */
+export const chatCallBlock = (nowMs: number = Date.now()): AiCallBlock | null => (aiChatExempt() ? null : callBlock(nowMs));
+
 /** Registers a function called on every change of the block (set, replaced, cleared by a status or by the timer); returns the remover */
 export function onCallBlockChange(fn: () => void): () => void {
   blockListeners.add(fn);
@@ -144,7 +148,7 @@ function callsOf(v: unknown): AiCalls | undefined {
   const exempt = o.exempt === true;
   // An exempt administrator is never refused: whatever "blocked" says, it counts as no block
   const blocked = exempt ? (blockOf(o.blocked) === undefined ? undefined : null) : blockOf(o.blocked);
-  return used && caps && blocked !== undefined ? { used, caps, blocked, ...(exempt ? { exempt: true as const } : {}) } : undefined;
+  return used && caps && blocked !== undefined ? { used, caps, blocked, ...(exempt ? { exempt: true as const } : {}), ...(o.chatExempt === true ? { chatExempt: true as const } : {}) } : undefined;
 }
 
 const GEN_STATES: readonly string[] = ['queued', 'running', 'done', 'failed', 'cancelled'];
@@ -288,12 +292,14 @@ export function statusOf(json: unknown): AiStatus {
   };
 }
 
-/** Whether the page must be drawn again for a new status: the state, enabled, allowed, suspended, hasData or the cap block changed */
+/** Whether the page must be drawn again for a new status: the state, enabled, allowed, suspended, hasData, the free mode or the
+ *  cap block changed */
 export function aiNeedsRender(prev: AiStatus, next: AiStatus): boolean {
   if (prev.state !== next.state) return true;
   if (prev.state !== 'ready' || next.state !== 'ready') return false;
   return prev.enabled !== next.enabled || prev.allowed !== next.allowed || prev.suspended !== next.suspended || prev.hasData !== next.hasData
-    || prev.why !== next.why || !sameFeatures(readFeatures(prev.features), readFeatures(next.features))
+    || prev.why !== next.why || prev.freeMode !== next.freeMode || aiChatExempt(prev) !== aiChatExempt(next)
+    || !sameFeatures(readFeatures(prev.features), readFeatures(next.features))
     || !sameBlock(prev.calls?.blocked ?? null, next.calls?.blocked ?? null);
 }
 
@@ -323,12 +329,19 @@ export const aiBadgeOn = (s: AiStatus = status): boolean => s.state === 'ready' 
 /** AI Chat in the menu: usable now, or the user has chats or memories to read and delete */
 export const aiChatVisible = (s: AiStatus = status): boolean => s.state === 'ready' && (s.allowed || s.hasData);
 
-/** The administrator's free mode is on (always false for others) */
+/** The user's AI Chat is in free mode (v3.6: an administrator's, or a normal user's an administrator gave it to) */
 export const aiFreeMode = (s: AiStatus = status): boolean => s.state === 'ready' && s.freeMode;
 
-/** The free mode was switched (the answer of POST /api/ai/free): the kept status follows at once */
+/** v3.6: the request caps do not apply to the user's AI Chat (free mode) */
+export const aiChatExempt = (s: AiStatus = status): boolean => s.state === 'ready' && s.calls?.chatExempt === true;
+
+/** An administrator switched the own free mode: the kept status follows at once */
 export function setAiFreeMode(on: boolean): void {
-  if (status.state === 'ready') status = { ...status, freeMode: on };
+  if (status.state !== 'ready') return;
+  status = { ...status, freeMode: on };
+  if (!status.calls) return;
+  const { chatExempt: _, ...calls } = status.calls;
+  status = { ...status, calls: on ? { ...calls, chatExempt: true } : calls };
 }
 
 /** Settings > AI chat mode: administrators only, and only while AI can be used (the service is on) */

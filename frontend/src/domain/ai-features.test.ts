@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { AiStatus } from '../state/ai.ts';
 import {
-  ALL_ON, FEATURE_GROUPS, FEATURE_KEYS, aiControlView, featureLabelKey, itemOn, offLabelKeys, offList, pairedKeys, readFeatures, sameFeatures,
+  ALL_ON, FEATURE_GROUPS, FEATURE_KEYS, aiControlView, featureLabelKey, freeModeIdle, itemOn, offLabelKeys, offList, pairedKeys, readFeatures, sameFeatures,
   withItem, type ControlContext,
 } from './ai-features.ts';
 
@@ -96,4 +96,17 @@ test('administrators follow the global switches, and see nothing while AI+ is no
   assert.equal(aiControlView('chat', false, admin(ready({ features: { generate: false } }))).view, 'ok');
   assert.equal(aiControlView('generate', true, admin(ready({ enabled: false }))).view, 'hidden');
   assert.equal(aiControlView('chat', false, admin({ state: 'loading' })).view, 'hidden');
+});
+
+test('the free mode switch does nothing while AI Chat is off for the user or for everyone, or the AI+ feature is paused', () => {
+  const user = { role: 'user' as const, suspended: false, features: { ...ALL_ON } };
+  assert.equal(freeModeIdle(user, ALL_ON), false);
+  assert.equal(freeModeIdle({ role: 'user', suspended: false }, {}), false, 'missing features count as on');
+  assert.equal(freeModeIdle({ ...user, suspended: true }, ALL_ON), true);
+  assert.equal(freeModeIdle({ ...user, features: { ...ALL_ON, chat: false } }, ALL_ON), true);
+  assert.equal(freeModeIdle({ ...user, features: { ...ALL_ON, hint: false, explain: false } }, ALL_ON), false, 'only AI Chat counts');
+  assert.equal(freeModeIdle(user, { ...ALL_ON, chat: false }), true);
+  // Per-user boxes never limit administrators; the global switch does
+  assert.equal(freeModeIdle({ role: 'admin', suspended: false, features: { ...ALL_ON, chat: false } }, ALL_ON), false);
+  assert.equal(freeModeIdle({ role: 'admin', suspended: false }, { ...ALL_ON, chat: false }), true);
 });

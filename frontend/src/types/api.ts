@@ -696,6 +696,8 @@ export interface AiCalls {
   blocked: AiCallBlock | null;
   /** v1.3: an administrator while "administrators are exempt" is on (counts still sent, no limits) */
   exempt?: true;
+  /** v3.6: AI Chat of this user is in free mode: the caps do not apply to it (they still do to the other features) */
+  chatExempt?: true;
 }
 
 /** `GET /api/ai/status`: what the signed-in user may do with AI right now */
@@ -721,7 +723,7 @@ export interface AiStatusJson {
   keyProblem: boolean;
   /** Administrators only (false for others): a model and the required keys are saved */
   configured: boolean;
-  /** Administrators only (false for others): the free mode is on (every AI answer, in any chat, is a free-mode answer) */
+  /** The free mode is on (every AI Chat answer is a free-mode answer); v3.6: also for a normal user an administrator gave it to */
   freeMode: boolean;
   /** v1.0: the per-user AI request caps and the user's counts; present exactly when `enabled` and the user has the AI+ service */
   calls?: AiCalls;
@@ -836,10 +838,10 @@ export interface AiMessage {
   error: string | null;
   /** The answer reached the model's length limit */
   truncated: boolean;
-  /** administrators only (v1.3 sprint 2): absent for everyone else */
+  /** Administrators, and v3.6 a normal user while in free mode: absent for everyone else */
   model?: string | null;
   createdAt: number;
-  /** Written in the administrator's free mode (the chat draws a divider where it changes) */
+  /** Written in free mode */
   free: boolean;
   /** v0.9 */
   kind?: AiMessageKind;
@@ -957,7 +959,7 @@ export interface AiAdminUserRow {
   calls?: Omit<AiCalls, 'caps'>;
   /** v1.1 (FP-4): the user's feature switches; missing = all on */
   features?: Partial<Record<AiFeatureKey, boolean>>;
-  /** v1.1 (A-OWNER-21): administrator rows only: the AI Chat free mode of that account */
+  /** The AI Chat free mode of that account (v3.6: of every account; before, administrator rows only) */
   freeMode?: boolean;
 }
 

@@ -536,7 +536,7 @@ async fn why_says_off_or_link_when_ai_cannot_be_used() {
 }
 
 #[tokio::test]
-async fn an_admin_switches_the_free_mode_of_administrator_accounts_only() {
+async fn an_admin_switches_the_free_mode_of_any_account() {
     let e = env().await;
     let other = e.t.user("kai", true, true);
     // another administrator: on, shown in its row and in its own status, then off again
@@ -578,7 +578,7 @@ async fn an_admin_switches_the_free_mode_of_administrator_accounts_only() {
         )
         .await;
     assert_eq!(s, 200);
-    // an ordinary account never gets free mode, and its row has no switch
+    // v3.6: an ordinary account too, and its row has the switch
     let (s, v) =
         e.t.post(
             "/api/ai/admin/free",
@@ -586,7 +586,7 @@ async fn an_admin_switches_the_free_mode_of_administrator_accounts_only() {
             json!({"userId": e.user.id, "free": true}),
         )
         .await;
-    assert_eq!((s, v["code"].clone()), (409, json!("ai.freeAdminOnly")));
+    assert_eq!((s, v["user"]["freeMode"].clone()), (200, json!(true)));
     let (_, list) = e.t.get("/api/ai/admin/users", &e.admin).await;
     let row = list["users"]
         .as_array()
@@ -595,7 +595,7 @@ async fn an_admin_switches_the_free_mode_of_administrator_accounts_only() {
         .find(|u| u["id"] == json!(e.user.id))
         .unwrap()
         .clone();
-    assert!(row.get("freeMode").is_none());
+    assert_eq!(row["freeMode"], json!(true));
     // a non-admin caller, an unknown id, extra keys
     let (s, _) =
         e.t.post(

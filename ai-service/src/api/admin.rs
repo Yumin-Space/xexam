@@ -621,18 +621,16 @@ fn admin_row(
         "tokensIn": c.tokens_in,
         "tokensOut": c.tokens_out,
         "features": features,
+        "freeMode": free,
     });
-    // A-OWNER-21: an administrator row carries its free mode (the switch in AI settings > AI+ users)
-    if let (true, Some(m)) = (u.role == "admin", row.as_object_mut()) {
-        m.insert("freeMode".into(), Value::Bool(free));
-    }
     if let (Some(st), Some(m)) = (calls, row.as_object_mut()) {
         m.insert("calls".into(), super::user::calls_json(st, None));
     }
     row
 }
 
-/// The usage counts of a user and whether the user's AI+ function is suspended (never for administrators).
+/// The usage counts of a user, whether the user's AI+ function is suspended (never for administrators), the switched-off
+/// features and the effective free mode.
 fn counts_and_suspended(
     app: &AppState,
     u: &BackendUser,
@@ -641,7 +639,7 @@ fn counts_and_suspended(
         let counts = stats::user_counts(c, u.id)?;
         let on = u.role == "admin" || data::function_enabled(c, u.id)?;
         let off = data::features_off(c, u.id)?;
-        let free = u.role == "admin" && data::free_mode(c, u.id)?;
+        let free = data::free_mode(c, u.id, u.role == "admin")?;
         Ok((counts, !on, off, free))
     })
 }
@@ -856,9 +854,9 @@ pub async fn set_features(ctx: Ctx) -> Answer {
     ok(json!({ "user": admin_row(&u, &counts, suspended, off, free, None) }))
 }
 
-/// `POST /api/ai/admin/free`, body `{"userId": N, "free": bool}` (A-OWNER-21): an administrator switches the AI Chat free
-/// mode of any administrator account (its own included); refused for an ordinary account (409 `ai.freeAdminOnly`, free
-/// mode stays an administrator state). Written with its audit line only when the value changed.
+/// `POST /api/ai/admin/free`, body `{"userId": N, "free": bool}` (A-OWNER-21, v3.6): an administrator switches the AI Chat
+/// free mode of any account, administrators (its own included) and normal users alike. The audit line is written only
+/// when the effective value changed.
 pub async fn set_free(ctx: Ctx) -> Answer {
     only_keys(&ctx.body, &["userId", "free"])?;
     let id = body_id(&ctx.body, "userId")?.ok_or_else(ApiError::bad_request)?;
@@ -876,9 +874,6 @@ pub async fn set_free(ctx: Ctx) -> Answer {
     let Some(u) = found.into_iter().find(|u| u.id == id) else {
         return Err(ApiError::not_found());
     };
-    if u.role != "admin" {
-        return Err(ApiError::free_admin_only());
-    }
     if let Some((stamp, _)) = app.0.store.read(|c| data::user_row(c, id))? {
         if stamp != u.stamp {
             app.0.purge_user(id).await;
@@ -893,7 +888,15 @@ pub async fn set_free(ctx: Ctx) -> Answer {
         .0
         .store
         .write(|tx| -> rusqlite::Result<Option<String>> {
-            let was = data::set_free_mode_of(tx, id, &u.stamp, &u.username, free, now)?;
+            let was = data::set_free_mode_of(
+                tx,
+                id,
+                &u.stamp,
+                &u.username,
+                u.role == "admin",
+                free,
+                now,
+            )?;
             if was == free {
                 return Ok(None);
             }

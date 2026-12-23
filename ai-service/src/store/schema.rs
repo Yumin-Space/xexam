@@ -100,8 +100,9 @@ pub const V2_COLUMNS: [(&str, &str, &str); 4] = [
         "function_enabled",
         "function_enabled INTEGER NOT NULL DEFAULT 1",
     ),
-    // 1 = the administrator's free mode is on (a state of the user, not of a chat): every answer of that user, in any
-    // chat, uses no study-assistant prompt and no memories. Only read for administrators.
+    // 1 = the administrator's free mode is on, 2 = granted to a normal user by an administrator (v3.6). A state of the
+    // user, not of a chat: every answer of that user, in any chat, uses no study-assistant prompt and no memories. A 1
+    // only counts for administrators.
     ("users", "free_mode", "free_mode INTEGER NOT NULL DEFAULT 0"),
     // 1 = the message was written (and, for an answer, generated) in free mode. The whole (shortened) history is sent in
     // both modes; when it holds messages of the other mode, one line at the end of the system prompt names the current
@@ -669,7 +670,8 @@ pub const V6_MIGRATE: &str = "UPDATE limits SET
 
 /// Table and indexes added by AI schema 5 (all `IF NOT EXISTS`; run after `V5_COLUMNS`). `gen_calls` holds the model
 /// calls of generation and import jobs and never a `usage` row, so the per-user call caps (which read `usage`) cannot
-/// see them (import and generation are outside the caps, A-OWNER-56).
+/// see them (import and generation are outside the caps, A-OWNER-56). Retried assessments (`assess`) and free-mode
+/// chats (`free`, v3.6) are kept here too, without a task, for the same reason.
 pub const V5_TABLES: &str = "
 CREATE TABLE IF NOT EXISTS gen_calls (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,

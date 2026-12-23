@@ -3,8 +3,10 @@
 //! their own data; writing needs `AiUser`.
 //!
 //! send / regenerate / edit / retry / suggest carry the reply language (`lang`, the Settings language). Free mode is a state of the
-//! administrator (`POST /api/ai/free`, `freeMode` in the status): while it is on, every send / retry in any chat uses the
-//! language line alone as its system prompt and no memories.
+//! user (`freeMode` in the status), switched by administrators only: their own with `POST /api/ai/free`, anyone's with
+//! `POST /api/ai/admin/free`. While it is on, every send / retry in any chat uses the language line alone as its system
+//! prompt and no memories, and is outside the per-user call caps and the daily token budget. The model and strength
+//! menus of free mode stay with administrators; a normal user in free mode only sees the model name of an answer.
 use super::{
     body_id, id_or_all, ok, only_keys, query_id, require_ai_access, require_ai_user, Answer, Ctx,
 };
@@ -41,6 +43,7 @@ pub async fn status(ctx: Ctx) -> Answer {
         .map_or(Value::Null, |(c, m)| json!({"chatId": c, "messageId": m}));
     let l = app.limits();
     let admin = who.is_admin();
+    let free = free_mode_of(app, who)?;
     // The per-user call counts: only for a user who has the AI+ service while AI is on (paused or not)
     let calls = if eff && who.ai_allowed {
         let st = call_states(app, &[who.id], unix_now())?.remove(&who.id);
@@ -68,7 +71,7 @@ pub async fn status(ctx: Ctx) -> Answer {
         "memoryTokens": l.memory_tokens,
         "keyProblem": admin && snap.key_problem.is_some(),
         "configured": admin && app.configured(),
-        "freeMode": admin && free_mode_of(app, who)?,
+        "freeMode": free,
     });
     if let (Some(mut c), Some(m)) = (calls, answer.as_object_mut()) {
         // An administrator is exempt from the per-user caps while `callsAdminsExempt` is 1 (counts are still sent)
@@ -76,6 +79,10 @@ pub async fn status(ctx: Ctx) -> Answer {
             if let Some(o) = c.as_object_mut() {
                 o.insert("exempt".into(), Value::Bool(true));
             }
+        }
+        // AI Chat in free mode is outside the caps (the numbers are about the other features)
+        if let (true, Some(o)) = (free, c.as_object_mut()) {
+            o.insert("chatExempt".into(), Value::Bool(true));
         }
         m.insert("calls".into(), c);
     }
@@ -232,8 +239,8 @@ pub(super) fn chat_json(app: &crate::app::App, admin: bool, chat: &data::ChatRow
 }
 
 /// The messages of a path: today's fields, `parentId`, `versions` (only when there are 2 or more) and, for administrators,
-/// `connection` (the name; `null` before v1.3). Non-administrators get neither `model` nor `connection`
-/// (`hide::for_viewer` in `chat_view`).
+/// `connection` (the name; `null` before v1.3). Non-administrators get no `connection`, and `model` in free mode only
+/// (`hide::for_chat` in `chat_view`).
 pub(super) fn messages_json(
     msgs: &[data::MessageRow],
     versions: &HashMap<i64, Vec<i64>>,
@@ -264,10 +271,12 @@ pub(super) fn put_reasoning(o: &mut serde_json::Map<String, Value>, m: &data::Me
     o.insert("reasoningTruncated".into(), json!(m.reasoning_truncated));
 }
 
-/// `{"chat": …, "messages": […]}` of a path (the chat read and the branch switch).
+/// `{"chat": …, "messages": […]}` of a path (the chat read and the branch switch). `free` = the caller is in free mode now:
+/// it decides about the names of every answer, older ones too.
 fn chat_view(
     app: &crate::app::App,
     admin: bool,
+    free: bool,
     chat: &data::ChatRow,
     path: &[data::MessageRow],
     versions: &HashMap<i64, Vec<i64>>,
@@ -276,28 +285,42 @@ fn chat_view(
         "chat": chat_json(app, admin, chat),
         "messages": messages_json(path, versions, admin),
     });
-    super::hide::for_viewer(admin, &mut v);
+    super::hide::for_chat(admin, free, &mut v);
     v
 }
 
-/// A chat of the caller with its viewed path and the versions on it, read in one transaction.
-type ChatPath = (data::ChatRow, Vec<data::MessageRow>, HashMap<i64, Vec<i64>>);
+/// A chat of the caller with its viewed path, the versions on it and the caller's free mode, read in one transaction.
+type ChatPath = (
+    data::ChatRow,
+    Vec<data::MessageRow>,
+    HashMap<i64, Vec<i64>>,
+    bool,
+);
 
 pub async fn chat(ctx: Ctx) -> Answer {
     let app = &ctx.app.0;
     let id = query_id(ctx.query.as_deref(), "id")?;
+    let who = &ctx.who;
     let found: Option<ChatPath> = app.store.read(|c| {
-        let Some(chat) = data::chat(c, ctx.who.id, id)? else {
+        let Some(chat) = data::chat(c, who.id, id)? else {
             return Ok(None);
         };
         let path = data::path(c, id, None)?;
         let versions = data::versions(c, id, &path)?;
-        Ok(Some((chat, path, versions)))
+        let free = data::free_mode(c, who.id, who.is_admin())?;
+        Ok(Some((chat, path, versions, free)))
     })?;
-    let Some((chat, path, versions)) = found else {
+    let Some((chat, path, versions, free)) = found else {
         return Err(ApiError::not_found());
     };
-    ok(chat_view(app, ctx.who.is_admin(), &chat, &path, &versions))
+    ok(chat_view(
+        app,
+        ctx.who.is_admin(),
+        free,
+        &chat,
+        &path,
+        &versions,
+    ))
 }
 
 /// The SSE body: frames from the generation, a `: keep-alive` comment when nothing was sent for a while.
@@ -335,7 +358,7 @@ struct Prepared {
     new_chat: bool,
     /// The chat's kind (`chat` for a new one), sent in the `start` frame
     chat_kind: String,
-    /// The administrator's free mode was on when the message was sent (no study-assistant prompt, no memories)
+    /// Free mode was on when the request came in (no study-assistant prompt, no memories)
     free: bool,
     /// The user message the answer follows (the new one for send / edit, the question for a regenerate)
     user_msg: i64,
@@ -450,10 +473,17 @@ fn ensure_usable(app: &crate::app::App, p: &Pick) -> Result<(), ApiError> {
     }
 }
 
-/// Free mode is a state of the administrator, not of a chat: while it is on, every answer in any chat (old or new) uses
-/// only the language line and no memories. Never for a plain user, whatever is stored.
+/// Free mode is a state of the user, not of a chat: while it is on, every answer in any chat (old or new) uses only the
+/// language line and no memories. A plain user has it only when an administrator granted it.
 fn free_mode_of(app: &crate::app::App, who: &Identity) -> Result<bool, ApiError> {
-    Ok(who.is_admin() && app.store.read(|c| data::free_mode(c, who.id))?)
+    Ok(app
+        .store
+        .read(|c| data::free_mode(c, who.id, who.is_admin()))?)
+}
+
+/// The model and strength menus: administrators in free mode only, never a plain user in free mode.
+fn may_pick(who: &Identity, free: bool) -> bool {
+    who.is_admin() && free
 }
 
 /// The memories for the system prompt; none in free mode (not even read).
@@ -497,6 +527,8 @@ pub(super) struct Launch {
     pub chat: i64,
     pub answer: i64,
     pub start: Value,
+    /// An AI Chat answer in free mode: a normal user gets its model name in the `start` frame
+    pub free: bool,
     pub system: String,
     pub history: Vec<provider::Turn>,
     pub guard: Option<crate::study::guard::HintGuard>,
@@ -563,7 +595,7 @@ pub(super) fn launch(
     slot.set_target(l.chat, l.answer);
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let mut start = l.start;
-    super::hide::for_viewer(ctx.who.is_admin(), &mut start);
+    super::hide::for_chat(ctx.who.is_admin(), l.free, &mut start);
     let _ = tx.send(Frame {
         event: "start",
         data: start,
@@ -671,6 +703,7 @@ fn start_stream(
         chat: p.chat,
         answer: p.answer,
         start,
+        free: p.free,
         system,
         history: p.history,
         guard: None,
@@ -680,18 +713,19 @@ fn start_stream(
     launch(ctx, route, target, slot, permit, l)
 }
 
-/// Takes the caller's places (`App::take_places`) as the registry slot and the gate permit.
+/// Takes the caller's places (`App::take_places_pick`) as the registry slot and the gate permit.
 pub(super) fn take_places(
     ctx: &Ctx,
     kind: Kind,
     chat: Option<i64>,
     feature: crate::features::Feature,
     pick: Option<&Pick>,
+    free: bool,
 ) -> Result<(chat::Slot, chat::GatePermit), ApiError> {
     let p = ctx
         .app
         .0
-        .take_places_pick(&ctx.who, kind, chat, feature, pick)?;
+        .take_places_pick(&ctx.who, kind, chat, feature, pick, free)?;
     Ok((p.slot, p.permit))
 }
 
@@ -742,18 +776,19 @@ struct Core {
     switched: bool,
 }
 
-/// Everything one write transaction of send / regenerate / edit does (rules of routes.md 3.2).
+/// Everything one write transaction of send / regenerate / edit does (rules of routes.md 3.2). `free` is the mode the
+/// request was admitted with; it is not read again here.
 fn prepare(
     tx: &rusqlite::Connection,
     who: &Identity,
     req: &Req,
+    free: bool,
     route: &crate::route::Route,
     limits: &crate::limits::Limits,
     now: i64,
 ) -> Result<Prepared, ApiError> {
     let budget = limits.history_budget();
     data::ensure_user(tx, who, now)?;
-    let free = who.is_admin() && data::free_mode(tx, who.id)?;
     let model = route.model.as_str();
     let connection = route.connection_name.as_str();
     let (chat, title, new_chat, chat_kind, stored) = match req.chat {
@@ -949,14 +984,17 @@ async fn generate(ctx: Ctx, req: Req) -> Answer {
         }
         None => (None, None),
     };
-    // The model menu exists in free mode only: outside it a named model is refused and a stored pick is not used
+    // Read once per request: the caps, the prompt, the stored flag and the usage row all follow this value, also when an
+    // administrator switches the mode in the same moment
     let free = free_mode_of(app, who)?;
-    if matches!(&req.pick, Some(Some(_))) && !free {
+    // The model menu exists for administrators in free mode only: else a named model is refused and a stored pick is not used
+    let picks = may_pick(who, free);
+    if matches!(&req.pick, Some(Some(_))) && !picks {
         return Err(ApiError::bad_model());
     }
     let wanted: Option<Pick> = match &req.pick {
         Some(p) => p.clone(),
-        None if free => stored.map(|(connection_id, model)| Pick {
+        None if picks => stored.map(|(connection_id, model)| Pick {
             connection_id,
             model,
         }),
@@ -967,12 +1005,12 @@ async fn generate(ctx: Ctx, req: Req) -> Answer {
     }
     // The strength level follows the same gate as the model menu; a stored level that does not fit the route's family
     // is ignored by the resolver
-    if matches!(&req.effort, Some(Some(_))) && !free {
+    if matches!(&req.effort, Some(Some(_))) && !picks {
         return Err(ApiError::bad_request());
     }
     let level: Option<String> = match &req.effort {
         Some(e) => e.clone(),
-        None if free => stored_effort,
+        None if picks => stored_effort,
         None => None,
     };
     let route = app.route_with(Slot::Chat, wanted.as_ref(), level.as_deref())?;
@@ -982,12 +1020,19 @@ async fn generate(ctx: Ctx, req: Req) -> Answer {
         }
     }
     let target = app.target(&route)?;
-    let (slot, permit) = take_places(&ctx, Kind::Chat, req.chat, Feature::Chat, wanted.as_ref())?;
+    let (slot, permit) = take_places(
+        &ctx,
+        Kind::Chat,
+        req.chat,
+        Feature::Chat,
+        wanted.as_ref(),
+        free,
+    )?;
     let limits = app.limits();
     let now = unix_now();
     let p = app
         .store
-        .write(|tx| prepare(tx, who, &req, &route, &limits, now))?;
+        .write(|tx| prepare(tx, who, &req, free, &route, &limits, now))?;
     start_stream(&ctx, &route, target, slot, permit, p, req.lang)
 }
 
@@ -1000,7 +1045,7 @@ pub async fn send(ctx: Ctx) -> Answer {
         None | Some(Value::Null) => None,
         Some(_) => body_id(&ctx.body, "chatId")?,
     };
-    // A `free` in the body is ignored: free mode is a state of the user (`POST /api/ai/free`), read in `prepare`
+    // A `free` in the body is ignored: free mode is a state of the user (`freeMode` in the status), read in `generate`
     let req = Req {
         mode: Mode::Send,
         chat,
@@ -1070,7 +1115,7 @@ pub async fn branch(ctx: Ctx) -> Answer {
     let msg = body_id(&ctx.body, "messageId")?.ok_or_else(ApiError::bad_request)?;
     let app = &ctx.app.0;
     let user = ctx.who.id;
-    let (chat, path, versions) = app.store.write(|tx| -> Result<ChatPath, ApiError> {
+    let (chat, path, versions, free) = app.store.write(|tx| -> Result<ChatPath, ApiError> {
         data::chat(tx, user, chat_id)?.ok_or_else(ApiError::not_found)?;
         if !message_in_chat(tx, chat_id, msg)? {
             return Err(ApiError::not_found());
@@ -1083,9 +1128,17 @@ pub async fn branch(ctx: Ctx) -> Answer {
         let chat = data::chat(tx, user, chat_id)?.ok_or_else(ApiError::not_found)?;
         let path = data::path(tx, chat_id, None)?;
         let versions = data::versions(tx, chat_id, &path)?;
-        Ok((chat, path, versions))
+        let free = data::free_mode(tx, user, ctx.who.is_admin())?;
+        Ok((chat, path, versions, free))
     })?;
-    ok(chat_view(app, ctx.who.is_admin(), &chat, &path, &versions))
+    ok(chat_view(
+        app,
+        ctx.who.is_admin(),
+        free,
+        &chat,
+        &path,
+        &versions,
+    ))
 }
 
 /// `{chatId, model: {connectionId, model} | null, effort?: string | null}`: an administrator's model and strength pick of
@@ -1100,15 +1153,15 @@ pub async fn chat_model(ctx: Ctx) -> Answer {
     let pick = Pick::from_json(ctx.body.get("model").ok_or_else(ApiError::bad_request)?)?;
     let effort = effort_of(&ctx.body, true)?;
     let app = &ctx.app.0;
-    let free = free_mode_of(app, &ctx.who)?;
+    let picks = may_pick(&ctx.who, free_mode_of(app, &ctx.who)?);
     if let Some(p) = &pick {
-        if !free {
+        if !picks {
             return Err(ApiError::bad_model());
         }
         ensure_usable(app, p)?;
     }
     if let Some(Some(level)) = &effort {
-        if !free {
+        if !picks {
             return Err(ApiError::bad_request());
         }
         let route = app.route(Slot::Chat, pick.as_ref())?;
@@ -1147,7 +1200,7 @@ pub async fn stop(ctx: Ctx) -> Answer {
     ok(json!({"ok": true, "stopped": stopped}))
 }
 
-/// `{"free": bool}`: the administrator's free mode (administrators only, checked by the route table). It applies to every
+/// `{"free": bool}`: the administrator's own free mode (administrators only, checked by the route table). It applies to every
 /// message from now on, in any chat. Answers `{"free": bool}`.
 pub async fn set_free_mode(ctx: Ctx) -> Answer {
     only_keys(&ctx.body, &["free"])?;
@@ -1282,7 +1335,7 @@ pub async fn memory_suggest(ctx: Ctx) -> Answer {
         return Err(ApiError::not_found());
     };
     let target = app.target(&route)?;
-    let (slot, permit) = take_places(&ctx, Kind::Suggest, None, Feature::Chat, None)?;
+    let (slot, permit) = take_places(&ctx, Kind::Suggest, None, Feature::Chat, None, false)?;
     let turns = [provider::Turn {
         role: Role::User,
         content: cut_chars(&text, prompt::SUGGEST_INPUT_CHARS),

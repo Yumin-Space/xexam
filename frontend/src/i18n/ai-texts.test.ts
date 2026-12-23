@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import ai from './catalog/ai.ts';
 import aiplus from './catalog/aiplus.ts';
+import settings from './catalog/settings.ts';
 import users from './catalog/users.ts';
 import { ApiError } from '../api/client.ts';
 import { aiCodeText, errorText, knownAiCode, studyErrorText } from './errors.ts';
@@ -30,6 +31,22 @@ test('the tips of Select all / Deselect all quote "Include banks imported later"
   // the removed helper texts are gone
   for (const key of ['users.field.banksHint', 'users.field.manager', 'users.field.managerHint', 'users.field.managerAdmin', 'users.banks.body']) {
     assert.ok(!(key in users.en), key);
+  }
+});
+
+test('v3.6: free mode texts say that the chat is not limited and who changes it; Settings promises no switch', () => {
+  assert.equal(ai.zh['ai.set.free'], '自由模式');
+  const words = { en: ['not limited', 'Only administrators', 'no request limit'], zh: ['不受限制', '只有管理员', '不限次数'], ja: ['制限はありません', '管理者だけ', '回数制限がなく'] } as const;
+  const sees = { en: 'sees the model name but cannot choose', zh: '能看到模型名称，但不能选择', ja: 'モデル名が表示されますが' } as const;
+  for (const lang of ['en', 'zh', 'ja'] as const) {
+    for (const key of ['ai.set.free.tip', 'ai.set.free.tipUser'] as const) {
+      assert.ok(ai[lang][key].includes(words[lang][0]), `${lang} ${key}`);
+      assert.ok(ai[lang][key].includes(words[lang][1]), `${lang} ${key}`);
+    }
+    assert.ok(ai[lang]['ai.set.free.tipUser'].includes(sees[lang]), lang);
+    assert.ok(!ai[lang]['ai.set.free.tip'].includes(sees[lang]), `${lang}: an administrator can choose`);
+    assert.ok(ai[lang]['ai.set.free.note'].includes(words[lang][2]), lang);
+    assert.ok(!Object.keys(settings[lang]).some((k) => k.startsWith('settings.aiMode')), lang);
   }
 });
 

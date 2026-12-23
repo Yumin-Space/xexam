@@ -1165,6 +1165,7 @@ impl App {
     /// and the feature is allowed (a switch-off or a suspension in between would otherwise miss this call: both stop only
     /// the calls that already hold a place), then the per-user caps (not for an administrator while `callsAdminsExempt`
     /// is 1) and the site-wide daily token budget (not for administrators). Usage rows are written for everyone.
+    /// AI Chat in free mode is refused by none of these (`take_places_pick`).
     pub fn take_places(
         &self,
         who: &Identity,
@@ -1172,10 +1173,12 @@ impl App {
         chat: Option<i64>,
         feature: Feature,
     ) -> Result<Places, ApiError> {
-        self.take_places_pick(who, kind, chat, feature, None)
+        self.take_places_pick(who, kind, chat, feature, None, false)
     }
 
-    /// `take_places` for a call that routes through `pick`.
+    /// `take_places` for a call that routes through `pick`. `free` = an AI Chat call in free mode: neither the per-user
+    /// caps nor the daily token budget refuse it, and it does not use up the caps of the user's other calls; the user's
+    /// place, the global place, a suspension and the feature switches apply as always.
     pub fn take_places_pick(
         &self,
         who: &Identity,
@@ -1183,20 +1186,25 @@ impl App {
         chat: Option<i64>,
         feature: Feature,
         pick: Option<&Pick>,
+        free: bool,
     ) -> Result<Places, ApiError> {
         let l = self.limits();
         let slot = self
             .registry
-            .reserve(
+            .reserve_as(
                 who.id,
                 kind,
                 chat,
                 crate::limits::Limits::usize_of(l.per_user_running),
+                free,
             )
             .ok_or_else(ApiError::busy)?;
         slot.set_feature(feature.bit());
         let permit = self.gate.try_acquire().ok_or_else(ApiError::server_busy)?;
         self.admit_pick(who, feature, pick)?;
+        if free {
+            return Ok(Places { slot, permit });
+        }
         let now = crate::util::unix_now();
         // The per-user caps on model calls. The registry is read inside the same store read as the usage rows (lock order
         // store -> registry), and only the entries reserved before this one count.

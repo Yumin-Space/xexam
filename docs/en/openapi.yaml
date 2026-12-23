@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Xexam API
-  version: "3.5"
+  version: "3.6"
   description: |
     The REST API of Xexam. The endpoints that existed in the legacy Python implementation behave as it did, and the Rust
     backend stays consistent with it (172 golden responses compared item by item, see tests/baseline/). The intentional
@@ -1209,7 +1209,7 @@ paths:
         else was sent. The answer goes on, and is saved, when the client disconnects. Nginx: 20 starts a minute per session
         (burst 10), read timeout 600 s, no buffering.
 
-        (Round 2) The mode of the answer is not in the request: it is the administrator's free mode (`POST /api/ai/free`) at the
+        (Round 2) The mode of the answer is not in the request: it is the user's free mode (`freeMode` in the status) at the
         moment of the request, and it applies to every chat, old or new. The system prompt is the study-assistant text with the
         date, the user's memories and the reply-language line (last); in free mode it is the language line alone and no memory is
         read. After a switch (the history sent holds messages of the other mode) one short mode line follows the language line.
@@ -1223,7 +1223,11 @@ paths:
 
         (v2.1, changed in v2.2) Thinking strength: see POST /api/ai/admin/models/effort for the effective-strength rule (Default sends nothing). In
         free mode an administrator may send `effort` (also on /api/ai/regenerate and /api/ai/edit); the chat's stored level
-        (`pickEffort`) is used when it is absent. Other users may send only `null` (accepted, no effect); the slot's strength applies.
+        (`pickEffort`) is used when it is absent. Other users, also in free mode, may send only `null` (accepted, no effect); the slot's strength applies.
+
+        (v3.6) In free mode the answer is outside the per-user request caps and the daily token budget (never 429 `ai.callLimit`
+        or `ai.budget`), and a normal user gets the model name (`model` in the `start` event). Also on /api/ai/retry,
+        /api/ai/regenerate and /api/ai/edit.
       requestBody:
         required: true
         content:
@@ -1242,7 +1246,7 @@ paths:
                 free:
                   description: |
                     Accepted for old clients and **ignored** whatever its value (no error, no effect): a chat has no mode, and the
-                    mode of an answer is the administrator's free mode (`POST /api/ai/free`, `freeMode` in the status).
+                    mode of an answer is the user's free mode (`freeMode` in the status), switched by administrators only.
                   deprecated: true
                 effort:
                   type: string
@@ -1301,14 +1305,14 @@ paths:
       summary: "(v0.8, round 2) Turn your own free mode on or off (administrators only; applies from the next message in any chat)"
       x-access: AiAdmin
       description: |
-        Free mode is a state of the administrator, not of a chat. It is stored per user in ai-service's database
-        (`users.free_mode`), so it survives reloads, other browsers and restarts, and `freeMode` in /api/ai/status reports it
-        (always false for a plain user, whatever is stored). While it is on, every send / retry of that administrator, in any
+        Free mode is a state of the user, not of a chat; only administrators switch it (this route: their own; any account:
+        /api/ai/admin/free). It is stored per user in ai-service's database (`users.free_mode`), so it survives reloads, other
+        browsers and restarts, and `freeMode` in /api/ai/status reports it. While it is on, every send / retry of that user, in any
         chat, is answered in free mode: the system prompt is the reply-language line alone, with no study-assistant instructions,
         no date and no memories. While it is off, every message is answered normally. An answer already being written keeps the
         mode it started in. Every message records its mode (`AiMessage.free`, `start.free`). Free mode lifts only Xexam's own
         study-assistant role, never the provider's safety rules. Works while AI is off. Safe to repeat. AI Chat has no switch for
-        it; the choice is in Settings (「AI 对话模式」, administrators who can use AI), and AI Chat shows a green tag
+        it; the switch is on the user's row in AI settings (「AI+ 用户」), and AI Chat shows a green tag
         「自由模式」 beside its title while it is on.
       requestBody:
         required: true
@@ -2107,13 +2111,37 @@ paths:
   /api/ai/admin/free:
     post:
       tags: [ai-admin]
-      summary: "(v1.1) Free mode for an administrator account (a non-administrator target: 409 ai.freeAdminOnly)"
+      summary: "(v1.1) Switch the free mode of an account (v3.6: of every account; before, administrators only)"
       x-access: AiAdmin
+      description: |
+        The only way a normal user gets free mode; off by default. A normal user in free mode sees the model name of an AI Chat
+        answer and cannot choose the API, the model or the thinking strength. Works while AI is off. Safe to repeat.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userId, free]
+              additionalProperties: false
+              properties:
+                userId: { type: integer, minimum: 1 }
+                free: { type: boolean }
       responses:
-        "200": { description: OK }
+        "200":
+          description: The user's row after the change
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user]
+                properties:
+                  user: { $ref: "#/components/schemas/AiAdminUserRow" }
+        "400": { $ref: "#/components/responses/AiError" }
         "401": { $ref: "#/components/responses/AiSignIn" }
         "403": { $ref: "#/components/responses/AiForbidden" }
-        "409": { description: "ai.freeAdminOnly" }
+        "404": { $ref: "#/components/responses/AiNotFound" }
+        "503": { $ref: "#/components/responses/AiBackendDown" }
   /api/ai/admin/geo:
     get:
       tags: [ai-admin]
@@ -5245,7 +5273,7 @@ components:
         memoryTokens: { type: integer, example: 200, description: "(v1.1) Estimated tokens per memory; 200 by default since v1.3 (1000 in v1.1 and v1.2, 200 characters in v1.0)" }
         keyProblem: { type: boolean, description: "Administrators only: the saved keys cannot be used (false for others)" }
         configured: { type: boolean, description: "Administrators only: a model and the needed keys are saved (false for others)" }
-        freeMode: { type: boolean, description: "(v0.8, round 2) Administrators only: your free mode is on (always false for a plain user, whatever is stored). Set with POST /api/ai/free; it applies to every message in any chat from the next one" }
+        freeMode: { type: boolean, description: "(v0.8, round 2) Your free mode is on (v3.6: also for a normal user an administrator gave it to). Switched by administrators only (POST /api/ai/free, POST /api/ai/admin/free); it applies to every message in any chat from the next one" }
         calls:
           type: object
           description: "(v1.0) Your counted AI calls (section 5.6 of api.md). Present only when AI+ is available to you (paused or not); absent otherwise"
@@ -5274,6 +5302,7 @@ components:
                 cap: { type: string, enum: [minute, hour, day] }
                 limit: { type: integer }
                 retryAt: { type: integer }
+            chatExempt: { type: boolean, description: "(v3.6) Present and true while your free mode is on: the caps do not apply to your AI Chat, only to the other features" }
     AiChatSummary:
       type: object
       required: [id, title, createdAt, updatedAt, messageCount, running]
@@ -5296,12 +5325,12 @@ components:
         status: { type: string, enum: [streaming, done, stopped, error] }
         error: { type: string, nullable: true, description: "An ai.* code when status is error" }
         truncated: { type: boolean, description: "The model stopped at its length limit" }
-        model: { type: string, nullable: true, description: "(v1.3) Administrators only: the key is absent for everyone else (a non-administrator never learns which AI answers; the same holds for `connection`)" }
+        model: { type: string, nullable: true, description: "(v1.3) Administrators only: the key is absent for everyone else (the same holds for `connection`). (v3.6) A normal user in free mode gets `model`, for every answer of the chat, and never `connection`" }
         createdAt: { type: integer, description: Unix seconds }
         reasoning: { type: string, nullable: true, description: "(v1.3) The model's reasoning of an AI Chat answer (plain text, trimmed, at most 32 KiB, the head kept; never HTML). null for user messages, study answers and answers written before v1.3. While an answer is written: the part flushed so far. Never sent back to the model" }
         reasoningMs: { type: integer, nullable: true, description: "(v1.3) Milliseconds from the first reasoning to the first answer text (or the end); null without reasoning and while it still runs" }
         reasoningTruncated: { type: boolean, description: "(v1.3) The reasoning was cut at the 32 KiB cap" }
-        free: { type: boolean, description: "(v0.8, round 2) The mode this message was written (or, for an answer, generated) in: true = the administrator's free mode. Every message records its mode; the chat itself has none" }
+        free: { type: boolean, description: "(v0.8, round 2) The mode this message was written (or, for an answer, generated) in: true = free mode. Every message records its mode; the chat itself has none" }
         kind: { type: string, enum: [chat, hint, explain, summary], description: "(v0.9) 'chat' for AI Chat; both messages of a study pair carry the kind of the pair" }
         questionId: { type: string, nullable: true, description: "(v0.9) Hints and analyses; null otherwise" }
         questionNo: { type: integer, nullable: true, description: "(v0.9) The question number the user saw" }
@@ -5511,6 +5540,7 @@ components:
         lastUsedAt: { type: integer, nullable: true, description: "The last AI call of the user; since v3.5 bank generation and file import included" }
         tokensIn: { type: integer, description: "All time, every AI call of the user; since v3.5 bank generation and file import included" }
         tokensOut: { type: integer, description: "All time, like tokensIn" }
+        freeMode: { type: boolean, description: "The user's AI Chat is in free mode (v3.6: in every row; before, only in the rows of administrators)" }
         calls:
           type: object
           description: "(v1.0) The counted calls now (section 5.6); the same shape as in AiStatus, without caps"
@@ -5554,12 +5584,12 @@ components:
         callsPerHour: { type: integer, minimum: 1, maximum: 2000, default: 20, description: "(v1.0) Calls per rolling hour; at least callsPerMinute" }
         callsPerDay: { type: integer, minimum: 1, maximum: 20000, default: 100, description: "(v1.0) Calls since 0:00 in the server time zone; at least callsPerHour" }
         replyMaxTokens: { type: integer, minimum: 1, maximum: 250000, default: 3000, description: "(v1.1) Longest answer in tokens, sent unchanged as max_tokens (section 5.6)" }
-        callsAdminsExempt: { type: integer, minimum: 0, maximum: 1, default: 1, description: "(v1.3) 1 = administrators are not limited by the per-user call caps; their calls are still recorded" }
+        callsAdminsExempt: { type: integer, minimum: 0, maximum: 1, default: 1, description: "(v1.3) 1 = administrators are not limited by the per-user call caps; their calls are still recorded. (v3.6) AI Chat in free mode is never limited by them" }
         studyShare: { type: integer, minimum: 0, maximum: 1, default: 1, description: "(v1.3) 1 = a finished hint or analysis is stored once and shared between users" }
         studyShareDays: { type: integer, minimum: 7, maximum: 3650, default: 180, description: "(v1.3) Days an unused shared answer is kept" }
         genMaxChunks: { type: integer, minimum: 1, maximum: 50, default: 8, description: "(v1.3) Most parts a source too big for one prompt may be split into" }
         summaryMaxItems: { type: integer, minimum: 10, maximum: 70, default: 40, description: "(v1.3) Most wrong answers one AI summary reads" }
-        dailyTokenBudget: { type: integer, minimum: 0, maximum: 100000000, default: 0, description: "(v1.3) Site-wide tokens per day for normal users (input plus output); 0 = off" }
+        dailyTokenBudget: { type: integer, minimum: 0, maximum: 100000000, default: 0, description: "(v1.3) Site-wide tokens per day for normal users (input plus output); 0 = off. (v3.6) AI Chat in free mode is not refused by it, its tokens count" }
         paceOn: { type: integer, minimum: 0, maximum: 1, default: 1, description: "(v1.9) 1 = send AI generation and import calls evenly within paceRpm and paceTpm (the values are used exactly as entered: one call every 60 / paceRpm s over a sliding 60 s; paces AI generation and AI import only)" }
         paceRpm: { type: integer, minimum: 1, maximum: 10000, default: 13, description: "(v1.9) Provider requests per minute" }
         paceTpm: { type: integer, minimum: 1000, maximum: 100000000, default: 230000, description: "(v1.9) Provider tokens per minute (input plus output; default 240000 before v2.2)" }
@@ -5588,10 +5618,10 @@ components:
         chatTitle: { type: string }
         userMessageId: { type: integer }
         assistantMessageId: { type: integer }
-        model: { type: string, description: "(v1.3) Administrators only: absent for everyone else, like `connection` and `modelFallback`" }
+        model: { type: string, description: "(v1.3) Administrators only: absent for everyone else, like `connection` and `modelFallback`. (v3.6) A normal user in free mode gets it in AI Chat (not on the study routes)" }
         newChat: { type: boolean }
         retry: { type: boolean }
-        free: { type: boolean, description: "(v0.8, round 2) The mode this answer is written in: the administrator's free mode when the question was sent (a retry: when it was retried). A chat has no mode. Always false on the study routes" }
+        free: { type: boolean, description: "(v0.8, round 2) The mode this answer is written in: the user's free mode when the question was sent (a retry: when it was retried). A chat has no mode. Always false on the study routes" }
         chatKind: { type: string, enum: [chat, practice, exam, summary], description: "(v0.9) The kind of the chat; 'chat' for a new AI Chat chat" }
         kind: { type: string, enum: [hint, explain, summary], description: "(v0.9) Study routes only: the kind of the answer. The keys from here on are only on the study routes (/api/ai/study/ask, /api/ai/summary/ask)" }
         questionId: { type: string, nullable: true, description: "(v0.9) Study routes only; null for a summary" }

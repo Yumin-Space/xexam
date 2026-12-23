@@ -8,7 +8,6 @@ export default defineCatalog({
     'settings.title': 'Settings',
     'settings.lead.tipBtn': 'About these settings',
     'settings.theme.systemShort': 'System',
-    'settings.aiMode.caps': 'Requests in free mode count towards your AI request limits too.',
     'settings.lead': 'Your settings are saved with your account on the Xexam server, so they are the same in every browser and on every device.',
 
     'settings.default': 'Default',
@@ -43,11 +42,6 @@ export default defineCatalog({
     'settings.auto.note': 'Off by default. While it is on, the exam page shows “{label}” at the top.',
     'settings.fx.label': 'Answer effects',
     'settings.fx.desc': 'In practice, when you check an answer: confetti for a right one, two claw marks for a wrong one.',
-
-    'settings.aiMode': 'AI Chat mode',
-    'settings.aiMode.normal': 'Normal',
-    'settings.aiMode.free': 'Free',
-    'settings.aiMode.hint': 'Normal: the AI answers as the study assistant and uses AI memories. Free: you talk to the model directly, without the study-assistant instructions and AI memories. It applies to all your AI chats.',
 
     'settings.reset': 'Reset to defaults',
     'settings.reset.button': 'Reset to defaults',
@@ -104,7 +98,6 @@ export default defineCatalog({
     'settings.title': '设置',
     'settings.lead.tipBtn': '关于这些设置',
     'settings.theme.systemShort': '跟随系统',
-    'settings.aiMode.caps': '自由模式的请求同样计入你的 AI 请求额度。',
     'settings.lead': '设置随你的账户保存在 Xexam 服务器上，换浏览器、换设备都一样。',
 
     'settings.default': '默认',
@@ -139,11 +132,6 @@ export default defineCatalog({
     'settings.auto.note': '默认关闭。开启后，答题页顶部会显示「{label}」。',
     'settings.fx.label': '对错特效',
     'settings.fx.desc': '练习中核对答案时：答对撒彩纸，答错划两道爪痕。',
-
-    'settings.aiMode': 'AI 对话模式',
-    'settings.aiMode.normal': '普通模式',
-    'settings.aiMode.free': '自由模式',
-    'settings.aiMode.hint': '普通模式：AI 按学习助手的设定回答，并使用 AI 记忆。自由模式：直接和模型对话，不使用学习助手的设定和 AI 记忆。对你所有的 AI 对话生效。',
 
     'settings.reset': '恢复默认设置',
     'settings.reset.button': '恢复默认设置',
@@ -199,7 +187,6 @@ export default defineCatalog({
     'settings.title': '設定',
     'settings.lead.tipBtn': 'この設定について',
     'settings.theme.systemShort': 'システム',
-    'settings.aiMode.caps': 'フリーモードのリクエストも AI リクエストの上限に数えられます。',
     'settings.lead': '設定はアカウントごとに Xexam のサーバーに保存され、どのブラウザ・端末でも同じになります。',
 
     'settings.default': '既定',
@@ -234,11 +221,6 @@ export default defineCatalog({
     'settings.auto.note': '既定ではオフです。オンの間は、試験ページの上部に「{label}」と表示されます。',
     'settings.fx.label': '正誤エフェクト',
     'settings.fx.desc': '練習で答えを確認したとき、正解なら紙吹雪、不正解なら2本の爪痕を表示します。',
-
-    'settings.aiMode': 'AI チャットモード',
-    'settings.aiMode.normal': '通常モード',
-    'settings.aiMode.free': 'フリーモード',
-    'settings.aiMode.hint': '通常モード：AI は学習アシスタントとして回答し、AI メモリーを使います。フリーモード：学習アシスタント用の指示と AI メモリーを使わず、モデルと直接やり取りします。あなたのすべての AI チャットに適用されます。',
 
     'settings.reset': '既定の設定に戻す',
     'settings.reset.button': '既定の設定に戻す',

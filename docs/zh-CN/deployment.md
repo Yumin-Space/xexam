@@ -321,6 +321,7 @@ ai-service 对自己的数据库也这样做：v0.9 的 ai-service 第一次启�
 
 逐步的检查清单、升级后的检查和回退见 [migration.md](migration.md)：
 
+- **从 v3.5 升级到 v3.6**（migration.md 的“v3.5 → v3.6”一节）：`docker compose pull && docker compose up -d`，schema 没有变化，没有新变量，也不用改 `docker-compose.yml`。
 - **从 v3.1（或 v3.1.1 到 v3.4）升级到 v3.5**（migration.md 的“v3.1 → v3.5”一节）：`docker compose pull && docker compose up -d`，schema 没有变化，也没有新变量。如果在 `.env` 里设置了 `XEXAM_PUSH_SUBJECT` 或 `XEXAM_PUSH_VAPID_KEY`（旧的文件不会把它们传给后端），或者使用自带的 `cloudflared`（版本更新了），请同时换上新的 `docker-compose.yml`。
 - **从 v1.9 升级到 v2.0**（migration.md 的“v1.9 → v2.0”一节）：`docker compose pull && docker compose up -d`，不用改 compose，也没有新变量。这是一次看不出变化的数据库整理：主数据库从 schema 10 升到 11（备份 `xexam_backend_data` 里的 `xexam-schema10-<日期时间>.db`），AI 数据库从 schema 9 升到 10（备份 `xexam_ai_data` 里的 `xexam-ai-schema9-<日期时间>.db`）。请留出约两倍主数据库大小的空闲空间；学习记录很多时第一次启动可能更久。回到 v1.9 需要恢复 AI 的副本，主数据库不用。
 - **从 v1.3（或任何更早的版本）升级到 v1.4**（见 migration.md 的“v1.3 → v1.4”一节）：**Docker 卷改名了**（`xexam_data` → `xexam_backend_data`，`xexam_link` → `xexam_ai_auth`；挂载路径和变量不变），所以只执行 `docker compose pull && docker compose up -d` 的话，Xexam 会以**空数据库**启动。换上新的 `docker-compose.yml`，然后依次执行：`docker compose pull`、`docker compose down`、`docker run --rm -v xexam_data:/from:ro -v xexam_backend_data:/to alpine sh -c 'find /to -mindepth 1 -delete && cp -a /from/. /to/'`（Portainer 里用同样的方法把 `xexam_data` 的内容复制到 `xexam_backend_data`）、`docker compose up -d`。旧卷原样保留，直到你手动删除；`xexam_link` 用不着（会新建一个令牌）。更早的版本也一样，在它自己那一项的步骤之外再做这一步。
@@ -389,7 +390,7 @@ ai-service 的日志行：它的启动（`Xexam AI service 0.9.1 listening on 0.
 
 - 安装或升级之后，打开 Xexam，用 `admin` / `admin` 登录，然后马上设置自己的密码；在那之前，能打开这个页面的人都能用默认密码。只要还有管理员在用它，登录页就会写出那个账户，后端每次启动也会打印一条提醒（`docker compose logs backend`）。
 - 在 **用户管理**（菜单里，只有管理员）里添加其他人，并选择每个人能看到哪些题库。有 **可管理题库** 权限的用户可以导入题库，并更新或删除自己的题库。
-- **AI** 在安装后是关闭的：在 **AI 设置** 里设置它（第 3.4 节和 [usage.md](usage.md) 第 17 节），然后在 **用户管理** 里为可以使用 AI 对话的用户开启 **AI+ 功能**（这些开关只在 ai-service 已连接、并且 AI 设置里的 AI+ 功能已开启时才出现）。全新安装时，AI 设置的状态行以 **连接未设置** 开头。自由模式只有管理员能选，在 **设置** 的 **AI 对话模式** 里；这里不需要任何设置。
+- **AI** 在安装后是关闭的：在 **AI 设置** 里设置它（第 3.4 节和 [usage.md](usage.md) 第 17 节），然后在 **用户管理** 里为可以使用 AI 对话的用户开启 **AI+ 功能**（这些开关只在 ai-service 已连接、并且 AI 设置里的 AI+ 功能已开启时才出现）。全新安装时，AI 设置的状态行以 **连接未设置** 开头。自由模式只有管理员能为用户开启，在 **AI 设置** 的 **AI+ 用户** 里；这里不需要任何设置。
 - **忘了密码**：`docker compose exec backend xexam-backend reset-password admin`（不用 Compose 时：`docker exec xexam-backend xexam-backend reset-password admin`）会打印一个新的临时密码，启用这个账户，让它在所有地方退出登录，并在下次登录时要求设置新密码。服务器运行时也能用。
 - **密码输错被锁定**：登录锁定在后端的内存里，所以 `reset-password`（另一个进程）解不开它。可以让另一个管理员在用户管理里点 **解锁**，或者重启后端：`docker compose restart backend`。
 - 在 Cloudflare Access 后面要登录两次（先 Access，再 Xexam）。在自己的网络里用纯 HTTP 也能用：只有用 `https://` 打开页面时，会话 Cookie 才带 `Secure`。`XEXAM_COOKIE_SECURE=1`（第 3 节）强制总是带 `Secure`；只有浏览器总是通过 HTTPS 访问 Xexam 时才设置它。

@@ -18,6 +18,7 @@ the category manager) and W-V34-ST-LAY / TOG / PICK / SAVE / CHK / HS / HAND / K
 .opt-row, .strike-btn, .strike-mark, .is-struck, .ab-indent.
 v3.5 ids (checks_v35.py): W-V35-REC-1 / GAP-1 / QZ-1 / LAND-1 / ACT-1 / SAVE-1 (layout fixes and the finish buttons during a save) and MISS-1
 (the bank box of Home's most-missed board).
+v3.6 ids (checks_v36.py): W-V36-FREE-1 / FREE-2 (the free mode of a normal user: its switch in AI+ users, and that user's AI Chat).
 Only made-up values exist; nothing prints keys. The administrator's AI request caps are raised for the walk (so the AI
 checks do not trip them by accident) and put back to the defaults at the end; W-CAP-* lower them on purpose.
 """
@@ -2378,7 +2379,7 @@ LABEL_OVERLAP = """(() => {
   return res })()"""
 FEAT_ROWS = """(() => {
   const rows = [...document.querySelectorAll('.ais-feats')].map(f => {
-    // v1.1 (A-OWNER-21): an administrator row also has the free-mode switch (.ais-fg-free), not one of the six boxes (v1.3: AI hint and AI analysis are one box, ais-feat-<id>-hint, labelled 提示+解析)
+    // v1.1 (A-OWNER-21), v3.6: every row also has the free-mode switch (.ais-fg-free), not one of the six boxes (v1.3: AI hint and AI analysis are one box, ais-feat-<id>-hint, labelled 提示+解析)
     const boxes = f.querySelectorAll('.ais-fg:not(.ais-fg-free) input[type=checkbox]').length;
     // v2.9: a group that does not fit one row (a wider font) is a tidy two-column grid (.ais-fg-grid: labels in at most two columns, the group label on its own line); only a ragged wrap counts as wrapped
     const groups = [...f.querySelectorAll('.ais-fg:not(.ais-fg-free)')].map(g => {
@@ -2390,7 +2391,7 @@ FEAT_ROWS = """(() => {
     const admin = [...f.querySelectorAll('.ais-fg:not(.ais-fg-free) input')].every(i => i.disabled);
     const split = !!f.querySelector('input[id$="-explain"]') || !f.querySelector('input[id$="-hint"]');
     const widths = [...f.querySelectorAll('.ais-fg:not(.ais-fg-free)')].map(g => Math.round(g.getBoundingClientRect().width) + '/' + Math.round(g.scrollWidth));
-    return {boxes, groups, admin, free, split, freeOk: admin ? free === 1 : free === 0, widths, room: Math.round(f.getBoundingClientRect().width)};
+    return {boxes, groups, admin, free, split, freeOk: free === 1, widths, room: Math.round(f.getBoundingClientRect().width)};
   });
   return rows })()"""
 
@@ -3966,8 +3967,9 @@ from checks_v33 import GROUPS_V33  # noqa: E402
 from checks_v34_categories import GROUPS_V34_CAT  # noqa: E402
 from checks_v34_strike import GROUPS_V34_ST  # noqa: E402
 from checks_v35 import GROUPS_V35  # noqa: E402
+from checks_v36 import GROUPS_V36  # noqa: E402
 
-GROUPS = GROUPS + GROUPS_V12_QUIZ + GROUPS_V12_AI + GROUPS_V12_TOKENS + GROUPS_V12_CHARTS + GROUPS_V13 + GROUPS_V22 + GROUPS_V23 + GROUPS_V25 + GROUPS_V26 + GROUPS_V27 + GROUPS_V30 + GROUPS_V31_CAT + GROUPS_V31_PUSH + GROUPS_V311 + GROUPS_V33 + GROUPS_V34_CAT + GROUPS_V34_ST + GROUPS_V35
+GROUPS = GROUPS + GROUPS_V12_QUIZ + GROUPS_V12_AI + GROUPS_V12_TOKENS + GROUPS_V12_CHARTS + GROUPS_V13 + GROUPS_V22 + GROUPS_V23 + GROUPS_V25 + GROUPS_V26 + GROUPS_V27 + GROUPS_V30 + GROUPS_V31_CAT + GROUPS_V31_PUSH + GROUPS_V311 + GROUPS_V33 + GROUPS_V34_CAT + GROUPS_V34_ST + GROUPS_V35 + GROUPS_V36
 
 
 def run(walk):

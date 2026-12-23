@@ -189,6 +189,8 @@ struct Entry {
     seq: u64,
     /// When the call was reserved (unix seconds): its start for the per-user call caps
     started: i64,
+    /// An AI Chat call in free mode: outside the per-user call caps
+    uncapped: bool,
     cancel: watch::Sender<Option<StopReason>>,
     done: watch::Receiver<bool>,
 }
@@ -210,6 +212,8 @@ pub struct Slot {
     reg: Arc<Registry>,
     id: u64,
     pub cancel: watch::Receiver<Option<StopReason>>,
+    /// The call is outside the per-user call caps (AI Chat in free mode), while it runs and in its usage row
+    uncapped: bool,
     done: watch::Sender<bool>,
 }
 
@@ -255,6 +259,18 @@ impl Registry {
         chat: Option<i64>,
         per_user: usize,
     ) -> Option<Slot> {
+        self.reserve_as(user, kind, chat, per_user, false)
+    }
+
+    /// `reserve` that says whether the call is outside the per-user call caps (it still takes the user's place).
+    pub fn reserve_as(
+        self: &Arc<Self>,
+        user: i64,
+        kind: Kind,
+        chat: Option<i64>,
+        per_user: usize,
+        uncapped: bool,
+    ) -> Option<Slot> {
         let mut inner = self.lock();
         let mine = inner.entries.values().filter(|e| e.user == user).count();
         let same_chat = chat.is_some()
@@ -279,6 +295,7 @@ impl Registry {
                 feature_bit: 0,
                 seq: id,
                 started: crate::util::unix_now(),
+                uncapped,
                 cancel: cancel_tx,
                 done: done_rx,
             },
@@ -287,18 +304,20 @@ impl Registry {
             reg: self.clone(),
             id,
             cancel: cancel_rx,
+            uncapped,
             done: done_tx,
         })
     }
 
     /// Start times (unix s) of the user's running calls, for the per-user call caps. With `before`, only the entries
     /// reserved before that place (a total order on reservations: the call being admitted never counts itself and the
-    /// earlier of two simultaneous asks passes); with `None`, every running entry of the user.
+    /// earlier of two simultaneous asks passes); with `None`, every running entry of the user. Uncapped calls (AI Chat
+    /// in free mode) are left out.
     pub fn starts_of(&self, user: i64, before: Option<&Slot>) -> Vec<i64> {
         self.lock()
             .entries
             .values()
-            .filter(|e| e.user == user && before.is_none_or(|s| e.seq < s.id))
+            .filter(|e| e.user == user && !e.uncapped && before.is_none_or(|s| e.seq < s.id))
             .map(|e| e.started)
             .collect()
     }
@@ -797,6 +816,10 @@ pub async fn run(g: Generation) {
         data::touch_chat(tx, chat, now)?;
         // the study assessment keeps its latest done answer apart from the chat (a no-op for every other answer)
         data::save_assess_latest(tx, message, status, &text, &route.model, now)?;
+        // a free-mode chat stays outside the caps after its end too: its row is not one the caps read
+        if slot.uncapped {
+            return stats::insert_free_chat(tx, &usage);
+        }
         stats::insert_usage_purpose(tx, &usage, purpose)?;
         stats::mark_assess_usage(tx, message)
     });

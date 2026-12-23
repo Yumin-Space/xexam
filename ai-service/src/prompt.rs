@@ -110,8 +110,8 @@ pub fn system_prompt(lang: Lang, date: &str, memories: &[String], switched: bool
     s
 }
 
-/// The system prompt of a free-mode chat (administrators only): the language line alone, followed by the free-mode
-/// line when `switched`; no study-assistant instructions, date or memories.
+/// The system prompt of a free-mode chat: the language line alone, followed by the free-mode line when `switched`; no
+/// study-assistant instructions, date or memories.
 pub fn free_prompt(lang: Lang, switched: bool) -> String {
     if switched {
         format!("{}\n{FREE_MODE_BLOCK}", language_line(lang))

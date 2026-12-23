@@ -501,6 +501,7 @@ pub async fn ask(ctx: Ctx) -> Answer {
         chat: ids.chat,
         answer: ids.answer,
         start,
+        free: false,
         system,
         history: vec![Turn {
             role: Role::User,
@@ -921,6 +922,7 @@ pub async fn summary_ask(ctx: Ctx) -> Answer {
         chat: ids.chat,
         answer: ids.answer,
         start,
+        free: false,
         system,
         history: vec![Turn {
             role: Role::User,
@@ -1045,6 +1047,7 @@ pub async fn assess_ask(ctx: Ctx) -> Answer {
         chat: ids.chat,
         answer: ids.answer,
         start,
+        free: false,
         system,
         history: vec![Turn {
             role: Role::User,

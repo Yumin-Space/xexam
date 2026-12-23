@@ -6,6 +6,22 @@ Xexam 每个版本的变化，最新的版本排在最前面。程序里的 **�
 
 <!-- Every update adds one entry at the very top of all three changelogs (docs/en, docs/ja and docs/zh-CN): ### vX.Y — date, with the version equal to CODE_VERSION in VERSION and the same headings in all three (CI checks this). The About page shows the entries and the GitHub Release notes come from the English one, so keep to simple Markdown: paragraphs, "- " bullets, nested "  - " bullets, **bold** and `code`. Links are relative to this folder. -->
 
+### v3.6 — 2026-12-24
+
+**管理员可以给普通用户开启 AI 对话的自由模式，自由模式的 AI 对话不再限次数。表结构不变（主库 13，AI 库 11）；三个镜像请一起升级，不用做别的（[migration.md](migration.md) 的“v3.5 → v3.6”）。**
+
+- **普通用户的自由模式**
+  - 在 **AI 设置** → **AI+ 用户** 里，每个用户的一行现在都有 **自由模式** 开关，以前只有管理员的行才有。默认关闭，只有管理员能切换。
+  - 开启后，用户直接和模型对话，不使用学习助手的设定，也不使用 AI 记忆。AI 对话会显示绿色的 **自由模式** 标签，回答上方显示模型名称和时间。
+  - 用户不能选择 API、模型和思考强度，回答用的是 AI 设置里 AI 对话的模型。API 连接的名称仍然不显示。
+  - 已经打开的 AI 对话会在下一次检查状态时跟上，不用刷新页面。关闭后，标签和模型名称也随之消失。
+  - 手机横屏时，AI 对话现在也会在对话标题旁边显示 **自由模式** 标签。
+  - 不再是管理员的用户不会保留自由模式，需要管理员重新开启。
+- **自由模式不限次数**
+  - 自由模式的 AI 对话，不管是用户还是管理员，都不再受每分钟、每小时、每天的请求次数和全站每日 token 预算的限制，也不占用其他 AI 功能的次数。提示、解析、总结、学习评估和记忆建议的上限不变。
+  - 它使用你的 API 额度，AI+ 用户列表上方有一行说明。调用和 token 仍在 **AI 用量** 里算作 AI 对话。同时只能生成一个回答、消息长度、对话和消息数量的限制不变。
+- **API**：`POST /api/ai/admin/free` 接受任何账户（409 `ai.freeAdminOnly` 没有了）；每个用户行都有 `freeMode`，自由模式下的普通用户在状态里也是 true；新增 `calls.chatExempt`。
+
 ### v3.5 — 2026-12-22
 
 **做完的考试、练习和成绩不会再丢，主页的最常错的题改为按题库显示，手机上题目很多时切题更快，第一次打开时下载的内容少了很多，手机、AI 功能和管理方面的许多小问题也修好了。表结构不变（主库 13，AI 库 11）；三个镜像请一起升级（[migration.md](migration.md) 的“v3.1 → v3.5”）。**

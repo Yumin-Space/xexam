@@ -83,12 +83,23 @@ pub fn mark_assess_usage(c: &Connection, message: i64) -> rusqlite::Result<()> {
 /// 100 / day; the statistics (`ALL_CALLS`, `by_purpose`) still see its tokens. The first attempt stays a `usage` row, so
 /// one request counts once.
 pub fn insert_assess_retry(c: &Connection, u: &UsageRow) -> rusqlite::Result<()> {
+    insert_uncapped(c, u, "assess")
+}
+
+/// Records an AI Chat call made in free mode (v3.6) as a `gen_calls` row with the purpose `free`: outside the per-user
+/// call caps like a retried assessment, and AI Chat in every statistic.
+pub fn insert_free_chat(c: &Connection, u: &UsageRow) -> rusqlite::Result<()> {
+    insert_uncapped(c, u, "free")
+}
+
+/// A call that must not use up the per-user call caps, as a `gen_calls` row without a job.
+fn insert_uncapped(c: &Connection, u: &UsageRow, purpose: &'static str) -> rusqlite::Result<()> {
     insert_gen_call(
         c,
         &GenCallRow {
             task_id: 0,
             user_id: u.user_id.unwrap_or(0),
-            purpose: "assess",
+            purpose,
             at: u.at,
             provider: u.provider,
             model: u.model.clone(),
@@ -157,8 +168,9 @@ impl Window {
     }
 }
 
-/// Every model call of a statistics period: the `usage` rows and the `gen_calls` rows of generation and import jobs
-/// (`UNION ALL`; the per-user call caps use `usage` only: import and generation calls are outside them, A-OWNER-56).
+/// Every model call of a statistics period: the `usage` rows and the `gen_calls` rows (generation and import jobs,
+/// retried assessments, free-mode chats; `UNION ALL`). The per-user call caps use `usage` only: the `gen_calls` rows are
+/// outside them (A-OWNER-56).
 const ALL_CALLS: &str =
     "(SELECT user_id, at, day, model, tokens_in, tokens_out, tokens_cached, status, tokens_cache_write FROM usage
      UNION ALL
@@ -310,7 +322,7 @@ pub fn tokens_today(c: &Connection, day: &str) -> rusqlite::Result<i64> {
 /// The features, in the order `by_purpose` returns them. `generate` = AI bank generation calls; `import` = the AI file
 /// import's calls (`gen_calls` purposes `import` and `recognise`); `other` = the calls that belong to no feature (the
 /// administrators' model list and connection tests). Retried assessment attempts are `gen_calls` rows of purpose
-/// `assess` and are added to the `assess` row.
+/// `assess` and are added to the `assess` row; free-mode chats are `gen_calls` rows of purpose `free` and AI Chat's.
 pub const PURPOSES: [&str; 8] = [
     "chat", "hint", "explain", "summary", "assess", "generate", "import", "other",
 ];
@@ -332,7 +344,7 @@ pub fn by_purpose(c: &Connection, w: &Window) -> rusqlite::Result<Vec<(&'static 
     let mut found: Vec<(String, Sums)> = rows.collect::<rusqlite::Result<_>>()?;
     let mut st = c.prepare(&format!(
         "SELECT CASE WHEN purpose IN ('generate', 'plan') THEN 'generate' WHEN purpose = 'assess' THEN 'assess'
-                     ELSE 'import' END AS p, {SUMS} FROM gen_calls
+                     WHEN purpose = 'free' THEN 'chat' ELSE 'import' END AS p, {SUMS} FROM gen_calls
          WHERE {f} GROUP BY p"
     ))?;
     let rows = st.query_map(rusqlite::params_from_iter(vals), |r| {
@@ -409,7 +421,7 @@ pub fn hour_label(ts: i64) -> String {
 }
 
 /// Per-user counts for the administrators' list: chats, messages, memories, last usage time, all-time tokens. The time
-/// and the tokens cover every call of the user, those of bank generation and file import (`gen_calls`) included.
+/// and the tokens cover every call of the user, those in `gen_calls` (generation, import, free mode) included.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UserCounts {
     pub chats: i64,
@@ -539,12 +551,12 @@ pub fn sweep_chats(
     c.execute(&sql, params![cutoff, limit])
 }
 
-/// One model call of a generation or import job (never content).
+/// One model call outside the per-user call caps, mostly of a generation or import job (never content).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GenCallRow {
     pub task_id: i64,
     pub user_id: i64,
-    /// `generate`, `recognise` or `import`
+    /// `generate`, `plan`, `recognise` or `import`; without a job `assess` (a retry) or `free` (a free-mode chat)
     pub purpose: &'static str,
     pub at: i64,
     pub provider: &'static str,

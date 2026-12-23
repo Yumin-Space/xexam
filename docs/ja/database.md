@@ -839,7 +839,7 @@ erDiagram
         INTEGER first_seen_at "unix 秒"
         INTEGER last_seen_at "unix 秒"
         INTEGER function_enabled "1 = 有効、0 = 一時停止（v2）"
-        INTEGER free_mode "1 = 管理者のフリーモードがオン（v2）"
+        INTEGER free_mode "フリーモード：0 オフ、1 管理者でオン、2 一般ユーザーに与えたもの（v2、2 は v3.6 から）"
         INTEGER features_off
     }
     chats {
@@ -1158,9 +1158,9 @@ erDiagram
 
 - **`settings`**（1 行）は、AI+ 機能のスイッチ `enabled`、`retention_days`、`features_off`（全体の機能スイッチのビット）と、いつ誰が変更したかを持ちます。秘密も接続も持ちません。それらは `connections` と `connection_secrets` にあります（[security.md](security.md) の 11 節）。封印されたキーの `key_id` は、どの暗号化キーで封印したかを示します。**`limits`**（1 行）は AI 設定の安全上限を持ち、それぞれに範囲の `CHECK` があります。これを変えても AI がオフになることはありません。
 - **スキーマ 10（v2.0）で廃止されたもの**：`settings` の単一接続だった頃の列、AI のオン・オフの条件だったフィンガープリント（`verified_at`、`verified_fp`）、テーブル `secrets`、`limits` の長さの 5 列。もう読むものはありません（8.2g 節）。
-- **`users`** には、ai-service が見たことのあるユーザーだけが入ります（メインのデータベースの id と識別用のスタンプ、最後に分かった名前）。行が書かれるのは、そのユーザーの最初のチャット、メモ、呼び出しのときで、見ただけでは書かれません。**`function_enabled`**（v2、既定 1）は、AI+ 機能のユーザーごとの **一時停止** です：0 は管理者がそのユーザーを一時停止した（AI 設定の **一時停止**）、1 は有効という意味で、行のないユーザーは有効、管理者が 0 になることはありません。これは AI+ 機能の付与（メインのデータベースの `users.ai_enabled`）とは別です：機能をオフにしてもう一度オンにしても一時停止は解除されず、解除するのは **再開** だけです。0 の id が、ハートビートでバックエンドに報告されるものです（[architecture.md](architecture.md) の 5 節）。**`free_mode`**（v2、既定 0）は管理者の **フリーモード** で、チャットではなくユーザーの状態です。設定の **AI 対話モード** で選び（`POST /api/ai/free`、管理者のみ）、読まれるのは管理者に対してだけなので、元管理者に残った値は何も起こしません。
-- **`chats`**、**`messages`**、**`memories`** がユーザーの内容です。チャットにはモードがありません：管理者のフリーモードがオンの間は、古いものも新しいものも、どのチャットのどのメッセージにもフリーモードで答えます。どのメッセージにも、書かれたときのモードを記録します（**`messages.free`**、v2、既定 0）。そのため、モードが変わったときに履歴からモデルに伝えられます（[architecture.md](architecture.md) の 5 節）。ユーザーの行を削除すると、そのチャット、メッセージ、メモ、タスクも削除されます（`ON DELETE CASCADE`）。その **`usage`** の行は `user_id` を NULL にして残るので、モデルごと、日ごとの合計は正しいままです。`memories.content` は v1.1 以降、最大 2000000 文字（メモの上限の最大値、250000 トークン）まで入り、現在の上限はサービスが確認します。学習用のメッセージ（下記）は `free = 0` で書かれます。
-- **`usage`** には、モデルの呼び出し（チャット、テスト、モデルの一覧、メモの作成、v0.9 からは学習用の回答）ごとに 1 行あり、トークン、時間、状態を持ちますが、内容、キー、アドレスは決して持ちません。**`tokens_cached`**（v2）は、入力トークンのうちプロバイダーがプロンプトキャッシュから提供した分です（AI 設定の使用量の **Cached** 列）。NULL はプロバイダーが報告しなかったことを示します。**`purpose`**（v3）は、学習機能のモデル呼び出しでは `hint`、`explain`、`summary` のいずれかで、AI チャットとチャットのない呼び出しでは NULL です。使用量の **機能別** の表は、チャットの行をこれでまとめます（AI チャット、ヒント、解説、要約。4 行は 0 でも常にあります。`GET /api/ai/admin/usage` は `byPurpose` として返します）。その行は残します（保存期間なし）。小さな行です。**利用者ごとのリクエスト上限（v1.0）** は、この表を読みます（独自のカウンターは持ちません）：利用者の、直近 1 分・直近 1 時間・サーバーのタイムゾーンの 0:00 以降の呼び出しは、その利用者の `chat` と `memory` の行（どの状態も数えます）に、メモリー上で実行中の呼び出しを足したものです。数えるのに既存の `idx_usage_user` を使い、新しいインデックスもテーブルも加えません。
+- **`users`** には、ai-service が見たことのあるユーザーだけが入ります（メインのデータベースの id と識別用のスタンプ、最後に分かった名前）。行が書かれるのは、そのユーザーの最初のチャット、メモ、呼び出しのときで、見ただけでは書かれません。**`function_enabled`**（v2、既定 1）は、AI+ 機能のユーザーごとの **一時停止** です：0 は管理者がそのユーザーを一時停止した（AI 設定の **一時停止**）、1 は有効という意味で、行のないユーザーは有効、管理者が 0 になることはありません。これは AI+ 機能の付与（メインのデータベースの `users.ai_enabled`）とは別です：機能をオフにしてもう一度オンにしても一時停止は解除されず、解除するのは **再開** だけです。0 の id が、ハートビートでバックエンドに報告されるものです（[architecture.md](architecture.md) の 5 節）。**`free_mode`**（v2、既定 0）は AI チャットの **フリーモード** で、チャットではなくユーザーの状態です。切り替えられるのは管理者だけです（AI 設定の **AI+ ユーザー**）。0 = オフ、1 = 管理者アカウントでオン、2 = 管理者が一般ユーザーに与えたもの（v3.6、スキーマの変更なし）。管理者では 0 以外のどの値も有効で、一般ユーザーでは 2 だけが有効なので、元管理者に残った 1 は何も起こしません。
+- **`chats`**、**`messages`**、**`memories`** がユーザーの内容です。チャットにはモードがありません：ユーザーのフリーモードがオンの間は、古いものも新しいものも、そのユーザーのどのチャットのどのメッセージにもフリーモードで答えます。どのメッセージにも、書かれたときのモードを記録します（**`messages.free`**、v2、既定 0）。そのため、モードが変わったときに履歴からモデルに伝えられます（[architecture.md](architecture.md) の 5 節）。ユーザーの行を削除すると、そのチャット、メッセージ、メモ、タスクも削除されます（`ON DELETE CASCADE`）。その **`usage`** の行は `user_id` を NULL にして残るので、モデルごと、日ごとの合計は正しいままです。`memories.content` は v1.1 以降、最大 2000000 文字（メモの上限の最大値、250000 トークン）まで入り、現在の上限はサービスが確認します。学習用のメッセージ（下記）は `free = 0` で書かれます。
+- **`usage`** には、モデルの呼び出し（チャット、テスト、モデルの一覧、メモの作成、v0.9 からは学習用の回答）ごとに 1 行あり、トークン、時間、状態を持ちますが、内容、キー、アドレスは決して持ちません。**`tokens_cached`**（v2）は、入力トークンのうちプロバイダーがプロンプトキャッシュから提供した分です（AI 設定の使用量の **Cached** 列）。NULL はプロバイダーが報告しなかったことを示します。**`purpose`**（v3）は、学習機能のモデル呼び出しでは `hint`、`explain`、`summary` のいずれかで、AI チャットとチャットのない呼び出しでは NULL です。使用量の **機能別** の表は、チャットの行をこれでまとめます（AI チャット、ヒント、解説、要約。4 行は 0 でも常にあります。`GET /api/ai/admin/usage` は `byPurpose` として返します）。その行は残します（保存期間なし）。小さな行です。**利用者ごとのリクエスト上限（v1.0）** は、この表を読みます（独自のカウンターは持ちません）：利用者の、直近 1 分・直近 1 時間・サーバーのタイムゾーンの 0:00 以降の呼び出しは、その利用者の `chat` と `memory` の行（どの状態も数えます）に、メモリー上で実行中の呼び出しを足したものです。数えるのに既存の `idx_usage_user` を使い、新しいインデックスもテーブルも加えません。フリーモードの AI チャットの呼び出し（v3.6）には `usage` の行がありません：purpose が `free` の `gen_calls` の行になるので、上限はこれを数えず、使用量の統計は AI チャットとして数えます。
 - **`tasks`** には、AI 作成と AI インポートのジョブが入ります（v1.1 から。8.2a 節）。終わったジョブは 30 日後に削除されます。
 - **`audit_outbox`** は、管理者による消去の監査の行を、バックエンドがシステムログのために受け取るまで持ちます（[security.md](security.md) の 11 節）。
 - インデックス：`idx_chats_user (user_id, updated_at)`、`idx_chats_updated (updated_at)`、`idx_messages_chat (chat_id, id)`、`idx_memories_user (user_id, id)`、`idx_tasks_state (state, run_after)`、`idx_usage_day (day)`、`idx_usage_user (user_id, day)`、`idx_usage_model (model, day)`。v3 からは、部分インデックスが 3 つ加わります：`idx_chats_ref`（`(user_id, kind, ref) WHERE ref IS NOT NULL` の一意インデックス。セッションまたは記録ごとに 1 つのチャットを、走査せずに見つけます）、`idx_messages_study`（`(chat_id, question_id, kind, source, role, id) WHERE question_id IS NOT NULL`。1 つの問題の保存済みのヒントや解説）、`idx_messages_streaming`（`(status) WHERE status = 'streaming'`。起動時の修復）。後のスキーマで次が加わりました。`messages`：`idx_messages_parent (chat_id, parent_id, id)`（返信のバージョン）。`tasks`：`idx_tasks_user (user_id, kind, created_at)`、`idx_tasks_charged (user_id, charged_at) WHERE charged = 1`（1 日の上限）と、一意インデックスの `idx_tasks_job (job_key) WHERE job_key IS NOT NULL`（キーごとに 1 つのジョブ）、`idx_tasks_active (user_id, kind) WHERE state IN ('queued', 'running')`（ユーザーと種類ごとに、動いているジョブは 1 つ）。`gen_calls`：`idx_gen_calls_day (day)`、`idx_gen_calls_task (task_id)`、`idx_gen_calls_user (user_id, day)`。`connections`：`idx_connections_name (name COLLATE NOCASE)`（一意。同じ名前の接続は 2 つ作れません）。`study_shared`：`idx_study_shared_key (question_id, content_hash, kind, lang)`（一意。問題文、種類、言語ごとに共有の回答は 1 つ）、`idx_study_shared_used (COALESCE(last_hit_at, updated_at))`（最も長く使われていないものの削除）。`tests/v09_store.rs` は、保存済みの回答の検索、参照によるチャットの検索、修復の件数の数え上げが、一時的な並べ替えなしにこれらを使うことを `EXPLAIN QUERY PLAN` で確かめています。
@@ -1179,7 +1179,7 @@ erDiagram
 AI データベースは、新しい ai-service の最初の起動時に、スキーマ 4 から **スキーマ 6** へ 1 回だけ上がります。その前に `backups/xexam-ai-schema4-<日時>.db` のコピーが作られます。追加されるものは次のとおりです：
 
 - 生成とインポートのジョブの管理（`tasks`、種類 `bank_gen`）：`charged` と `charged_at`。ジョブは、利用枠に計上された日に数えられます（生成は開始時、インポートは確定時）。
-- `gen_calls.purpose`：生成の呼び出しと、インポートの呼び出し・認識の呼び出しを区別します。
+- `gen_calls.purpose`：生成の呼び出しと、インポートの呼び出し・認識の呼び出しを区別します（`generate`、`plan`、`import`、`recognise`。タスクのないものは `assess` = やり直した学習状況の評価と、v3.6 からの `free` = フリーモードの AI チャットの呼び出し）。
 - `users.features_off`（INTEGER、既定 0）：立っているビットは、そのユーザーの機能がオフであることを示します。6 つの機能は、チャット、ヒント、解説、まとめ、生成、インポートです（v1.3 から、ヒントと解説のビットは常に同じ値です：1 つのスイッチです）。
 - 生成とインポートの上限（`gen_max_calls` 15、`import_max_calls` 25、`recognize_max_calls` 20（8〜40）、`gen_call_tokens` 20000、`import_max_mb` 20、`import_max_questions` 50（1〜50））。v1.0 の上限の隣に置かれます。
 
@@ -1393,7 +1393,7 @@ erDiagram
 | チャットと学習セッション | `chats`、`messages`、`memories`、`assess_latest`（v2.6） | `chats.kind` は `chat`、`practice`、`exam`、`summary` のいずれか。`assess_latest` はユーザーごとの最新の学習状況の評価を、そのチャットとは別に持つ |
 | 共有のヒントと解説 | `study_shared` | ユーザー ID なしで、ユーザー間で再利用される |
 | AI 問題作成と AI インポート | `tasks`、`gen_items`、`gen_calls` | `tasks.kind` はどちらも `bank_gen`。payload で区別する |
-| 利用量の記録 | `usage`（チャット、ヒント、解説、まとめ、学習状況の評価、確認）、`gen_calls`（問題作成とインポート） | あえて 2 つに分けている。ユーザーごとの呼び出し上限は `usage` だけを読む |
+| 利用量の記録 | `usage`（チャット、ヒント、解説、まとめ、学習状況の評価、確認）、`gen_calls`（問題作成とインポート、やり直した評価、v3.6 からはフリーモードの AI チャット） | あえて 2 つに分けている。ユーザーごとの呼び出し上限は `usage` だけを読む |
 | システム | `meta`、`audit_outbox` | |
 
 実線は宣言された外部キー、点線はあえて外部キーを付けていない関係です（メッセージの枝、チャットで選んだ接続、利用履歴）。
@@ -1431,7 +1431,7 @@ erDiagram
 | `assess_latest` | （v2.6）ユーザーごとの最新の完了した AI 学習状況の評価：本文、言語、モデル、その根拠、日付、その日に成功した回数 | PK `user_id`、`users` へ（CASCADE） | チャットの削除、「すべて削除」、保持期間では消えない |
 | `tasks` | バックグラウンドのジョブ：AI 問題作成と AI インポート | PK `id`、`user_id` → `users`（CASCADE） | `job_key` は部分ユニークインデックス |
 | `gen_items` | 実行中のジョブで採用された問題（再開用） | PK `(task_id, no)`、`tasks` へ（CASCADE） | |
-| `gen_calls` | 問題作成とインポートの各モデル呼び出し（Token、時間、結果） | PK `id`、`task_id`、`user_id`（SET NULL） | |
+| `gen_calls` | 問題作成とインポートの各モデル呼び出しと、（タスクなしで）やり直した評価、フリーモードの AI チャットの各呼び出し（Token、時間、結果） | PK `id`、`task_id`、`user_id`（SET NULL） | |
 | `usage` | それ以外のモデル呼び出し。Token、時間、状態のみで、内容は持たない | PK `id`、`user_id`（SET NULL） | `assess = 1`（v2.6）は学習状況の評価の呼び出しを示し、その `purpose` は `summary` のまま |
 | `audit_outbox` | バックエンドへの送信待ちのアクティビティ行 | PK `id` | 一時的なキュー |
 | `connections` | AI の接続：アドレス、形式、ゲートウェイの認証、思考強度ファミリー `effort_family`、状態、オン／オフの `enabled` | PK `id`、`name` は大文字小文字を区別しない一意 | `format` は `openai` と `anthropic` のみ。OpenAI Responses は `openai` に `responses = 1` |

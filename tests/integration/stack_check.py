@@ -127,12 +127,12 @@ ADMIN_ROW_KEYS = ['id', 'username', 'role', 'ai', 'aiAllowed', 'disabled', 'exis
 ADMIN_LIST_ROW_KEYS = ADMIN_ROW_KEYS + ['calls']
 # v1.1: a status answer goes on with 'calls' (when the caps apply), 'why', and 'features' / 'gen' for AI+ users (v1.3:
 # 'chatDefault' between them for administrators); an
-# AdminUserRow with 'features' (FP-4) and, on administrator rows, 'freeMode' (A-OWNER-21), before 'calls'
+# AdminUserRow with 'features' (FP-4) and 'freeMode' (v3.6: on every row), before 'calls'
 def status_keys_ok(keys, calls):
     want = STATUS_KEYS + (['calls'] if calls else []) + ['why']
     return keys[:len(want)] == want and keys[len(want):] in ([], ['features', 'gen'], ['features', 'chatDefault', 'gen'])
 def admin_row_keys_ok(u, calls):
-    want = ADMIN_ROW_KEYS + ['features'] + (['freeMode'] if u.get('role') == 'admin' else []) + (['calls'] if calls else [])
+    want = ADMIN_ROW_KEYS + ['features', 'freeMode'] + (['calls'] if calls else [])
     return list(u.keys()) == want
 # v1.0: per-user caps on AI model calls (defaults 5 / 20 / 100). This check sends more calls per user than that, so the
 # administrator raises them to the maximum right after enabling AI; the caps themselves are covered by ai-service's tests
@@ -1106,8 +1106,9 @@ try:
     st, _, e = jreq('POST', '/api/ai/send', {'chatId': chat_id, 'text': 'One more question'}, headers={'Cookie': SAM, 'Origin': 'https://evil.example.com'})
     ok(st == 403 and e.get('code') == 'auth.guard', 'sam: POST /api/ai/send with a foreign Origin → 403 auth.guard. Actual %d %r' % (st, e))
 
-    # Free mode (administrators only, A12 / A13): a state of the administrator (POST /api/ai/free, freeMode in the status),
-    # not of a chat. While it is on every send of that administrator, in any chat, is free; a `free` in a send body is ignored.
+    # Free mode (switched by administrators only, A12 / A13): a state of the user (freeMode in the status), not of a chat;
+    # POST /api/ai/free is the administrator's own switch. While it is on every send of that user, in any chat, is free; a
+    # `free` in a send body is ignored.
     def free(on, cookie=None):
         return jreq('POST', '/api/ai/free', {'free': on}, headers={'Cookie': cookie} if cookie else None)
 
@@ -1126,9 +1127,13 @@ try:
        'admin: GET /api/ai/chats lists that chat without a mode. Actual %r' % ac)
     st, _, e = free(False)
     ok(st == 200 and e == {'free': False}, 'admin: POST /api/ai/free {"free": false} → 200. Actual %d %r' % (st, e))
-    # v1.1 (A-OWNER-21): the admin route sets an administrator's free mode by id; an ordinary account is refused
-    st, _, e = jreq('POST', '/api/ai/admin/free', {'userId': SAM_ID, 'free': True})
-    ok(st == 409 and e.get('code') == 'ai.freeAdminOnly', 'admin: POST /api/ai/admin/free for sam → 409 ai.freeAdminOnly. Actual %d %r' % (st, e))
+    # v3.6: the admin route sets the free mode of any account by id, sam's too (on, seen in his status, off again)
+    for on in (True, False):
+        st, _, e = jreq('POST', '/api/ai/admin/free', {'userId': SAM_ID, 'free': on})
+        ok(st == 200 and e['user'].get('freeMode') is on, 'admin: POST /api/ai/admin/free %s for sam → 200. Actual %d %r' % (on, st, e))
+        st, _, ss = jreq('GET', '/api/ai/status', headers={'Cookie': SAM})
+        ok(st == 200 and ss.get('freeMode') is on and ss['calls'].get('chatExempt', False) is on,
+           'sam: GET /api/ai/status says freeMode %s and calls.chatExempt with it. Actual %r' % (on, ss))
     st, _, e = jreq('POST', '/api/ai/admin/free', {'userId': SAM_ID, 'free': True}, headers={'Cookie': SAM})
     ok(st == 403, 'sam: POST /api/ai/admin/free → 403. Actual %d %r' % (st, e))
     fs = Stream('/api/ai/send', {'chatId': free_id, 'text': 'And one more?', 'lang': 'en', 'free': True}, COOKIE)

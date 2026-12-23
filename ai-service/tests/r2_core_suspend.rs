@@ -131,7 +131,8 @@ async fn suspend_and_resume_are_audited_once_and_idempotent() {
             "lastUsedAt",
             "tokensIn",
             "tokensOut",
-            "features"
+            "features",
+            "freeMode"
         ]
     );
     assert_eq!(

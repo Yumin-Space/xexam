@@ -51,7 +51,7 @@ function viewerMessage(m: AiMessage, show: (at: number) => void, open: Map<numbe
           : f.kind === 'noAnswer' ? t('ai.status.noAnswer', { reason: aiCodeText(f.code) })
             : t('ai.status.truncated');
   return h('li', { class: 'ai-msg ' + (user ? 'user' : 'assistant') },
-    whoLine(m, true, jobTime),
+    whoLine(m, 'api', jobTime),
     m.connection ? h('span', { class: 'tag k ais-vconn' }, m.connection) : null,
     versionSwitch(m, show),
     user ? null : reasoningEl(m, { idBase: 'ais-rs', userOpen: open.get(m.id), onToggle: (o) => open.set(m.id, o) }),

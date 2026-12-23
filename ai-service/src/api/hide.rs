@@ -1,6 +1,7 @@
 //! v1.3 sprint 2 (owner): an ordinary user (every identity that is not an administrator, `Identity::is_admin()`) never
 //! learns which AI answers: no model, connection, provider, address or gateway in any JSON body or SSE frame sent to
 //! them. Administrators keep every field. Stored data never changes; this only shapes what is sent.
+//! v3.6 (owner): the one exception is the model name of an AI Chat answer while the user is in free mode ([`for_chat`]).
 use serde_json::Value;
 
 /// Object keys that name the AI behind an answer; removed at any depth from what a non-administrator receives.
@@ -21,17 +22,25 @@ pub const HIDDEN_KEYS: [&str; 10] = [
 /// kept (`Map::retain`; never `Map::remove`, which is `swap_remove` under `preserve_order`).
 pub fn for_viewer(admin: bool, v: &mut Value) {
     if !admin {
-        strip(v);
+        strip(v, None);
     }
 }
 
-fn strip(v: &mut Value) {
+/// `for_viewer` for what AI Chat sends (the chat read, the `start` frame): a user in free mode (`free`, the effective
+/// mode) also keeps `model`, the name above an answer, and nothing else of [`HIDDEN_KEYS`].
+pub fn for_chat(admin: bool, free: bool, v: &mut Value) {
+    if !admin {
+        strip(v, free.then_some("model"));
+    }
+}
+
+fn strip(v: &mut Value, keep: Option<&str>) {
     match v {
         Value::Object(m) => {
-            m.retain(|k, _| !HIDDEN_KEYS.contains(&k.as_str()));
-            m.values_mut().for_each(strip);
+            m.retain(|k, _| !HIDDEN_KEYS.contains(&k.as_str()) || keep == Some(k.as_str()));
+            m.values_mut().for_each(|v| strip(v, keep));
         }
-        Value::Array(a) => a.iter_mut().for_each(strip),
+        Value::Array(a) => a.iter_mut().for_each(|v| strip(v, keep)),
         _ => {}
     }
 }
@@ -72,6 +81,24 @@ mod tests {
         );
         assert_eq!(v["latest"]["content"], "hi");
         assert_eq!(v["messages"][0]["content"], "a");
+    }
+
+    #[test]
+    fn a_user_in_free_mode_keeps_the_model_name_only() {
+        let mut v = sample();
+        v["chat"] = json!({"id": 1, "pick": {"connectionId": 7, "model": "demo-picked"}});
+        for_chat(false, true, &mut v);
+        assert_eq!(
+            v["messages"][0],
+            json!({"id": 1, "model": "demo-x", "content": "a"})
+        );
+        assert_eq!(v["chat"], json!({"id": 1}));
+        assert!(!v.to_string().contains("connection"), "{v}");
+        for_chat(false, false, &mut v);
+        assert!(!v.to_string().contains("\"model\""), "{v}");
+        let mut v = sample();
+        for_chat(true, false, &mut v);
+        assert_eq!(v, sample());
     }
 
     #[test]

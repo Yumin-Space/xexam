@@ -320,6 +320,7 @@ ai-service も自分のデータベースに同じことをします：v0.9 の 
 
 手順のチェックリスト、その後の確認、ロールバックは [migration.md](migration.md) にあります。
 
+- **v3.5 から v3.6 へ**（migration.md の「v3.5 → v3.6」の節）：`docker compose pull && docker compose up -d`。スキーマの変更も、新しい変数も、`docker-compose.yml` の変更もありません。
 - **v3.1（または v3.1.1〜v3.4）から v3.5 へ**（migration.md の「v3.1 → v3.5」の節）：`docker compose pull && docker compose up -d`。スキーマの変更も新しい変数もありません。`.env` で `XEXAM_PUSH_SUBJECT` か `XEXAM_PUSH_VAPID_KEY` を設定している場合（古いファイルはバックエンドに渡しません）と、付属の `cloudflared` を使っている場合（新しいバージョンになります）は、新しい `docker-compose.yml` も取得してください。
 - **v1.9 から v2.0 へ**（migration.md の「v1.9 → v2.0」の節）：`docker compose pull && docker compose up -d`。compose の変更も新しい変数もありません。データベースの整理で、見た目は変わりません：メインのデータベースはスキーマ 10 から 11 へ（バックアップは `xexam_backend_data` の `xexam-schema10-<日時>.db`）、AI データベースはスキーマ 9 から 10 へ（バックアップは `xexam_ai_data` の `xexam-ai-schema9-<日時>.db`）移ります。メインのデータベースの約 2 倍の空き容量を確保してください。学習記録が多いと最初の起動に時間がかかることがあります。v1.9 に戻すには AI のコピーの復元が必要で、メインのデータベースは不要です。
 - **v1.3（またはそれ以前の版）から v1.4 へ**（migration.md の「v1.3 → v1.4」の節）：**Docker ボリュームの名前が変わります**（`xexam_data` → `xexam_backend_data`、`xexam_link` → `xexam_ai_auth`。マウントパスと変数は変わりません）。そのため `docker compose pull && docker compose up -d` だけでは、Xexam は**空のデータベース**で起動します。新しい `docker-compose.yml` を取り込み、`docker compose pull`、`docker compose down`、`docker run --rm -v xexam_data:/from:ro -v xexam_backend_data:/to alpine sh -c 'find /to -mindepth 1 -delete && cp -a /from/. /to/'`（Portainer では `xexam_data` の中身を同じ方法で `xexam_backend_data` にコピー）、`docker compose up -d` の順に実行します。古いボリュームは手動で削除するまで手つかずのまま残ります。`xexam_link` は不要です（新しいトークンが作られます）。これはそれ以前のどの版にも当てはまり、その版自身の項目の手順に加えて行います。
@@ -388,7 +389,7 @@ ai-service の行：その起動（`Xexam AI service 0.9.1 listening on 0.0.0.0:
 
 - インストールまたはアップグレードの後、Xexam を開いて `admin` / `admin` でログインし、すぐに自分のパスワードを設定してください。それまでは、このページを開ける人なら誰でも既定のパスワードを使えます。既定のパスワードのままの管理者がいる間は、ログインページにそのアカウントの名前が出て、バックエンドの起動のたびに注意が出力されます（`docker compose logs backend`）。
 - ほかの人は **ユーザー管理**（メニュー、管理者のみ）で追加し、それぞれが使える問題集を選びます。**問題集を管理できる** 権限を持つユーザーは、問題集をインポートし、自分の問題集を更新・削除できます。
-- **AI** はインストールの後はオフです：**AI 設定** で設定し（3.4 節と [usage.md](usage.md) の第 17 節）、その後、AI チャットを使ってよいユーザーの **AI+ 機能** を **ユーザー管理** でオンにします（これらのスイッチが表示されるのは、ai-service が接続されていて、AI 設定で AI+ 機能がオンの間だけです）。新規インストールでは、AI 設定の状態の行は **接続が未設定** で始まります。管理者だけが選べるフリーモードは **設定** の **AI 対話モード** にあり、ここでの設定は要りません。
+- **AI** はインストールの後はオフです：**AI 設定** で設定し（3.4 節と [usage.md](usage.md) の第 17 節）、その後、AI チャットを使ってよいユーザーの **AI+ 機能** を **ユーザー管理** でオンにします（これらのスイッチが表示されるのは、ai-service が接続されていて、AI 設定で AI+ 機能がオンの間だけです）。新規インストールでは、AI 設定の状態の行は **接続が未設定** で始まります。フリーモード（ユーザーごとに、管理者だけがオンにできます）は **AI 設定** の **AI+ ユーザー** にあり、ここでの設定は要りません。
 - **パスワードが分からなくなったとき**：`docker compose exec backend xexam-backend reset-password admin`（Compose を使わない場合：`docker exec xexam-backend xexam-backend reset-password admin`）で新しい仮パスワードが表示されます。アカウントは有効になり、すべての場所でログアウトされ、次のログインで新しいパスワードの設定を求められます。サーバーの動作中でも使えます。
 - **パスワードの間違いでロックされたとき**：ログインのロックはバックエンドのメモリ上にあるので、`reset-password`（別のプロセス）では解除できません。ほかの管理者がユーザー管理で **ロック解除** を押すか、バックエンドを再起動します：`docker compose restart backend`。
 - Cloudflare Access の背後では 2 回ログインします（Access、次に Xexam）。自宅のネットワークの HTTP でも使えます。セッションの Cookie に `Secure` が付くのは、ページを `https://` で開いたときだけです。`XEXAM_COOKIE_SECURE=1`（第 3 節）は常に `Secure` を付けます。ブラウザが常に HTTPS で Xexam に接続する場合にだけ設定してください。

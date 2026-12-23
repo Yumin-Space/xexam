@@ -4,6 +4,7 @@
 
 > This document covers every upgrade path, newest first. From v0.8 → v0.9 on, each section has the name of its entry (for example **v3.0 → v3.1**); the older ones are numbered:
 >
+> - **v3.5 → v3.6**: `docker compose pull` and `docker compose up -d` for the three images, nothing else. No schema change (main schema 13, AI schema 11), no new variable, no `docker-compose.yml` or Nginx change. Rolling back to v3.5 needs no restore.
 > - **v3.1 → v3.5** (also from v3.1.1, v3.2, v3.3 and v3.4): `docker compose pull` and `docker compose up -d`, nothing else is required. No schema change (main schema 13, AI schema 11), no new variable. You need the new `docker-compose.yml` only if you set `XEXAM_PUSH_SUBJECT` or `XEXAM_PUSH_VAPID_KEY` in `.env`, or use the bundled `cloudflared`. Rolling back needs no restore.
 > - **v3.0 → v3.1**: `docker compose pull` and `docker compose up -d`, nothing else is required. The main database moves to schema 13 on start after the copy `backups/xexam-schema12-<date-time>.db` (five new tables and three new columns: question bank categories, signed-in devices, notifications and the markers of unfinished practices); the AI database stays at schema 11. Two optional new variables (`XEXAM_PUSH_SUBJECT`, `XEXAM_PUSH_VAPID_KEY`), no required `docker-compose.yml` or Nginx change for a standard install. Rolling back to v3.0 works without a restore; deleting a user afterwards needs the SQL of “Going back to v3.0”.
 > - **v2.9 → v3.0**: nothing to do besides `docker compose pull` and `docker compose up -d`. No database change (main schema 12, AI schema 11), no new variable, no `docker-compose.yml` or Nginx change. Rolling back to v2.9 needs no restore.
@@ -37,6 +38,27 @@
 > **Going straight to v1.0 from an older version** applies every step of the sections below in one go with the current images: one backup named after the schema the database had, then the migration to the current schema (6 for the main database, 4 for the AI database). The sections below are written for the version they lead to, so where one says schema 5, v1.0 ends at schema 6, the log says `Upgraded the database to schema 6`, `/api/info` shows `1.0` and ai-service creates its database at schema 4.
 >
 > **Every upgrade from v0.6 or older retires all your questions.** Since v0.7 only the six-column Excel layout can be imported, and every start retires the questions that were imported from the three- and four-column layouts of earlier versions; every question of v0.6 and older is in one of those. The banks, the study records and the statistics stay. Prepare a six-column version of each workbook before you upgrade (section 12 of [usage.md](usage.md)), and update each bank with it afterwards (section 2.4).
+
+## v3.5 → v3.6
+
+### What changes
+
+- **The databases** stay at schema 13 (main) and schema 11 (AI). No backup copy is written, because nothing is migrated.
+- **Free mode for normal users**: administrators can switch it on for each user in **AI settings** → **AI+ users**. It is off for every normal user after the upgrade, and stays on for the administrators who had it on.
+- **AI Chat in free mode is no longer limited** by the per-user request caps and the site-wide daily token budget, for administrators too. It uses your API quota; if you unticked **Administrators are not limited by the AI request caps** to limit administrators, their chat in free mode is now outside the caps as well.
+- **Scripts that call the API** keep working. `POST /api/ai/admin/free` accepts every account (409 `ai.freeAdminOnly` is gone), every user row has `freeMode`, and `calls` of the status can have `chatExempt` ([api.md](api.md)).
+
+### Upgrade
+
+`docker compose pull`, then `docker compose up -d`; upgrade the three images together. `docker-compose.yml`, `.env` and the data volumes stay as they are.
+
+### Check
+
+The app menu shows **Xexam v3.6**, and in **AI settings** → **AI+ users** every row has the **Free mode** switch.
+
+### Going back to v3.5
+
+Change `:latest` to `:v3.5` for the three images and run `docker compose up -d`. **No restore is needed.** Normal users are then no longer in free mode (v3.5 ignores the value), and the usage by feature shows the free-mode chats made with v3.6 under **AI bank import**; both are right again after the next upgrade. To go back further, continue with the next section.
 
 ## v3.1 → v3.5
 

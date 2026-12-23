@@ -43,9 +43,10 @@ PAGE_STEP = 5                               # seconds: the capacity search steps
 # Function groups: (name shown in the job list, id patterns). First match wins; a pattern is an exact id or an fnmatch pattern.
 FUNCTIONS = [
     ('AI chat · conversation', ['W-CH-*', 'W-V13-CV', 'W-V13-ED', 'W-V13-MM', 'W-V22-CS', 'W-V23-CMP', 'W-V23-CTR', 'W-V23-EN',
-                                'W-V23-LT', 'W-V23-NT', 'W-V23-HD']),
+                                'W-V23-LT', 'W-V23-NT', 'W-V23-HD', 'W-V36-FREE-2']),
     ('AI chat · history drawer', ['W-V23-*']),
-    ('AI settings · connections and models', ['W-AS-1', 'W-AS-2', 'W-AS-3', 'W-V13-AC', 'W-V13-AT', 'W-V22-MS', 'W-FP-1', 'W-CAP-*']),
+    ('AI settings · connections and models', ['W-AS-1', 'W-AS-2', 'W-AS-3', 'W-V13-AC', 'W-V13-AT', 'W-V22-MS', 'W-FP-1', 'W-CAP-*',
+                                               'W-V36-FREE-1']),
     ('AI settings · usage and tokens', ['W-UC-*', 'W-PT-*', 'W-TK-*']),
     ('banks and AI import', ['W-IM-*', 'W-GB-*', 'W-JC-1', 'W-V22-GJ', 'W-L26', 'W-L57', 'W-L73', 'W-BK-29', 'W-AB-2', 'W-V31-CAT-*', 'W-V34-CAT-*',
                              'W-V35-ACT-1']),

@@ -1,6 +1,7 @@
-//! Free mode (round 2, item 27, reworked): a state of the administrator, not of a chat. While it is on, every message in
-//! any chat (old or new) is answered with the language line alone and no memories; while it is off, every message is
-//! normal. Plain users never have it. `POST /api/ai/free`, `freeMode` in the status.
+//! Free mode (round 2, item 27, reworked): a state of the user, not of a chat, here of the administrator. While it is
+//! on, every message in any chat (old or new) is answered with the language line alone and no memories; while it is off,
+//! every message is normal. Plain users cannot switch it (granting it to them: v36_free_mode.rs). `POST /api/ai/free`,
+//! `freeMode` in the status.
 mod common;
 
 use common::*;
@@ -141,7 +142,7 @@ async fn the_mode_follows_the_administrator_into_old_and_new_chats() {
 }
 
 #[tokio::test]
-async fn only_administrators_have_free_mode() {
+async fn only_administrators_switch_their_own_free_mode() {
     let t = start().await;
     let admin = t.user("admin", true, false);
     let sam = t.user("sam", false, true);
@@ -151,7 +152,7 @@ async fn only_administrators_have_free_mode() {
     assert_eq!(v["code"], json!("ai.adminOnly"));
     let (_, st) = t.get("/api/ai/status", &sam).await;
     assert_eq!(st["freeMode"], json!(false));
-    // a stored flag never counts for a plain user (e.g. after a demotion)
+    // the flag of an administrator never counts for a plain user (e.g. after a demotion)
     set_free(&t, &admin, true).await;
     t.db()
         .execute("UPDATE users SET free_mode = 1", [])

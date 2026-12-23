@@ -714,7 +714,7 @@ flowchart LR
 | GET | `/api/ai/chat` | 已签名 | `?id=<对话 id>` | `{"chat": ChatSummary, "messages": [Message]}` |
 | POST | `/api/ai/send` | AI 用户 | `{"chatId": <id> \| null, "text": "…", "lang"?: "en" \| "zh" \| "ja", "free"?: <ignored>}` | **事件流**（5.3） |
 | POST | `/api/ai/retry` | AI 用户 | `{"chatId": <id>, "lang"?: "en" \| "zh" \| "ja"}` | **事件流**（5.3） |
-| POST | `/api/ai/free` | 管理员 | `{"free": <bool>}` | `{"free": <bool>}`（管理员的自由模式，见下） |
+| POST | `/api/ai/free` | 管理员 | `{"free": <bool>}` | `{"free": <bool>}`（管理员自己的自由模式，见下） |
 | POST | `/api/ai/stop` | 已签名 | `{}` 或 `{"chatId": <id>}` | `{"ok": true, "stopped": <bool>}` |
 | POST | `/api/ai/chats/delete` | 已签名 | `{"id": <id>}` 或 `{"all": true}` | `{"deleted": <n>}` |
 | POST | `/api/ai/study/ask` | AI 用户 | `StudyAsk`（5.5）：`kind` 为 `hint` 或 `explain`，加上场次和题目 | **事件流**（5.3、5.5）*(v0.9)* |
@@ -768,13 +768,14 @@ Status        {"enabled": bool,          // AI+ 可用：AI+ 功能已开启（�
                "messageChars": 16000, "memoryTokens": n,               // 安全上限（v1.0）：messageChars 是一条消息的固定上限，始终是 16000；memoryTokens 是每条记忆的上限（估算的 Token 数），默认 200
                "keyProblem": bool,       // 只对管理员：已保存的密钥无法使用（对其他人是 false）
                "configured": bool,       // 只对管理员：已保存模型和需要的密钥（对其他人是 false）
-               "freeMode": bool,         // 只对管理员：你的自由模式开着（对其他人是 false），见 POST /api/ai/free
-               "calls"?: {"used": {"minute": n, "hour": n, "day": n}, "caps": {"minute": n, "hour": n, "day": n}, "blocked": null | {"cap", "limit", "retryAt"}}}   // v1.0：只在 AI+ 对你可用时才有（暂停与否都有）；见 5.6
+               "freeMode": bool,         // 你的自由模式开着（v3.6：管理员给普通用户开启时也是 true），见下面的自由模式
+               "calls"?: {"used": {"minute": n, "hour": n, "day": n}, "caps": {"minute": n, "hour": n, "day": n}, "blocked": null | {"cap", "limit", "retryAt"},
+                         "chatExempt"?: true}}   // v1.0：只在 AI+ 对你可用时才有（暂停与否都有）；见 5.6。v3.6："chatExempt" 只在你的自由模式开着时才有（这时数字说的是其他功能）
 ChatSummary   {"id": n, "title": str, "createdAt": n, "updatedAt": n, "messageCount": n, "running": bool,   // 对话没有模式
                "kind": "chat"|"practice"|"exam"|"summary",   // v0.9：AI 对话，或者一场练习、一场考试、一份记录总结的学习对话
                "recordId": n|null}                          // v0.9：学习对话在主程序里对应的记录（只用于显示），否则为 null
 Message       {"id": n, "role": "user"|"assistant", "content": str, "status": "streaming"|"done"|"stopped"|"error",
-               "error": code|null, "truncated": bool, "model": str|null, "createdAt": n,   // "model"（和 "connection"）仅管理员可见（v1.3）：其他人收到的消息里没有这个键
+               "error": code|null, "truncated": bool, "model": str|null, "createdAt": n,   // "model"（和 "connection"）仅管理员可见（v1.3）：其他人收到的消息里没有这个键；v3.6：自由模式下的普通用户有 "model"
                "reasoning": str|null, "reasoningMs": n|null, "reasoningTruncated": bool,   // v1.3：AI 对话的回答；其他情况（用户消息、旧回答、学习回答）是 null / null / false
                "free": bool,            // 这条消息是在哪种模式下写的（或回答的）：true = 自由模式
                // v0.9（AI 对话的消息 kind 是 "chat"，其余六个是 null）
@@ -802,6 +803,7 @@ Usage         {"days": n|null, "period": "7d"|"30d"|"90d"|"365d"|"12h"|"today", 
 AdminUserRow  {"id": n, "username": str, "role": "admin"|"user", "ai": bool, "aiAllowed": bool, "disabled": bool,
                "exists": bool, "suspended": bool,   // suspended：用户被暂停了（对管理员永远不是 true）
                "chats": n, "messages": n, "memories": n, "lastUsedAt": n|null,
+               "freeMode": bool,          // v3.6：每一行都有（以前只有管理员的行有）
                "tokensIn": n, "tokensOut": n,   // 所有时间；从 v3.5 起 lastUsedAt 和 Token 数包括这个用户的每次 AI 调用，AI 出题和文件导入也算在内（它们仍然不计入请求次数上限）
                "calls": {"used": {"minute": n, "hour": n, "day": n}, "blocked": null | {"cap", "limit", "retryAt"}}}   // v1.0：现在计入的调用（5.6），和 Status 里的形状一样，只是没有 caps
 StudySample   {"used": n, "usable": n, "wrong": n}   // v0.9，总结：发送的答错的题 / 题目仍然存在的答错的题 / 记录里答错的题
@@ -818,8 +820,9 @@ RunningInfo   {"chatId": n, "messageId": n, "chatKind": str, "kind": str, "quest
 时间都是 Unix 秒。各路由的说明：
 
 - **`lang`** *(v0.8，第二轮)* 在 `send`、`retry` 和 `memories/suggest` 里是设置页面的语言：`"en"`、`"zh"` 或 `"ja"`（`"zh-CN"` 按 `zh` 接受）。学习助手被告知始终用这种语言回答，除非用户在那条消息里要求用另一种；记忆建议也用这种语言写。没有 `lang` 表示英语（ai-service 不知道用户的设置，所以前端总是发送它）。给了这个键但值是别的任何东西（别的字符串、数字、`null`、`""`）是 400 `ai.badRequest`，什么都不保存，也不发给服务商。每个请求使用它自己的 `lang`，所以同一个对话可以在两条消息之间换语言；重试使用重试请求的 `lang`。
-- **`send`**：`text` 去掉首尾空白后需要 1 到 16 000 个字符（一条消息的固定上限，v1.0 起不再是设置；为空时 400 `ai.badRequest`，太长时 400 `ai.tooLong`，带 `limit` 16000）。`chatId: null`（或不写这个键）开始一个新对话，标题取文字的开头（最多 60 个字符）；超过 `chatsPerUser` 的新对话是 409 `ai.chatLimit`，会超过 `messagesPerChat` 的对话是 409 `ai.messageLimit`。回答的**模式**不是请求的一部分：它是管理员当时的自由模式（见下一条）。请求体里的 `free` 键仍然接受，但不论值是什么都会被**忽略**（不报错，也没有效果）；对话没有模式，`ChatSummary` 也没有 `free`。发给服务商的历史是这个对话里以前已完成或已停止、带文字的消息，从最新的开始，最多 24 000 个字符（v1.0；即 v0.9.1 的预算），然后按时间顺序排列，不论每条消息是在哪种模式下写的（见 **提示词和历史**）。
-- **自由模式**是**管理员**的状态，不是对话的状态。`POST /api/ai/free` 带 `{"free": true}` 或 `{"free": false}` 把它打开或关闭，回答 `{"free": <bool>}`。请求体必须正好只有布尔值的键 `free`（别的任何情况都是 400 `ai.badRequest`）；这个路由只有管理员可用（其他人 403 `ai.adminOnly`），AI 关闭时也可用；重复调用没有害处。这个状态按用户保存在 ai-service 自己的数据库里（`users.free_mode`），所以重新加载页面、换浏览器和重启之后都还在，`GET /api/ai/status` 用 `freeMode` 报告它（对普通用户始终是 `false`，不管保存的是什么：被降级的管理员照常得到普通回答，再次成为管理员时保存的标记又会生效）。它**开着**时，这位管理员在任何对话（旧的或新的）里的每个 `send` 和 `retry` 都用自由模式回答：系统提示词只有回复语言那一行（没有学习助手的指示、没有日期、没有记忆；记忆甚至不会被读取）。它**关着**时，每条消息都按普通模式回答。改动从**下一条**消息起生效；已经在生成的回答保持它开始时的模式。**每条消息都记录自己的模式**（`Message.free`，以及事件流里的 `start.free`）：一个问题和它的回答用发送这个问题时有效的模式，重试用重试时的模式（并且也记在那个问题上）。自由模式只解除 Xexam 自己的学习助手角色，从不解除服务商自己的安全规则。AI 对话里没有它的开关和分隔线：选择在**设置**里的「AI 对话模式」一节（普通模式 / 自由模式；只有能使用 AI 的管理员看得到它），模式开着时，AI 对话在标题旁边显示一个绿色的「自由模式」标签。
+- **`send`**：`text` 去掉首尾空白后需要 1 到 16 000 个字符（一条消息的固定上限，v1.0 起不再是设置；为空时 400 `ai.badRequest`，太长时 400 `ai.tooLong`，带 `limit` 16000）。`chatId: null`（或不写这个键）开始一个新对话，标题取文字的开头（最多 60 个字符）；超过 `chatsPerUser` 的新对话是 409 `ai.chatLimit`，会超过 `messagesPerChat` 的对话是 409 `ai.messageLimit`。回答的**模式**不是请求的一部分：它是用户当时的自由模式（见下一条）。请求体里的 `free` 键仍然接受，但不论值是什么都会被**忽略**（不报错，也没有效果）；对话没有模式，`ChatSummary` 也没有 `free`。发给服务商的历史是这个对话里以前已完成或已停止、带文字的消息，从最新的开始，最多 24 000 个字符（v1.0；即 v0.9.1 的预算），然后按时间顺序排列，不论每条消息是在哪种模式下写的（见 **提示词和历史**）。
+- **自由模式**是**用户**的状态，不是对话的状态。只有管理员能切换：自己的用 `POST /api/ai/free`，任何账户的用 `POST /api/ai/admin/free`（5.7；*(v3.6)* 也包括普通用户）。`POST /api/ai/free` 带 `{"free": true}` 或 `{"free": false}` 把它打开或关闭，回答 `{"free": <bool>}`。请求体必须正好只有布尔值的键 `free`（别的任何情况都是 400 `ai.badRequest`）；这个路由只有管理员可用（其他人 403 `ai.adminOnly`），AI 关闭时也可用；重复调用没有害处。这个状态按用户保存在 ai-service 自己的数据库里（`users.free_mode`），所以重新加载页面、换浏览器和重启之后都还在，`GET /api/ai/status` 用 `freeMode` 报告实际生效的值。*(v3.6)* `users.free_mode` 是 0 = 关闭，1 = 管理员账户开启，2 = 管理员给普通用户开启。管理员只要不是 0 就处于自由模式，普通用户只有 2 才算，所以以前的管理员留下的值不起作用（再次成为管理员时又会生效）。它**开着**时，这位用户在任何对话（旧的或新的）里的每个 `send` 和 `retry` 都用自由模式回答：系统提示词只有回复语言那一行（没有学习助手的指示、没有日期、没有记忆；记忆甚至不会被读取）。它**关着**时，每条消息都按普通模式回答。改动从**下一条**消息起生效；已经在生成的回答保持它开始时的模式。**每条消息都记录自己的模式**（`Message.free`，以及事件流里的 `start.free`）：一个问题和它的回答用发送这个问题时有效的模式，重试用重试时的模式（并且也记在那个问题上）。自由模式只解除 Xexam 自己的学习助手角色，从不解除服务商自己的安全规则。AI 对话里没有它的开关和分隔线：开关是 **AI 设置** → **AI+ 用户** 里用户那一行的 **自由模式**，模式开着时，AI 对话在标题旁边显示一个绿色的「自由模式」标签。
+- **自由模式下的普通用户** *(v3.6)* 什么都不能选：不是 `null` 的 `model` 或 `effort`，以及 `POST /api/ai/chat/model`，都和任何普通用户一样被拒绝，对话里保存的选择会被忽略，回答用 AI 设置里 AI 对话的模型和强度。他能得到的是**模型名称**：模式开着时，`start` 帧以及 `GET /api/ai/chat` 和 `POST /api/ai/branch` 的消息里有 `model`，更早的回答也有（见 5.8）。自由模式下，任何人的 AI 对话都不受请求上限和每日 token 预算的限制（见 5.6）。
 - **提示词和历史。** 普通回答的系统提示词是带今天日期的学习助手文字，然后是用户的记忆（最近更新的在前，只放完整的笔记，最多 4000 个字符），最后是回复语言那一行。固定的部分在前，每个请求不同的部分在后，所以每个请求的开头在请求之间是相同的。当发送的历史里有和当前模式**不同**模式下写的消息时（刚切换之后），语言那一行之后会多**一行简短的模式说明**：`Current mode: normal (Xexam study assistant); earlier turns may be free mode.` 或 `Current mode: free (general assistant, not the study-assistant role); earlier turns may be normal mode.` 没有这样的消息时就没有模式说明，自由模式的提示词只有语言那一行。**旧消息在发送前会被缩短**：历史里最新的 4 条消息完整发送，更早的回答截成前 800 个字符再加 `…(shortened)`，更早的问题截成前 2000 个字符再加 `…`。截断只取决于消息本身和它的新旧，所以同一条消息总是得到同样的文字；历史额度按缩短后的长度计算。保存的消息从不改变。
 - **提示词缓存。** 在 **Anthropic** 格式里，系统提示词作为一个文本块发送，带一个 `cache_control`（`ephemeral`）断点，历史的最后一条消息（新问题之前的那条）得到第二个，所以对话能重用它缓存的开头。在 **OpenAI** 格式里，聊天请求什么都不加（自动缓存的服务商自己会缓存）；带缓存前缀的调用（AI 导入和出题）把系统消息和第一条用户消息作为 content-part 数组发送，前缀部分带 `cache_control` 断点，LiteLLM 这类基于 Anthropic 的网关会透传。服务器以 400 或 422 拒绝时，会用普通字符串再发一次，并在内存里记住该连接不带标记，直到服务重启。服务商报告的、由它的缓存提供的部分（`cache_read_input_tokens`，或 `prompt_tokens_details.cached_tokens`）随这次调用一起保存，并在 `admin/usage` 里显示为 `tokensCached`；它是 `tokensIn` 的一部分，不是额外加上去的，什么都没报告的服务商计为 0。缓存改变的是服务商收的费用，从不改变回答。
 - **`retry`**：对话的最后一条消息必须是一个失败了或被停止的回答，并且在一条用户消息之后；它会在原位置重新生成（同一个消息 id，没有新的用户消息）。否则是 409 `ai.notRetryable`。*(v0.9)* 学习回答（提示、解析或总结：`kind` 不是 `chat` 的消息）永远不能这样重试，即使它失败了或被停止了：409 `ai.notRetryable`。它要通过它自己的路由（5.5）重新提问，那里保留它自己的提示词和回答检查。*(v0.9.1)* 重试发给服务商的请求，以附在最后一个用户回合末尾的带编号备注 `(Regenerate request #N: …)` 结尾：N 在这个回答第一次重试时是 2，下一次是 3，依此类推（只在 ai-service 的内存里计数，所以重启后重新计数）。备注从不保存也不显示。服务商是 Cloudflare AI Gateway 时，请求还带上请求头 `cf-aig-skip-cache: true`，所以网关不会用缓存来回答。再问一次的学习回答也带同样的备注和请求头（5.5）。
@@ -848,7 +851,7 @@ RunningInfo   {"chatId": n, "messageId": n, "chatKind": str, "kind": str, "quest
 
 | 事件 | `data` | 什么时候 |
 |---|---|---|
-| `start` | `{"chatId": n, "chatTitle": str, "userMessageId": n, "assistantMessageId": n, "model": str, "newChat": bool, "retry": bool, "free": bool, "chatKind": str}` | 第一个，总是有；`free` 是这条回答所用的模式（管理员当时的自由模式）；*(v0.9)* `chatKind` 是对话的类型（新对话是 `chat`）。学习路由会发送更多的键（5.5）。*(v1.3)* `model` 只发给管理员：非管理员的帧里没有 `model`、`connection` 和 `modelFallback`（5.8） |
+| `start` | `{"chatId": n, "chatTitle": str, "userMessageId": n, "assistantMessageId": n, "model": str, "newChat": bool, "retry": bool, "free": bool, "chatKind": str}` | 第一个，总是有；`free` 是这条回答所用的模式（用户当时的自由模式）；*(v0.9)* `chatKind` 是对话的类型（新对话是 `chat`）。学习路由会发送更多的键（5.5）。*(v1.3)* `model` 只发给管理员：非管理员的帧里没有 `model`、`connection` 和 `modelFallback`（5.8）；*(v3.6)* 自由模式下的普通用户，在 AI 对话的帧里有 `model` |
 | `thinking` | `{}` | *(第二轮)* 最多一次，而且只在第一个 `delta` 之前：模型开始发送它的推理（OpenAI 的 `reasoning_content` / `reasoning`，Anthropic 的 thinking 块；*(v0.9)* 还有 OpenAI 格式的回答一开头的 `<think>…</think>`、`<thinking>…</thinking>` 或 `<thought>…</thought>` 块，有些服务器把它当作文字发送）。*(v1.3)* 如果有文字，它随后以 `reasoning` 帧到达（只有 AI 对话）；从不记入日志。不发送文字的服务商只会有这一个帧 |
 | `reasoning` | `{"text": str}` | *(v1.3)* 模型推理的下一段，不会为空；只有 AI 对话的回答（提示、解析和总结从不有），而且只在第一个 `delta` 之前。所有片段加起来最多 32 768 字节 |
 | `reasoningDone` | `{"ms": n, "truncated": bool}` | *(v1.3)* 只发一次，而且只在至少发过一个 `reasoning` 帧时；总是在第一个 `delta` 之前、也在结束帧之前。`ms` 从第一段推理算到第一段回答文字（或流结束）；`truncated`：文字在上限处被截断 |
@@ -879,7 +882,7 @@ event: done
 data: {"status":"done","tokensIn":38,"tokensOut":112,"truncated":false}
 ```
 
-上面的 `start` 帧是管理员的。非管理员的帧里没有 `model`（也没有 `connection` 和 `modelFallback`），见 5.8。
+上面的 `start` 帧是管理员的。非管理员的帧里没有 `model`（自由模式的 AI 对话除外，v3.6），也没有 `connection` 和 `modelFallback`，见 5.8。
 
 - 其间没有发送别的内容时，每 15 秒会有一行注释 `: keep-alive`。`done`、`stopped` 或 `error` 中正好一个结束这个流；然后服务器关闭它。
 - **回答不依赖于连接。** 客户端离开后，ai-service会继续生成回答，最多每 2 秒、并在结束时保存它的文字。`GET /api/ai/status`（`running`）和 `GET /api/ai/chat`（`status: "streaming"` 的消息和已经生成的文字，对话里 `running: true`）会显示它；请每 2 秒读取一次对话，直到它结束。因为崩溃而停在 `streaming` 的消息会在下次启动时被标记为 `error`，错误码 `ai.interrupted`。
@@ -1057,7 +1060,8 @@ data: {"chatId":12,"chatTitle":"2026-11-12 09:30","userMessageId":41,"assistantM
 
 ### 5.6 每用户的请求上限和回答长度 *(v1.0)*
 
-- **计入的情况。** 每一个通过准入后、由 ai-service 为登录用户向 AI 服务商发出的调用：AI 对话的发送和重试（包括自由模式）、学习的提问（提示、解析、总结，包括「重新生成」和「停止它，生成这一个」）以及每次记忆建议。结果如何不影响计数：以停止或出错结束的调用也计入。不计入的：管理员的连接和模型测试（`connections/save`、`connections/test`、`models/pick`、`models/test`、带 `default` 的 `enable`）和模型列表（`admin/models`）；读取已保存的回答、对话或记忆；以及在准入之前就被拒绝的请求（`ai.busy`、`ai.serverBusy`、`ai.disabled`、`ai.suspended`、`ai.tooLong`、`ai.chatLimit`、`ai.messageLimit`、`ai.memoryTooLong`）。管理员和其他人有同样的上限。
+- **计入的情况。** 每一个通过准入后、由 ai-service 为登录用户向 AI 服务商发出的调用：AI 对话的发送和重试（从 v3.6 起不包括自由模式，见下）、学习的提问（提示、解析、总结，包括「重新生成」和「停止它，生成这一个」）以及每次记忆建议。结果如何不影响计数：以停止或出错结束的调用也计入。不计入的：管理员的连接和模型测试（`connections/save`、`connections/test`、`models/pick`、`models/test`、带 `default` 的 `enable`）和模型列表（`admin/models`）；读取已保存的回答、对话或记忆；以及在准入之前就被拒绝的请求（`ai.busy`、`ai.serverBusy`、`ai.disabled`、`ai.suspended`、`ai.tooLong`、`ai.chatLimit`、`ai.messageLimit`、`ai.memoryTooLong`）。`callsAdminsExempt` 为 0 时，管理员和其他人有同样的上限。
+- **自由模式** *(v3.6)*。在自由模式下发出的 AI 对话调用（`send`、`retry`、`regenerate`、`edit`），不管是普通用户还是管理员，既不会被这些上限也不会被每日 token 预算拒绝，进行中和结束后都不计入请求上限（它的 token 仍计入每日预算，预算用完后普通用户的其他请求会被拒绝）；状态里的 `calls.chatExempt` 说明了这一点。同一个用户的提示、解析、总结、学习评估和记忆建议仍然受上限限制。调用仍会记录：在 `GET /api/ai/admin/usage` 里算作 AI 对话，并计入当天的 token。模式只在收到请求时读取一次。`ai.busy`、`ai.serverBusy`、`ai.tooLong`、`ai.chatLimit` 和 `ai.messageLimit` 照常适用。
 - **上限。** 每个用户：`callsPerMinute`（默认 5）、`callsPerHour`（20）和 `callsPerDay`（100），在 `admin/limits` 里设置。分钟和小时上限是滚动窗口（最近 60 秒和最近 3 600 秒）。天上限统计服务器时区（ai-service 的 `TZ`，见 deployment.md）今天 0 点以来开始的调用，并在下一个 0 点重新开始。正在进行的调用也计入。降低上限从不停止正在进行的调用；它会阻止该用户，直到有足够的调用离开窗口，或者（天上限）直到下一个 0 点。
 - **拒绝。** HTTP 429，JSON，带响应头 `Retry-After`（和 `retryAfter` 的秒数相同）：
 
@@ -1084,7 +1088,7 @@ data: {"chatId":12,"chatTitle":"2026-11-12 09:30","userMessageId":41,"assistantM
 | `GET /api/ai/admin/gen?limit=50` | 管理员 | 所有用户的近期任务（`limit` 为 1 到 200）。 |
 | `POST /api/ai/import/upload` | 有 AI+ 且拥有导入功能与题库管理权限的用户 | 原始正文，`Content-Type: application/octet-stream`（其他类型返回 415 `ai.badRequest`），文件名以 URL 编码放在 `X-Filename` 中。不超过 AI 设置中的文件上限。返回带预览的任务。文件识别期间，任务的 `read` 为 `{"done": n, "total": m}`（已读部分数/全部部分数；部分数确定之前为 `{0, 0}`），卡片上显示为 **正在识别 n/m 段**。失败 `ai.import.tooMuchText` 带有 `errorArg`：问题文件的最大字数（300 000 与 10 000 × (`recognizeMaxCalls` − 2) 中较小者），显示在提示中。至少有 3 行像题目的文件不再单独做分类调用，由最前面 2 段判断它是否是题目。 |
 | `POST /api/ai/import/confirm` | 任务所有者 | 确认预览。请求体 `{"id", "name"}`：`name` 是确认步骤里填写的题库名称（必填，去掉首尾空白；为空返回 400 `ai.import.nameEmpty`，太长或含控制字符返回 400 `ai.gen.badName`，已有同名题库返回 409 `ai.import.nameTaken`；任务继续等待，不创建任何内容）。*(v3.4)* 可选的 `categoryId`（`<int>` 或 `null`，仅管理员）：新题库放进这个分类；不是正整数，或非管理员带了分类，返回 400 `ai.badRequest`，任务继续等待。再次检查权限；题库由后端创建；每日配额在此计入。 |
-| `POST /api/ai/admin/free` | 管理员 | 管理员账户的自由模式。对象不是管理员时：409 `ai.freeAdminOnly`。 |
+| `POST /api/ai/admin/free` | 管理员 | 切换一个账户的自由模式：请求体 `{"userId": n, "free": bool}`，回答 `{"user": AdminUserRow}`。*(v3.6)* 任何账户都可以，包括普通用户（以前只能是管理员，否则 409 `ai.freeAdminOnly`；这个错误码已经没有了）。用户不存在时 404 `ai.notFound`。 |
 | `POST /api/ai/admin/features` | 管理员 | 设置用户的功能权限：v2.5 及以前是六个键（`chat`、`hint`、`explain`、`summary`、`generate`、`import`），v2.6 起是**七个**（`assess` 在 `summary` 之后；对象必须正好包含这七个布尔值，否则 400 `ai.badRequest`）。管理员从不因每个用户的功能权限被拒绝。 |
 | `POST /api/banks/sheets/delete` | 题库管理（主应用） | 请求体 `{"id": <题库 ID>, "sheets": ["…"], "withRecords": true 或 false}`。删除可管理题库中的部分工作表，回答和 `POST /api/banks/delete` 一样；*(v3.5)* 可选的 `"slim": true` 同样会让回答不含 `bank`。404 `MSG_BANK_NOT_FOUND`；列出全部工作表时 400 `MSG_SHEETS_ALL`（应改为删除整个题库）；AI 题库为 400 `MSG_AI_BANK_SHEETS`。 |
 
@@ -1112,11 +1116,11 @@ data: {"chatId":12,"chatTitle":"2026-11-12 09:30","userMessageId":41,"assistantM
 | `POST /api/ai/edit` | `{chatId, messageId, text, lang, model?}` | 某个问题的新版本及其回答 |
 | `POST /api/ai/retry` | `{chatId, lang}` | 等同于对最后一个回答 `regenerate`（为已打开的标签页保留） |
 | `POST /api/ai/branch` | `{chatId, messageId}` | 显示该版本所在的分支。不调用 AI，不计请求；写回答期间返回 `409 ai.busy` |
-| `POST /api/ai/chat/model` | `{chatId, model}` | 管理员、自由模式对话：保存或清除对话的模型 |
+| `POST /api/ai/chat/model` | `{chatId, model}` | 自由模式下的管理员：保存或清除对话的模型（普通用户即使在自由模式下也不行） |
 
 流的 `start` 帧还有 `mode`（`send`、`regenerate`、`edit`）、`parentId`、`versions`、`connection`（管理员）和 `modelFallback`。非管理员或自由模式之外带来的 `model` 会被拒绝（`403 ai.notAllowed`、`400 ai.badModel`）。新的错误：`409 ai.branchMoved`（目标不在当前分支上；重新加载）、`409 ai.notRetryable`、`409 ai.messageLimit`（每个版本都算）、`409 ai.busy`。
 
-**提示、解析和总结。** `POST /api/ai/study/ask` 接受可选的布尔 `fresh`（只有**重新生成**会发），`start` 帧有 `shared: true | false`。命中共享回答时，回答以一个 `delta` 到达。`GET /api/ai/status` 有按用户的 `features`（全局开关、用户的勾选和可用的模型；管理员只看可用的模型）、`calls.exempt`，管理员还有 `chatDefault`。
+**提示、解析和总结。** `POST /api/ai/study/ask` 接受可选的布尔 `fresh`（只有**重新生成**会发），`start` 帧有 `shared: true | false`。命中共享回答时，回答以一个 `delta` 到达。`GET /api/ai/status` 有按用户的 `features`（全局开关、用户的勾选和可用的模型；管理员只看可用的模型）、`calls.exempt`、`calls.chatExempt` *(v3.6)*，管理员还有 `chatDefault`。
 
 **出题。** 带 `after` 的 `GET /api/ai/gen/job?id=&after=&lang=` 还返回 `items`（最多 20 个，已写好的题，用 `lang`）、`last` 和 `gone`；任务有 `phase`（`planning`、`writing`、`saving`）、`chunks` 和 `prefixTokens`。`POST /api/ai/gen/start`：来源需要超过 `genMaxChunks` 份时返回 `409 ai.gen.tooBig`（带 `tokens`、`chunks`、`limit`）。每日 Token 预算用完期间（普通用户）返回 `429 ai.budget`。*(v3.5)* 在 `saving` 阶段，保存没有得到应答时最多重试 2 分钟，仍然不行任务才以 `ai.gen.save` 失败；ai-service 停止时正在保存的任务，下次启动后最多查询 10 分钟，然后以 `done` 结束（`made` 是实际的题数），或以 `ai.gen.interrupted` 结束（不计次数）。AI 导入也用同样的方式保存题库。
 
@@ -1409,14 +1413,14 @@ Web 推送由 ai-service 投递。和位置查询一样，是 ai-service **来�
 - **版本**：`GET /api/info` 返回 `"version": "1.1"`，AI 服务的 `/healthz` 也一样。
 
 
-**非管理员永远收不到的内容（v1.3）。** 回答背后的 AI 在服务器端对所有非管理员隐藏：ai-service 会从发给他们的每个 JSON 响应体和每个 `start` 帧里去掉键 `model`、`modelFallback`、`connection`、`connectionId`、`connectionName`、`pick`、`chatDefault`、`provider`、`baseUrl` 和 `host`（任何深度；其他键的值，例如回答文字，从不改动）。涉及 `send`、`regenerate`、`edit`、`retry`、`study/ask`（包括共享命中）和 `summary/ask` 的 `start` 帧，以及 `GET /api/ai/chat`、`POST /api/ai/branch`、`GET /api/ai/study/saved`、`GET /api/ai/summary/saved` 和 `GET /api/ai/status`。`start` 之后的帧和错误文字从不点出服务商或模型。管理员照旧收到每个键，在自己的对话里和管理员查看对话时都一样。存储的数据不变：`messages.model`、`messages.connection`、用量行和共享回答仍然记录模型。
+**非管理员永远收不到的内容（v1.3）。** 回答背后的 AI 在服务器端对所有非管理员隐藏：ai-service 会从发给他们的每个 JSON 响应体和每个 `start` 帧里去掉键 `model`、`modelFallback`、`connection`、`connectionId`、`connectionName`、`pick`、`chatDefault`、`provider`、`baseUrl` 和 `host`（任何深度；其他键的值，例如回答文字，从不改动）。涉及 `send`、`regenerate`、`edit`、`retry`、`study/ask`（包括共享命中）和 `summary/ask` 的 `start` 帧，以及 `GET /api/ai/chat`、`POST /api/ai/branch`、`GET /api/ai/study/saved`、`GET /api/ai/summary/saved` 和 `GET /api/ai/status`。`start` 之后的帧和错误文字从不点出服务商或模型。管理员照旧收到每个键，在自己的对话里和管理员查看对话时都一样。存储的数据不变：`messages.model`、`messages.connection`、用量行和共享回答仍然记录模型。*(v3.6)* **一个例外**：普通用户处于自由模式时，AI 对话的 `start` 帧以及 `GET /api/ai/chat` 和 `POST /api/ai/branch` 里保留 `model`；列出的其他键照样去掉，关闭这个模式后名称也随之消失。
 
 ### v1.3 的变化（相对 v1.2）
 
 - **登录**：`remember`、`session` 对象、`auth.expired`、`lastActiveAt` 和用户的登录信息、`POST /api/users/signin-info`、`POST /api/users/signin-info/clear`。
 - **活动记录**：`GET /api/activity`、`GET` 和 `POST /api/activity/settings`、`POST /api/activity/visit`、`POST /internal/ai/activity`。
 - **对话**：`regenerate`、`edit`、`branch` 和 `chat/model`；`retry` 是别名；消息带 `parentId` 和 `versions`；消息带 `reasoning`、`reasoningMs` 和 `reasoningTruncated`，以及 SSE 帧 `reasoning` 和 `reasoningDone`（只有 AI 对话）。
-- **隐藏的 AI**：`model`、`connection` 和 5.8 里列出的其他键只发给管理员。
+- **隐藏的 AI**：`model`、`connection` 和 5.8 里列出的其他键只发给管理员（v3.6：在 AI 对话里，`model` 也发给自由模式下的普通用户）。
 - **AI 设置**：连接、模型池、槽位、`enable`、`feature-switches`；`verify` 和旧的 `models` 已删除。
 - **共享回答和出题**：`fresh` 和 `shared`、任务的题目列表、`ai.gen.tooBig`、`ai.budget`、`/internal/ai/gen/corpus`、`MAX_GOAL` 300。
 - **其他**：题库路由的 `ETag` 和 `304`、幂等的 `POST /api/attempt`（`duplicate`）。

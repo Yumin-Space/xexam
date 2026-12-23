@@ -719,7 +719,7 @@ v0.5 からは、どの問題にも最後にキーが 1 つ追加されます。
 | GET | `/api/ai/chat` | 署名あり | `?id=<チャットの id>` | `{"chat": ChatSummary, "messages": [Message]}` |
 | POST | `/api/ai/send` | AI ユーザー | `{"chatId": <id> \| null, "text": "…", "lang"?: "en" \| "zh" \| "ja", "free"?: <無視される>}` | **イベントストリーム**（5.3） |
 | POST | `/api/ai/retry` | AI ユーザー | `{"chatId": <id>, "lang"?: "en" \| "zh" \| "ja"}` | **イベントストリーム**（5.3） |
-| POST | `/api/ai/free` | 管理者 | `{"free": <bool>}` | `{"free": <bool>}`（管理者のフリーモード、下記） |
+| POST | `/api/ai/free` | 管理者 | `{"free": <bool>}` | `{"free": <bool>}`（管理者自身のフリーモード、下記） |
 | POST | `/api/ai/stop` | 署名あり | `{}` または `{"chatId": <id>}` | `{"ok": true, "stopped": <bool>}` |
 | POST | `/api/ai/chats/delete` | 署名あり | `{"id": <id>}` または `{"all": true}` | `{"deleted": <n>}` |
 | POST | `/api/ai/study/ask` | AI ユーザー | `StudyAsk`（5.5）：`kind` は `hint` または `explain`、セッションと問題 | **イベントストリーム**（5.3、5.5） *(v0.9)* |
@@ -774,13 +774,14 @@ Status        {"enabled": bool,          // AI+ が利用できる：AI+ 機能�
                "messageChars": 16000, "memoryTokens": n,               // 安全上限（v1.0）：messageChars は 1 つのメッセージの固定の上限で、常に 16000。memoryTokens は 1 つのメモの上限で、既定 200（推定トークン数）
                "keyProblem": bool,       // 管理者だけ：保存したキーを使えない（ほかの人には false）
                "configured": bool,       // 管理者だけ：モデルと必要なキーが保存されている（ほかの人には false）
-               "freeMode": bool,         // 管理者だけ：あなたのフリーモードがオン（ほかの人には false）。POST /api/ai/free を参照
-               "calls"?: {"used": {"minute": n, "hour": n, "day": n}, "caps": {"minute": n, "hour": n, "day": n}, "blocked": null | {"cap", "limit", "retryAt"}}}   // v1.0：AI+ があなたに使えるとき（一時停止中かどうかを問わず）だけ。5.6 を参照
+               "freeMode": bool,         // あなたのフリーモードがオン（v3.6：管理者がオンにした一般ユーザーでも）。下のフリーモードを参照
+               "calls"?: {"used": {"minute": n, "hour": n, "day": n}, "caps": {"minute": n, "hour": n, "day": n}, "blocked": null | {"cap", "limit", "retryAt"},
+                         "chatExempt"?: true}}   // v1.0：AI+ があなたに使えるとき（一時停止中かどうかを問わず）だけ。5.6 を参照。v3.6："chatExempt" はあなたのフリーモードがオンの間だけ（このとき数はほかの機能のもの）
 ChatSummary   {"id": n, "title": str, "createdAt": n, "updatedAt": n, "messageCount": n, "running": bool,   // チャットにモードはない
                "kind": "chat"|"practice"|"exam"|"summary",   // v0.9：AI チャット、または練習・試験・記録のまとめの学習チャット
                "recordId": n|null}                          // v0.9：学習チャットのメインアプリの記録（表示用のみ）。それ以外は null
 Message       {"id": n, "role": "user"|"assistant", "content": str, "status": "streaming"|"done"|"stopped"|"error",
-               "error": code|null, "truncated": bool, "model": str|null, "createdAt": n,   // "model"（と "connection"）は管理者のみ（v1.3）：それ以外の人にはキー自体がありません
+               "error": code|null, "truncated": bool, "model": str|null, "createdAt": n,   // "model"（と "connection"）は管理者のみ（v1.3）：それ以外の人にはキー自体がありません。v3.6：フリーモードの一般ユーザーには "model" がある
                "reasoning": str|null, "reasoningMs": n|null, "reasoningTruncated": bool,   // v1.3：AI チャットの回答。それ以外（ユーザーのメッセージ、古い回答、学習用の回答）は null / null / false
                "free": bool,            // このメッセージが書かれた（答えられた）モード：true = フリーモード
                // v0.9（AI チャットのメッセージは kind が "chat" で、残りの 6 つは null）
@@ -808,6 +809,7 @@ Usage         {"days": n|null, "period": "7d"|"30d"|"90d"|"365d"|"12h"|"today", 
 AdminUserRow  {"id": n, "username": str, "role": "admin"|"user", "ai": bool, "aiAllowed": bool, "disabled": bool,
                "exists": bool, "suspended": bool,   // suspended：一時停止中（管理者では決して true にならない）
                "chats": n, "messages": n, "memories": n, "lastUsedAt": n|null,
+               "freeMode": bool,          // v3.6：どの行にもある（以前は管理者の行だけ）
                "tokensIn": n, "tokensOut": n,   // 全期間。v3.5 からは lastUsedAt とトークンに、問題集の AI 作成とファイルのインポートも含む、ユーザーのすべての AI の呼び出しが入る（リクエストの上限には、これまでどおり数えない）
                "calls": {"used": {"minute": n, "hour": n, "day": n}, "blocked": null | {"cap", "limit", "retryAt"}}}   // v1.0：いま数えている呼び出し（5.6）。Status の caps のない形と同じ
 StudySample   {"used": n, "usable": n, "wrong": n}   // v0.9、まとめ：送った間違い / 問題がまだ存在する間違い / 記録にある間違い
@@ -824,8 +826,9 @@ RunningInfo   {"chatId": n, "messageId": n, "chatKind": str, "kind": str, "quest
 時刻は unix 秒です。ルートごとの注記：
 
 - **`lang`** *(v0.8、ラウンド 2)*：`send`、`retry`、`memories/suggest` で、設定ページの言語です：`"en"`、`"zh"`、`"ja"`（`"zh-CN"` は `zh` として受け付けます）。学習アシスタントは、そのメッセージでユーザーが別の言語を求めない限り、常にその言語で答えるよう指示されます。メモの提案もその言語で書かれます。`lang` がなければ英語になります（ai-service はユーザーの設定を知らないので、フロントエンドは常に送ります）。値があるのにそれ以外（別の文字列、数、`null`、`""`）なら 400 `ai.badRequest` で、何も保存せず、プロバイダーにも何も送りません。リクエストごとにそれぞれの `lang` を使うので、1 つのチャットの中でメッセージごとに言語が変わることがあります。再試行は、再試行のリクエストの `lang` を使います。
-- **`send`**：`text` は前後の空白を除き、1〜16 000 文字が必要です（v1.0 からは設定ではなく、1 つのメッセージの固定の上限。空なら 400 `ai.badRequest`、長すぎれば `limit` 16000 付きの 400 `ai.tooLong`）。`chatId: null`（またはキーなし）は新しいチャットを始め、そのタイトルは文の冒頭（最大 60 文字）になります。`chatsPerUser` を超える新しいチャットは 409 `ai.chatLimit`、`messagesPerChat` を超えることになるチャットは 409 `ai.messageLimit` です。回答の**モード**はリクエストに含まれません。その時点での管理者のフリーモードで決まります（次の項目）。ボディの `free` キーは今も受け付けますが、値にかかわらず**無視されます**（エラーも効果もありません）。チャットにモードはなく、`ChatSummary` に `free` はありません。プロバイダーに送る履歴は、そのチャットのそれまでの完了または停止した文章のあるメッセージで、新しいものから、最大 24 000 文字を取り（v1.0。v0.9.1 の予算）、その後時系列に並べたものです。各メッセージがどのモードで書かれたかは問いません（**プロンプトと履歴** を参照）。
-- **フリーモード** はチャットではなく**管理者**の状態です。`POST /api/ai/free` に `{"free": true}` または `{"free": false}` を送るとオン・オフが切り替わり、`{"free": <bool>}` が返ります。ボディはブール値のキー `free` だけを持たなければならず（それ以外は 400 `ai.badRequest`）、ルートは管理者専用で（管理者以外は 403 `ai.adminOnly`）、AI がオフの間も使え、繰り返しても害はありません。状態は ai-service 自身のデータベース（`users.free_mode`）にユーザーごとに保存されるので、再読み込み、別のブラウザ、再起動の後も残り、`GET /api/ai/status` は `freeMode` として報告します（一般ユーザーでは、何が保存されていても常に `false`：降格された管理者には通常どおり応答し、再び管理者になれば保存されたフラグがまた効きます）。**オン**の間は、その管理者のすべての `send` と `retry` が、古いチャットでも新しいチャットでも、フリーモードで答えられます：システムプロンプトは返答言語の 1 行だけです（学習アシスタントの指示も、日付も、メモリーもなし。メモリーは読みもしません）。**オフ**の間は、すべてのメッセージが通常どおりに答えられます。変更が効くのは**次の**メッセージからで、すでに作成中の回答は、始まったときのモードのままです。**どのメッセージもモードを記録します**（`Message.free` と、イベントストリームの `start.free`）：質問とその回答は、質問を送ったときに有効だったモードを持ち、再試行は再試行のときのモードを使います（質問にもそれを記録します）。フリーモードが外すのは Xexam 自身の学習アシスタントの役割だけで、プロバイダー自身の安全規則は外しません。AI チャットにはそのためのスイッチも区切り線もありません：選ぶのは**設定**の「AI 対話モード」の項目です（通常モード / フリーモード。AI を使える管理者にだけ表示されます）。AI チャットは、モードがオンの間、タイトルの横に緑色の「フリーモード」のタグを表示します。
+- **`send`**：`text` は前後の空白を除き、1〜16 000 文字が必要です（v1.0 からは設定ではなく、1 つのメッセージの固定の上限。空なら 400 `ai.badRequest`、長すぎれば `limit` 16000 付きの 400 `ai.tooLong`）。`chatId: null`（またはキーなし）は新しいチャットを始め、そのタイトルは文の冒頭（最大 60 文字）になります。`chatsPerUser` を超える新しいチャットは 409 `ai.chatLimit`、`messagesPerChat` を超えることになるチャットは 409 `ai.messageLimit` です。回答の**モード**はリクエストに含まれません。その時点でのユーザーのフリーモードで決まります（次の項目）。ボディの `free` キーは今も受け付けますが、値にかかわらず**無視されます**（エラーも効果もありません）。チャットにモードはなく、`ChatSummary` に `free` はありません。プロバイダーに送る履歴は、そのチャットのそれまでの完了または停止した文章のあるメッセージで、新しいものから、最大 24 000 文字を取り（v1.0。v0.9.1 の予算）、その後時系列に並べたものです。各メッセージがどのモードで書かれたかは問いません（**プロンプトと履歴** を参照）。
+- **フリーモード** はチャットではなく**ユーザー**の状態です。切り替えられるのは管理者だけです：自分の分は `POST /api/ai/free`、任意のアカウントの分は `POST /api/ai/admin/free`（5.7。*(v3.6)* 一般ユーザーも対象）。`POST /api/ai/free` に `{"free": true}` または `{"free": false}` を送るとオン・オフが切り替わり、`{"free": <bool>}` が返ります。ボディはブール値のキー `free` だけを持たなければならず（それ以外は 400 `ai.badRequest`）、ルートは管理者専用で（管理者以外は 403 `ai.adminOnly`）、AI がオフの間も使え、繰り返しても害はありません。状態は ai-service 自身のデータベース（`users.free_mode`）にユーザーごとに保存されるので、再読み込み、別のブラウザ、再起動の後も残り、`GET /api/ai/status` は実際に効いている値を `freeMode` として報告します。*(v3.6)* `users.free_mode` は 0 = オフ、1 = 管理者アカウントでオン、2 = 管理者が一般ユーザーに与えたもの、です。管理者は 0 以外ならフリーモードになり、一般ユーザーは 2 のときだけなので、元管理者に残った値は何も起こしません（再び管理者になればまた効きます）。**オン**の間は、そのユーザーのすべての `send` と `retry` が、古いチャットでも新しいチャットでも、フリーモードで答えられます：システムプロンプトは返答言語の 1 行だけです（学習アシスタントの指示も、日付も、メモリーもなし。メモリーは読みもしません）。**オフ**の間は、すべてのメッセージが通常どおりに答えられます。変更が効くのは**次の**メッセージからで、すでに作成中の回答は、始まったときのモードのままです。**どのメッセージもモードを記録します**（`Message.free` と、イベントストリームの `start.free`）：質問とその回答は、質問を送ったときに有効だったモードを持ち、再試行は再試行のときのモードを使います（質問にもそれを記録します）。フリーモードが外すのは Xexam 自身の学習アシスタントの役割だけで、プロバイダー自身の安全規則は外しません。AI チャットにはそのためのスイッチも区切り線もありません：スイッチは **AI 設定** → **AI+ ユーザー** のユーザーの行の **フリーモード** です。AI チャットは、モードがオンの間、タイトルの横に緑色の「フリーモード」のタグを表示します。
+- **フリーモードの一般ユーザー** *(v3.6)* は何も選べません：`null` 以外の `model` や `effort`、`POST /api/ai/chat/model` は、どの一般ユーザーとも同じく拒否され、チャットに保存された選択は無視され、回答には AI 設定の AI チャットのモデルと強さが使われます。**モデル名**は送られます：モードがオンの間、`start` フレームと、`GET /api/ai/chat` と `POST /api/ai/branch` のメッセージに `model` があります（以前の回答にも。5.8）。フリーモードでは、だれの AI チャットも、リクエストの上限と 1 日の Token 予算の対象外です（5.6）。
 - **プロンプトと履歴**。通常の回答のシステムプロンプトは、今日の日付を添えた学習アシスタントの文、次にユーザーのメモリー（更新が新しいものから、メモ全体だけ、最大 4000 文字）、最後に返答言語の 1 行の順です。固定の部分が先、リクエストごとに変わる部分が後なので、リクエストの先頭はリクエスト間で同一です。送る履歴に、現在とは**別の**モードで書かれたメッセージが含まれるとき（切り替えの直後）は、言語の行の後に**短いモードの行が 1 つ**付きます：`Current mode: normal (Xexam study assistant); earlier turns may be free mode.` または `Current mode: free (general assistant, not the study-assistant role); earlier turns may be normal mode.` そのようなメッセージがなければモードの行はなく、フリーモードのプロンプトは言語の行だけです。**古いメッセージは短くしてから**送ります：履歴の最新の 4 件は全文で送り、それより古い回答は先頭 800 文字で切って `…(shortened)` を付け、それより古い質問は先頭 2000 文字で切って `…` を付けます。切り方はメッセージとその古さだけで決まるので、同じメッセージは常に同じ文章になります。履歴の文字数の枠は短くした後の長さで数えます。保存されたメッセージは変更されません。
 - **プロンプトキャッシュ**。**Anthropic** 形式では、システムプロンプトは `cache_control`（`ephemeral`）の区切りを持つ 1 つのテキストブロックとして送られ、履歴の最後のメッセージ（新しい質問の直前のもの）にも 2 つ目が付くので、会話は、キャッシュされた先頭部分を再利用します。**OpenAI** 形式では、チャットのリクエストには何も加えません（自動でキャッシュするプロバイダーは、自分でそうします）。キャッシュされる先頭部分を持つ呼び出し（AI インポートと生成）は、システムメッセージと最初のユーザーメッセージを content-part の配列として送り、その先頭部分に `cache_control` の区切りを付けます。LiteLLM のような Anthropic ベースのゲートウェイはこれを通します。サーバーが 400 または 422 で拒否した場合は、プレーンな文字列でもう 1 回送り、サービスが再起動するまでその接続を「区切りなし」として覚えます。プロバイダーが自分のキャッシュから提供したと報告したもの（`cache_read_input_tokens`、または `prompt_tokens_details.cached_tokens`）は呼び出しとともに保存され、`admin/usage` に `tokensCached` として表示されます。これは `tokensIn` の一部であり、それに加えるものではありません。何も報告しないプロバイダーは 0 と数えます。キャッシュが変えるのはプロバイダーの課金であり、回答は変わりません。
 - **`retry`**：チャットの最後のメッセージが、ユーザーのメッセージの後の、失敗したか停止した回答でなければなりません。それをその場で書き直します（同じメッセージ id、新しいユーザーメッセージはなし）。そうでなければ 409 `ai.notRetryable` です。*(v0.9)* 学習用の回答（ヒント、解説、まとめ。`kind` が `chat` でないメッセージ）は、失敗や停止であっても、この方法では決して再試行されません：409 `ai.notRetryable`。それぞれ専用のルート（5.5）でもう一度尋ねます。専用のルートは、自分のプロンプトと回答の確認を保つからです。*(v0.9.1)* 再試行のプロバイダーへのリクエストは、最後のユーザーのターンに付けた番号付きのメモ `(Regenerate request #N: …)` で終わります。N はその回答の最初の再試行で 2、次で 3、というように増えます（ai-service のメモリーの中だけで数えるので、再起動すると数え直しになります）。このメモは保存も表示もされません。プロバイダーが Cloudflare AI Gateway のときは、リクエストにヘッダー `cf-aig-skip-cache: true` も付くので、Gateway はキャッシュから答えません。もう一度尋ねた学習用の回答にも、同じメモとヘッダーが付きます（5.5）。
@@ -854,7 +857,7 @@ RunningInfo   {"chatId": n, "messageId": n, "chatKind": str, "kind": str, "quest
 
 | イベント | `data` | いつ |
 |---|---|---|
-| `start` | `{"chatId": n, "chatTitle": str, "userMessageId": n, "assistantMessageId": n, "model": str, "newChat": bool, "retry": bool, "free": bool, "chatKind": str}` | 最初に、必ず。`free` は、この回答が書かれるモード（その時点での管理者のフリーモード）。*(v0.9)* `chatKind` はチャットの種類（新しいチャットでは `chat`）。学習用ルートはさらにキーを送ります（5.5）。*(v1.3)* `model` は管理者にだけ送られます：管理者以外のフレームには `model`、`connection`、`modelFallback` がありません（5.8） |
+| `start` | `{"chatId": n, "chatTitle": str, "userMessageId": n, "assistantMessageId": n, "model": str, "newChat": bool, "retry": bool, "free": bool, "chatKind": str}` | 最初に、必ず。`free` は、この回答が書かれるモード（その時点でのユーザーのフリーモード）。*(v0.9)* `chatKind` はチャットの種類（新しいチャットでは `chat`）。学習用ルートはさらにキーを送ります（5.5）。*(v1.3)* `model` は管理者にだけ送られます：管理者以外のフレームには `model`、`connection`、`modelFallback` がありません（5.8）。*(v3.6)* フリーモードの一般ユーザーには、AI チャットのフレームに `model` があります |
 | `thinking` | `{}` | *(ラウンド 2)* 多くても 1 回で、最初の `delta` の前だけ：モデルが推論を送り始めた（OpenAI の `reasoning_content` / `reasoning`、Anthropic の thinking ブロック。*(v0.9)* OpenAI 形式の回答の冒頭にある `<think>…</think>`、`<thinking>…</thinking>`、`<thought>…</thought>` ブロックも。一部のサーバーはこれを文章として送ります）。*(v1.3)* テキストがある場合は、その後に `reasoning` フレームで届きます（AI チャットのみ）。ログには記録されません。テキストを送らないプロバイダーでは、このフレームだけです |
 | `reasoning` | `{"text": str}` | *(v1.3)* モデルの推論の次の断片。空になることはありません。AI チャットの回答だけ（ヒント、解説、まとめには決してありません）で、最初の `delta` の前だけ。断片の合計は 32 768 バイトまで |
 | `reasoningDone` | `{"ms": n, "truncated": bool}` | *(v1.3)* 1 回だけ、`reasoning` フレームが 1 つ以上送られたときだけ。必ず最初の `delta` の前、終端フレームの前。`ms` は最初の推論から最初の回答テキスト（またはストリームの終わり）まで。`truncated`：上限でテキストが切られた |
@@ -885,7 +888,7 @@ event: done
 data: {"status":"done","tokensIn":38,"tokensOut":112,"truncated":false}
 ```
 
-上の `start` フレームは管理者のものです。管理者以外のフレームには `model`（と `connection`、`modelFallback`）がありません。5.8 を参照してください。
+上の `start` フレームは管理者のものです。管理者以外のフレームには `model`（フリーモードの AI チャットを除く、v3.6）も、`connection` と `modelFallback` もありません。5.8 を参照してください。
 
 - ほかに何も送らなかった間は、15 秒ごとにコメントの行 `: keep-alive` が来ます。`done`、`stopped`、`error` のちょうど 1 つでストリームが終わり、その後サーバーが閉じます。
 - **回答は接続に左右されません。** クライアントがいなくなっても、ai-serviceは回答を書き続け、その文章を多くても 2 秒ごとと最後に保存します。`GET /api/ai/status`（`running`）と `GET /api/ai/chat`（`status: "streaming"` とそこまでの文章を持つメッセージ、チャットの `running: true`）がそれを示します。終わるまで 2 秒ごとにチャットを読んでください。クラッシュで `streaming` のまま残ったメッセージは、次の起動時に `ai.interrupted` 付きの `error` になります。
@@ -1063,7 +1066,8 @@ v2.5 の `GET /api/ai/assess/saved` に代わります（削除され、今は 4
 
 ### 5.6 ユーザーごとのリクエスト上限と回答の長さ *(v1.0)*
 
-- **数えるもの。** ai-service が、サインインしたユーザーのために AI プロバイダーへ行う呼び出しで、受け付けられたものすべて：AI チャットの送信と再試行（フリーモードを含む）、学習用の質問（ヒント、解説、まとめ。再生成、「止めてこれを生成」を含む）、各メモの提案。結果は問いません。停止したり、エラーで終わったりした呼び出しも数えます。数えないもの：管理者の接続テストとモデルテスト（`connections/save`、`connections/test`、`models/pick`、`models/test`、`default` 付きの `enable`）とモデル一覧（`admin/models`）、保存された回答・チャット・メモリーの読み取り、受け付けられる前に拒否されたリクエスト（`ai.busy`、`ai.serverBusy`、`ai.disabled`、`ai.suspended`、`ai.tooLong`、`ai.chatLimit`、`ai.messageLimit`、`ai.memoryTooLong`）。管理者にも同じ上限があります。
+- **数えるもの。** ai-service が、サインインしたユーザーのために AI プロバイダーへ行う呼び出しで、受け付けられたものすべて：AI チャットの送信と再試行（v3.6 からフリーモードのものは除く。下記）、学習用の質問（ヒント、解説、まとめ。再生成、「止めてこれを生成」を含む）、各メモの提案。結果は問いません。停止したり、エラーで終わったりした呼び出しも数えます。数えないもの：管理者の接続テストとモデルテスト（`connections/save`、`connections/test`、`models/pick`、`models/test`、`default` 付きの `enable`）とモデル一覧（`admin/models`）、保存された回答・チャット・メモリーの読み取り、受け付けられる前に拒否されたリクエスト（`ai.busy`、`ai.serverBusy`、`ai.disabled`、`ai.suspended`、`ai.tooLong`、`ai.chatLimit`、`ai.messageLimit`、`ai.memoryTooLong`）。`callsAdminsExempt` が 0 の間は、管理者にも同じ上限があります。
+- **フリーモード** *(v3.6)*。フリーモードでの AI チャットの呼び出し（`send`、`retry`、`regenerate`、`edit`）は、一般ユーザーのものも管理者のものも、この上限にも 1 日の Token 予算にも拒否されず、実行中も終わった後もリクエスト上限には数えられません（Token は 1 日の予算に数えられ、予算に達すると一般ユーザーのほかのリクエストは拒否されます）。状態の `calls.chatExempt` がそれを示します。同じユーザーのヒント、解説、まとめ、学習状況の評価、メモの提案には、これまでどおり上限があります。呼び出しは記録されます：`GET /api/ai/admin/usage` では AI チャットで、その日の Token に加わります。モードは、リクエストを受け取ったときに 1 回だけ読みます。`ai.busy`、`ai.serverBusy`、`ai.tooLong`、`ai.chatLimit`、`ai.messageLimit` は常に適用されます。
 - **上限。** ユーザーごとに `callsPerMinute`（既定 5）、`callsPerHour`（20）、`callsPerDay`（100）を `admin/limits` で設定します。分と時間の上限は移動する時間枠です（直近 60 秒と直近 3 600 秒）。日の上限は、サーバーのタイムゾーン（ai-service の `TZ`、deployment.md を参照）の今日 0 時以降に始まった呼び出しを数え、次の 0 時に再び始まります。実行中の呼び出しも数えます。上限を下げても実行中の呼び出しは止まりません。ユーザーは、時間枠から十分な呼び出しが出ていくまで（日の上限の場合は次の 0 時まで）止められます。
 - **拒否。** HTTP 429、JSON、ヘッダー `Retry-After`（`retryAfter` と同じ秒数）：
 
@@ -1090,7 +1094,7 @@ v2.5 の `GET /api/ai/assess/saved` に代わります（削除され、今は 4
 | `GET /api/ai/admin/gen?limit=50` | 管理者 | すべてのユーザーの最近のジョブ（`limit` は 1〜200）。 |
 | `POST /api/ai/import/upload` | AI+ ユーザーで、インポートの機能と問題集管理の権限を持つ人 | 生の本文、`Content-Type: application/octet-stream`（それ以外は 415 `ai.badRequest`）、名前は URL エンコードされた `X-Filename`。AI 設定のファイル上限まで。プレビュー付きのジョブを返します。 ファイルの認識中、ジョブの `read` は `{"done": n, "total": m}`（全部分のうち読み終えた数。部分の数が決まるまでは `{0, 0}`）で、カードには **n/m 区間を認識中…** のように表示されます。失敗 `ai.import.tooMuchText` には `errorArg` が付き、問題ファイルの最大文字数（300 000 と、10 000 × (`recognizeMaxCalls` − 2) の小さいほう）がメッセージに表示されます。問題らしい行が 3 行以上あるファイルは、別の分類呼び出しをせず、最初の 2 つの部分で問題かどうかを判断します。 |
 | `POST /api/ai/import/confirm` | ジョブの所有者 | プレビューを確定します。本文は `{"id", "name"}`：`name` は確認ステップで入力した問題集名です（必須・前後の空白は除去。空なら 400 `ai.import.nameEmpty`、長すぎる・制御文字を含むなら 400 `ai.gen.badName`、同名の問題集があれば 409 `ai.import.nameTaken`。ジョブは待機のままで、何も作られません）。*(v3.4)* 任意の `categoryId`（`<int>` または `null`、管理者のみ）：新しい問題集をその分類に入れます。正の整数でない値や、管理者でない人の分類は 400 `ai.badRequest` で、ジョブは待機のままです。権限は再度確認され、問題集はバックエンドが作り、1 日の枠はここで計上されます。 |
-| `POST /api/ai/admin/free` | 管理者 | 管理者アカウントのフリーモード。管理者でない対象は 409 `ai.freeAdminOnly`。 |
+| `POST /api/ai/admin/free` | 管理者 | アカウントのフリーモードを切り替えます。ボディは `{"userId": n, "free": bool}`、応答は `{"user": AdminUserRow}`。*(v3.6)* 一般ユーザーを含むすべてのアカウントが対象です（以前は管理者だけで、それ以外は 409 `ai.freeAdminOnly`。このコードはなくなりました）。存在しないユーザーは 404 `ai.notFound`。 |
 | `POST /api/ai/admin/features` | 管理者 | ユーザーの機能の権限を設定します：v2.5 までは 6 つのキー（`chat`、`hint`、`explain`、`summary`、`generate`、`import`）、v2.6 からは **7 つ**（`summary` の後に `assess`。オブジェクトはちょうど 7 つの真偽値を持たなければならず、そうでなければ 400 `ai.badRequest`）。管理者はユーザーごとの機能の制限で拒否されません。 |
 | `POST /api/banks/sheets/delete` | 問題集管理（メインアプリ） | 本文 `{"id": <問題集 ID>, "sheets": ["…"], "withRecords": true または false}`。管理できる問題集の一部のシートを削除し、`POST /api/banks/delete` と同じ形で応答します。*(v3.5)* 省略できる `"slim": true` を付けると、ここでも応答から `bank` が省かれます。404 `MSG_BANK_NOT_FOUND`。すべてのシートを指定すると 400 `MSG_SHEETS_ALL`（その場合は問題集ごと削除）。AI 問題集では 400 `MSG_AI_BANK_SHEETS`。 |
 
@@ -1118,11 +1122,11 @@ v2.5 の `GET /api/ai/assess/saved` に代わります（削除され、今は 4
 | `POST /api/ai/edit` | `{chatId, messageId, text, lang, model?}` | 質問の新しい版と、その回答 |
 | `POST /api/ai/retry` | `{chatId, lang}` | 最後の回答の `regenerate` と同じ（開いているタブのために残す） |
 | `POST /api/ai/branch` | `{chatId, messageId}` | その版のブランチを表示。AI 呼び出しもリクエスト回数もなし。回答の書き込み中は `409 ai.busy` |
-| `POST /api/ai/chat/model` | `{chatId, model}` | 管理者、フリーモードのチャット：チャットのモデルを保存または解除 |
+| `POST /api/ai/chat/model` | `{chatId, model}` | フリーモードの管理者：チャットのモデルを保存または解除（一般ユーザーはフリーモードでも不可） |
 
 ストリームの `start` フレームには `mode`（`send`、`regenerate`、`edit`）、`parentId`、`versions`、`connection`（管理者）、`modelFallback` も加わります。管理者以外やフリーモード以外からの `model` は拒否されます（`403 ai.notAllowed`、`400 ai.badModel`）。新しいエラー：`409 ai.branchMoved`（対象が表示中のブランチにない。再読み込み）、`409 ai.notRetryable`、`409 ai.messageLimit`（すべての版を数える）、`409 ai.busy`。
 
-**ヒント、解説、まとめ。** `POST /api/ai/study/ask` は任意の真偽値 `fresh`（送るのは**再生成**だけ）を受け取り、`start` フレームに `shared: true | false` があります。共有の命中の回答は 1 つの `delta` で届きます。`GET /api/ai/status` はユーザーごとの `features`（全体スイッチ、ユーザーのチェック、使えるモデル。管理者は使えるモデルのみ）、`calls.exempt`、管理者には `chatDefault` を持ちます。
+**ヒント、解説、まとめ。** `POST /api/ai/study/ask` は任意の真偽値 `fresh`（送るのは**再生成**だけ）を受け取り、`start` フレームに `shared: true | false` があります。共有の命中の回答は 1 つの `delta` で届きます。`GET /api/ai/status` はユーザーごとの `features`（全体スイッチ、ユーザーのチェック、使えるモデル。管理者は使えるモデルのみ）、`calls.exempt`、`calls.chatExempt` *(v3.6)*、管理者には `chatDefault` を持ちます。
 
 **生成。** `after` を付けた `GET /api/ai/gen/job?id=&after=&lang=` は `items`（最大 20 件、`lang` の書き上がった問題）、`last`、`gone` も返します。ジョブには `phase`（`planning`、`writing`、`saving`）、`chunks`、`prefixTokens` があります。`POST /api/ai/gen/start`：元データが `genMaxChunks` を超えるパートを必要とするときは `409 ai.gen.tooBig`（`tokens`、`chunks`、`limit` 付き）。1 日の Token 予算に達している間（一般ユーザー）は `429 ai.budget`。*(v3.5)* `phase` が `saving` の間、保存に応答がないときは最長 2 分間やり直し、それでもだめならジョブは `ai.gen.save` で失敗します。保存中に ai-service が止まったジョブは、次の起動時に最長 10 分間照会され、実際の問題数を `made` に入れて `done` で終わるか、`ai.gen.interrupted`（回数に数えません）で終わります。AI インポートも同じ方法で問題集を保存します。
 
@@ -1428,14 +1432,14 @@ AI のルートだけが変わり、どの変更も追加か既定値です。�
 - **バージョン**：`GET /api/info` は `"version": "1.1"` を返し、AI サービスの `/healthz` も同じです。
 
 
-**管理者以外が受け取らないもの（v1.3）。** 回答の裏にある AI は、管理者以外のすべての人から、サーバー側で隠されます：ai-service は、管理者以外に送るすべての JSON 本文とすべての `start` フレームから、キー `model`、`modelFallback`、`connection`、`connectionId`、`connectionName`、`pick`、`chatDefault`、`provider`、`baseUrl`、`host` を（どの深さでも）取り除きます（回答の文章のような、ほかのキーの値には触れません）。対象は、`send`、`regenerate`、`edit`、`retry`、`study/ask`（共有ヒットも）、`summary/ask` の `start` フレーム、`GET /api/ai/chat`、`POST /api/ai/branch`、`GET /api/ai/study/saved`、`GET /api/ai/summary/saved`、`GET /api/ai/status` です。`start` の後のフレームとエラー文は、プロバイダーもモデルも名指ししません。管理者は、自分のチャットでも管理者用のチャット閲覧でも、これまでどおりすべてのキーを受け取ります。保存されるデータは変わりません：`messages.model`、`messages.connection`、使用量の行、共有回答は、引き続きモデルを記録します。
+**管理者以外が受け取らないもの（v1.3）。** 回答の裏にある AI は、管理者以外のすべての人から、サーバー側で隠されます：ai-service は、管理者以外に送るすべての JSON 本文とすべての `start` フレームから、キー `model`、`modelFallback`、`connection`、`connectionId`、`connectionName`、`pick`、`chatDefault`、`provider`、`baseUrl`、`host` を（どの深さでも）取り除きます（回答の文章のような、ほかのキーの値には触れません）。対象は、`send`、`regenerate`、`edit`、`retry`、`study/ask`（共有ヒットも）、`summary/ask` の `start` フレーム、`GET /api/ai/chat`、`POST /api/ai/branch`、`GET /api/ai/study/saved`、`GET /api/ai/summary/saved`、`GET /api/ai/status` です。`start` の後のフレームとエラー文は、プロバイダーもモデルも名指ししません。管理者は、自分のチャットでも管理者用のチャット閲覧でも、これまでどおりすべてのキーを受け取ります。保存されるデータは変わりません：`messages.model`、`messages.connection`、使用量の行、共有回答は、引き続きモデルを記録します。*(v3.6)* **例外が 1 つ**：一般ユーザーがフリーモードの間は、AI チャットの `start` フレームと、`GET /api/ai/chat`、`POST /api/ai/branch` に `model` が残ります。挙げたほかのキーはこれまでどおり取り除き、モードをオフにすると名前もなくなります。
 
 ### v1.3 での変更（v1.2 との比較）
 
 - **ログイン**：`remember`、`session` オブジェクト、`auth.expired`、`lastActiveAt` とユーザーのログイン情報、`POST /api/users/signin-info`、`POST /api/users/signin-info/clear`。
 - **操作履歴**：`GET /api/activity`、`GET` と `POST /api/activity/settings`、`POST /api/activity/visit`、`POST /internal/ai/activity`。
 - **チャット**：`regenerate`、`edit`、`branch`、`chat/model`。`retry` は別名。`parentId` と `versions` を持つメッセージ。`reasoning`、`reasoningMs`、`reasoningTruncated` を持つメッセージと、SSE フレーム `reasoning`、`reasoningDone`（AI チャットのみ）。
-- **隠される AI**：`model`、`connection` と 5.8 に挙げたその他のキーは、管理者にだけ送られます。
+- **隠される AI**：`model`、`connection` と 5.8 に挙げたその他のキーは、管理者にだけ送られます（v3.6：`model` は、AI チャットではフリーモードの一般ユーザーにも送られます）。
 - **AI 設定**：接続、モデルプール、スロット、`enable`、`feature-switches`。`verify` と古い `models` は削除。
 - **共有回答と生成**：`fresh` と `shared`、ジョブの項目、`ai.gen.tooBig`、`ai.budget`、`/internal/ai/gen/corpus`、`MAX_GOAL` 300。
 - **細かな変更**：問題集のルートの `ETag` と `304`、冪等な `POST /api/attempt`（`duplicate`）。

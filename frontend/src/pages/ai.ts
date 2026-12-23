@@ -23,8 +23,9 @@
 //   · v1.3: the conversation is the path of a branch tree. Under an answer: Copy, Regenerate (a new version, still named Retry
 //     for a failed or stopped last answer) and the switcher `< n/total >`; under a question: Copy, Remember, Edit (the text goes
 //     into the composer under a banner, Send starts a new branch) and the switcher. Switching versions calls no model, so it also
-//     works read only. Administrators get a model menu in the composer (stored per chat) and see the connection of each answer;
-//     everyone else sees only "AI" and the time, never a model or connection (v1.3 sprint 2).
+//     works read only. In free mode administrators get a model menu in the composer (stored per chat) and see the API and
+//     model of each answer; a normal user in free mode sees the model name and has no menu (v3.6); without free mode an answer
+//     is just "AI" and the time.
 import { aiWelcomeDoodle } from '../components/doodle.ts';
 import { githubLine } from '../components/github-line.ts';
 import '../styles/ai.css';
@@ -46,7 +47,7 @@ import { isAppMode } from '../utils/app-mode.ts';
 import { EFFORT_PARAM } from '../components/provider-icons.ts';
 import {
   drawerBack, drawerUsesHistory, entryTarget, filterChats, groupChats, type ChatGroup, localDayKey, latestChat, chatAddress, DRAWER_ENTRY, staleDrawerEntry, applyEvent, atEnd, beginEdit, canEdit, canRegenerate, chatOf, clearsComposer, composerLayout, composerLines, composerStatus, editValid, emptyChat, END_PX, fmtAiTime,
-  footerOf, reasoningView, ignoreSendClick, isTerminal, localEdit, localFail, localRegenerate, chatShowsModel, chatMenu, chatShown, chooseValue, modelArg, pickerView, effortArg, keepEffort, strengthView, EFFORT_DEFAULT, type StrengthView, regenerateLabelKey, startOf, versionInfo, whoParts,
+  footerOf, reasoningView, ignoreSendClick, isTerminal, localEdit, localFail, localRegenerate, chatNames, lacksNames, mayChooseModel, withNames, type AnswerNames, chatMenu, chatShown, chooseValue, modelArg, pickerView, effortArg, keepEffort, strengthView, EFFORT_DEFAULT, type StrengthView, regenerateLabelKey, startOf, versionInfo, whoParts,
   isBusyElsewhere, isThinking, localSend, localStop, LOCK_MAX_WIDTH, locksDocument, MIN_MSGS_PX, noAccessKey, pollResult, readOnlyReason, questionOf,
   sendBody, shouldSend, showsEmptyHint, showsTwoPanes, TWO_PANES_MIN_WIDTH, type ChatDefault, type ChatMenu, type ChatView, type EditState, type ViewMessage,
 } from '../domain/ai-chat.ts';
@@ -60,7 +61,7 @@ import { localeTag, t, tn, uiLang } from '../i18n/index.ts';
 import { clockText } from '../i18n/wait.ts';
 import { parseHash } from '../router.ts';
 import { onRouteChange, onSignedIn, refreshAi, render } from '../state/actions.ts';
-import { aiFreeMode, aiStatus, callBlock, noteCallBlock, onCallBlockChange, recheckCallBlock } from '../state/ai.ts';
+import { aiChatExempt, aiFreeMode, aiStatus, callBlock, chatCallBlock, noteCallBlock, onCallBlockChange, recheckCallBlock } from '../state/ai.ts';
 import { S, isAdmin, onClearUserData } from '../state/store.ts';
 import type { AiCallBlock, AiChatDetail, AiChatKind, AiChatSummary, AiMemory, AiMessage, AiModelList, AiSettings, ModelRef } from '../types/api.ts';
 import { forgetStudyChats as forgetPanelChats } from '../components/ai-panel.ts';
@@ -162,6 +163,8 @@ let pendingConn: number | null = null;
 let modelsAt = 0;
 /** The last model-list read failed (cleared when a read starts or succeeds) */
 let modelsFailed = false;
+/** v3.6: the chat whose missing model names were read since free mode is on (syncNames) */
+let namesRead: number | null = null;
 /** A version switch is under way */
 let switching = false;
 /** v2.3 phones: the ⋯ menu of the chat header (Delete this chat) is open */
@@ -369,6 +372,8 @@ const ACCESS_CODES: readonly string[] = ['ai.disabled', 'ai.notAllowed', 'ai.sus
 
 const onPage = (): boolean => S.route.name === 'ai' && !S.authView && S.phase === 'ready';
 const full = (): boolean => mode === 'full';
+/** The model and strength menus are there: an administrator in free mode (a normal user in free mode has none, v3.6) */
+const mayChoose = (): boolean => full() && mayChooseModel(isAdmin(), aiFreeMode());
 const sending = (): boolean => stream != null || view.pending != null || view.streamingId != null || view.running;
 
 /** The user's limits from the AI status (the service's current safety limits) */
@@ -411,6 +416,7 @@ function resetAll(): void {
   pendingConn = null;
   modelsAt = 0;
   modelsFailed = false;
+  namesRead = null;
   switching = false;
   modelSig = '';
   copyState.clear();
@@ -1224,6 +1230,8 @@ async function runStream(call: (o: StreamOptions) => Promise<void>, begin: (v: C
         sendError = null;
         noteCallBlock(e.quota);
         announce(errorText(e));
+        // v3.6: refused although the page thinks the chat is in free mode: it was switched off meanwhile
+        if (aiChatExempt()) void refreshAi(true);
       } else {
         sendError = errorText(e);
       }
@@ -1265,28 +1273,32 @@ function capShort(q: AiCallBlock): string {
 
 /**
  * Runs `action` unless the request cap blocks AI calls (C-6): then the tap first asks the server again (an administrator may
- * have raised the limits); still blocked, the cap text is the answer (a toast), free again, the action runs once.
+ * have raised the limits); still blocked, the cap text is the answer (a toast), free again, the action runs once. `blockNow`:
+ * chatCallBlock for chat messages and answers (v3.6: no caps in free mode), callBlock for memory suggestions.
  */
-function guarded(action: () => void): () => void {
+function guarded(action: () => void, blockNow: () => AiCallBlock | null): () => void {
   return () => {
-    if (!callBlock()) {
+    if (!blockNow()) {
       action();
       return;
     }
-    void recheckCallBlock().then((still) => {
-      const q = callBlock();
-      if (still && q) toast(capText(q), 6000);
+    const wasFree = aiFreeMode();
+    void recheckCallBlock().then(() => {
+      // v3.6: the fresh status may have brought the free mode (its tag)
+      if (aiFreeMode() !== wasFree && onPage()) render();
+      const q = blockNow();
+      if (q) toast(capText(q), 6000);
       else if (onPage()) action();
     });
   };
 }
 
 /** A control that needs a model call, while the cap blocks calls: aria-disabled (never `disabled`), the cap text as its tip */
-function applyCap(btn: HTMLButtonElement): void {
-  const q = callBlock();
+function applyCap(btn: HTMLButtonElement, q: AiCallBlock | null): void {
   if (!q || !full()) return;
   btn.setAttribute('aria-disabled', 'true');
-  btn.setAttribute('aria-describedby', 'ai-cap-note');
+  // The callout stands in the composer only while the cap blocks the chat itself (not in free mode)
+  if (chatCallBlock()) btn.setAttribute('aria-describedby', 'ai-cap-note');
   holdTip(btn, capText(q));
 }
 
@@ -1295,8 +1307,8 @@ function send(): void {
   if (!full() || !composer || sending() || opening) return;
   const text = composer.input.value.trim();
   if (!text) return;
-  if (callBlock()) {
-    guarded(send)();
+  if (chatCallBlock()) {
+    guarded(send, chatCallBlock)();
     return;
   }
   const max = limits().messageChars;
@@ -1305,7 +1317,7 @@ function send(): void {
     syncComposer();
     return;
   }
-  // The reply language is the interface language of Settings; free mode is the administrator's state on the server
+  // The reply language is the interface language of Settings; free mode is the user's state on the server
   const lang = uiLang();
   const chatId = view.chatId;
   const model = modelToSend();
@@ -1325,12 +1337,12 @@ function send(): void {
 
 /** The model this request carries (administrators only): undefined = unchanged, null = back to the default */
 function modelToSend(): ModelRef | null | undefined {
-  return isAdmin() && full() && aiFreeMode() ? modelArg(modelSel, view.pick, parseModelRef) : undefined;
+  return mayChoose() ? modelArg(modelSel, view.pick, parseModelRef) : undefined;
 }
 
 /** The strength level this request carries (administrators only): undefined = unchanged, null = no pick */
 function effortToSend(): string | null | undefined {
-  return isAdmin() && full() && aiFreeMode() ? effortArg(effortSel, view.pickEffort) : undefined;
+  return mayChoose() ? effortArg(effortSel, view.pickEffort) : undefined;
 }
 
 /** Runs a call that carries the model; going back to the default is a call of its own first (the regenerate / edit bodies
@@ -1395,6 +1407,26 @@ async function reloadChat(said: boolean): Promise<void> {
   }
 }
 
+/** v3.6: free mode was switched on while a normal user's chat was already read: its answers have no model names, so the chat is
+ *  read once more and only the names are taken over (the text being written, an edit and the scroll position stay) */
+async function syncNames(): Promise<void> {
+  if (isAdmin() || !aiFreeMode()) {
+    namesRead = null;
+    return;
+  }
+  const id = view.chatId;
+  if (id == null || opening || namesRead === id || !lacksNames(view)) return;
+  namesRead = id;
+  try {
+    const d = await fetchChat(id, true);
+    if (view.chatId !== id) return;
+    view = withNames(view, d.messages);
+    if (onPage() && tab === 'chats') paintMsgs();
+  } catch {
+    // the answers stay "AI"; opening the chat again reads the names
+  }
+}
+
 /** The version switcher: shows the branch that ends at version `toId`; no model call; the message stays where it was on screen */
 async function switchTo(fromId: number, toId: number): Promise<void> {
   const chatId = view.chatId;
@@ -1432,7 +1464,7 @@ async function switchTo(fromId: number, toId: number): Promise<void> {
 
 /** The models of the working connections for the administrators' menu (read from the settings; the page shows none for others) */
 async function loadModels(force = false): Promise<void> {
-  if (!isAdmin() || !full() || !aiFreeMode() || modelsLoading || (modelList && !force)) return;
+  if (!mayChoose() || modelsLoading || (modelList && !force)) return;
   modelsLoading = true;
   modelsFailed = false;
   try {
@@ -1512,7 +1544,9 @@ async function suggest(messageId: number): Promise<void> {
       // A request cap: the callout in the composer's status slot says it; no suggestion bar
       suggestion = null;
       noteCallBlock(e.quota);
-      announce(errorText(e));
+      // v3.6: in free mode the chat has no callout (its messages are not limited), so a toast says it
+      if (chatCallBlock()) announce(errorText(e));
+      else toast(errorText(e), 6000);
       if (onPage()) paintMsgs();
       return;
     }
@@ -1716,6 +1750,7 @@ function listSignature(): string {
 }
 
 function paint(): void {
+  void syncNames();
   const panes = document.getElementById('ai-panes');
   if (!panes) return;
   keepFocus(() => {
@@ -2112,17 +2147,19 @@ function convHead(): Child[] {
   const c = view.chatId != null ? { id: view.chatId, title: view.title, kind: view.kind } : null;
   const heading = h('h2', { class: 'ai-conv-t', id: 'ai-conv-t', tabindex: '-1', title }, title);
   if (!onePane()) {
-    // Tablet / desktop: [title] [red trash icon]; the sidebar beside it has the list
+    // Tablet / desktop: [title] [red trash icon]; the sidebar beside it has the list. The page title row above carries the
+    // free-mode tag; a phone held sideways hides that row, so the tag stands here then (.ai-land-tag)
+    const tag = aiFreeMode() ? h('span', { class: 'ai-mode-tag ai-land-tag', role: 'status', title: t('ai.freeTag') }, t('ai.freeTag')) : null;
     let del: HTMLButtonElement | null = null;
     if (c) {
       del = iconButton({ icon: 'trash', tone: 'danger', label: t('ai.deleteOne.aria', { title }), onClick: () => void removeChat(c) });
       del.id = 'ai-del';
       del.classList.add('ai-del');
     }
-    return [heading, del];
+    return [heading, tag, del];
   }
   // Phone, one 44 px row: [menu] [title + the free-mode tag] [new chat] [more]
-  const tag = isAdmin() && aiFreeMode()
+  const tag = aiFreeMode()
     ? h('span', { class: 'ai-mode-tag ai-head-tag', role: 'status', title: t('ai.freeTag') },
       h('span', { class: 'sr-only' }, t('ai.freeTag')), h('span', { class: 'ai-mode-s', 'aria-hidden': 'true' }, t('ai.freeTagShort')))
     : null;
@@ -2254,12 +2291,12 @@ function copySource(m: AiMessage): string {
   return sm ? t('aiplus.chat.label.summary', { used: sm.used, wrong: sm.wrong }) : '';
 }
 
-/** The line right above a message (owner's request): "You" or "AI" and the time; "connection · model" only when `showModel`
- *  (an administrator in the free mode, `chatShowsModel`, or the administrators' chat viewer), everyone else only "AI" and the
- *  time (owner, v1.3 sprint 2 / v1.4); right-aligned over a sent message's bubble. The buttons go on one line right under
+/** The line right above a message (owner's request): "You" or "AI" and the time; "connection · model" or the
+ *  model alone as `names` says (`chatNames`; the administrators' chat viewer shows both), else only "AI" and the time (owner,
+ *  v1.3 sprint 2 / v1.4 / v3.6); right-aligned over a sent message's bubble. The buttons go on one line right under
  *  the message (`actsRow`). */
-export function whoLine(m: AiMessage, showModel: boolean, fmt: (sec: number) => string = (s) => fmtAiTime(s, localeTag())): HTMLElement {
-  const who = whoParts(m, showModel);
+export function whoLine(m: AiMessage, names: AnswerNames, fmt: (sec: number) => string = (s) => fmtAiTime(s, localeTag())): HTMLElement {
+  const who = whoParts(m, names);
   // One line, always: the connection and the time keep their width; only the model name gives way and is cut at its end
   // with an ellipsis (CSS). The full "connection · model" stays in the text (screen readers) and in `title`.
   const modelText = who.model ? (who.connection ? `${who.connection} · ${who.model}` : who.model) : null;
@@ -2331,7 +2368,7 @@ function messageEl(m: ViewMessage, pos: number): HTMLElement {
   ];
   const editing = edit != null && edit.messageId === m.id;
   return h('li', { class: 'ai-msg ' + (user ? 'user' : 'assistant') + (editing ? ' editing' : ''), id: `ai-m-${m.id}`, 'aria-busy': busy ? 'true' : null },
-    whoLine(m, chatShowsModel(isAdmin(), aiFreeMode())),
+    whoLine(m, chatNames(isAdmin(), aiFreeMode())),
     user ? null : reasoningEl(m, reasoningOpts(m)),
     ...(user ? userBody(m) : [markdownEl(m.content, `ai-md-${m.id}`)]),
     // A streaming answer always has its foot (empty and hidden while there is no text), so paintStreaming need not repaint the list
@@ -2342,22 +2379,22 @@ function messageEl(m: ViewMessage, pos: number): HTMLElement {
 
 /** Remember (user messages): asks the model for a note, so it follows the request cap (C-6) */
 function rememberButton(m: AiMessage): HTMLElement {
-  const btn = iconButton({ icon: 'memory', label: t('ai.mem.remember'), onClick: guarded(() => void suggest(m.id)) });
+  const btn = iconButton({ icon: 'memory', label: t('ai.mem.remember'), onClick: guarded(() => void suggest(m.id), callBlock) });
   btn.id = `ai-rem-${m.id}`;
   btn.classList.add('ai-remember');
   btn.disabled = sending() || suggestion?.busy === true;
-  applyCap(btn);
+  applyCap(btn, callBlock());
   return btn;
 }
 
 /** Regenerate: another model call, so it follows the request cap (C-6); the last answer of a failure keeps the name Retry */
 function regenerateButton(m: ViewMessage): HTMLElement {
   const key = regenerateLabelKey(view, m);
-  const btn = iconButton({ icon: 'refresh', label: t(key), onClick: guarded(() => regen(m)) });
+  const btn = iconButton({ icon: 'refresh', label: t(key), onClick: guarded(() => regen(m), chatCallBlock) });
   btn.id = key === 'ai.retry' ? 'ai-retry' : `ai-regen-${m.id}`;
   btn.classList.add('ai-regen', 'ai-retry');
   if (!canRegenerate(view, m)) btn.disabled = true;
-  applyCap(btn);
+  applyCap(btn, chatCallBlock());
   return btn;
 }
 
@@ -2701,7 +2738,7 @@ function watchBusy(on: boolean): void {
 
 /** Redraws the status slot when what it shows changed: an error, the cap callout, or "another chat is busy" + Stop it */
 function syncStatus(c: Composer): void {
-  const block = callBlock();
+  const block = chatCallBlock();
   const kind = composerStatus({ sendError, capped: block != null, busyElsewhere: busyElsewhere() });
   watchBusy(kind === 'busy' && onPage());
   const text = kind === 'error' ? (sendError ?? '') : kind === 'cap' && block ? capShort(block) : kind === 'busy' ? t('ai.busyElsewhere') : '';
@@ -2992,7 +3029,7 @@ function modelPopover(c: Composer, menu: ChatMenu, def: ChatDefault, shown: stri
 
 /** The administrators' model picker: the brain button and its popover; hidden for everyone else and read only */
 function syncModels(c: Composer): void {
-  const show = isAdmin() && full() && aiFreeMode();
+  const show = mayChoose();
   if (!show && (modelPop || effortPop)) {
     modelPop = false;
     effortPop = false;
@@ -3121,7 +3158,7 @@ function syncComposer(): void {
   }
   c.btn.setAttribute('aria-label', label);
   // Send needs a model call: while the cap blocks calls it is aria-disabled with the cap text as its tip; Stop never is
-  const q = callBlock();
+  const q = chatCallBlock();
   if (!busy && q) {
     c.btn.setAttribute('aria-disabled', 'true');
     c.btn.setAttribute('aria-describedby', 'ai-cap-note');
@@ -3428,14 +3465,15 @@ export function renderAiChat(m: ChatMode): HTMLElement {
   // Up to 900 px the document is locked: only the lists scroll (CH-1, CH-13)
   lockDocument(phoneScreen());
   if (!entered) enter();
+  void syncNames();
   if (drawerOpen && !onePane()) resetDrawer();
   const root = h('div', { class: 'page page-ai' + (m === 'readOnly' ? ' ro' : '') + (tab === 'chats' ? ' conv-on' : '') },
     // v2.3: phones have no title row (the chat header takes its place)
     h('header', { class: 'page-head ai-head' },
-      // Free mode on (administrators, chosen in Settings): a green tag next to the title; nothing in normal mode
+      // Free mode on (switched by an administrator in AI settings > AI+ users): a green tag next to the title; nothing in normal mode
       // A-OWNER-83: the tag carries its full and its short text; the title row shows the short one when it is tight
       h('div', { class: 'ai-title' }, h('h1', null, t('ai.title')),
-        isAdmin() && aiFreeMode() ? h('span', { class: 'ai-mode-tag', role: 'status', title: t('ai.freeTag') },
+        aiFreeMode() ? h('span', { class: 'ai-mode-tag', role: 'status', title: t('ai.freeTag') },
           h('span', { class: 'sr-only' }, t('ai.freeTag')),
           h('span', { class: 'ai-mode-l', 'aria-hidden': 'true' }, t('ai.freeTag')),
           h('span', { class: 'ai-mode-s', 'aria-hidden': 'true' }, t('ai.freeTagShort'))) : null)),

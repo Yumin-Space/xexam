@@ -196,10 +196,6 @@ impl ApiError {
         ApiError::new(403, "ai.suspended", "管理员已暂停你的 AI+ 功能。")
     }
     /// Pausing an administrator's AI+ feature
-    /// A-OWNER-21: free mode is an administrator state; an ordinary account cannot get it
-    pub fn free_admin_only() -> ApiError {
-        ApiError::new(409, "ai.freeAdminOnly", "只有管理员账号可以使用自由模式。")
-    }
     pub fn admin_always() -> ApiError {
         ApiError::new(409, "ai.adminAlways", "管理员始终可以使用 AI，不能暂停。")
     }

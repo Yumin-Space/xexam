@@ -55,6 +55,12 @@ export function offList(f: Features): FeatureKey[] {
   return FEATURE_KEYS.filter((k) => !f[k]);
 }
 
+/** v3.6: free mode of a user of the AI+ users table does nothing now: the AI+ feature is paused, or AI Chat is off for the user
+ *  or for everyone (the switch stays usable; its label is grey like a box that is off for everyone) */
+export function freeModeIdle(u: { role: Role; suspended: boolean; features?: unknown }, globals: Partial<Record<FeatureKey, boolean>>): boolean {
+  return !itemOn(globals, 'chat') || (u.role !== 'admin' && (u.suspended || !readFeatures(u.features).chat));
+}
+
 /**
  * The `features` object of the status / a user row. Missing or malformed → everything on; a missing key (an older
  * ai-service has no `import`) counts as on; only a real `false` switches a feature off.

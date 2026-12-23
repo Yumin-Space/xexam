@@ -2,7 +2,7 @@
 // through Nginx (or the vite server), which checks the session with the main backend first; the AI service never sees the
 // session cookie. Errors carry a stable `code` (ApiError.code) that the pages translate.
 // Round 2: send / retry / suggest carry the reply language (the interface language of Settings, domain/ai-chat.ts builds the
-// bodies), free mode is a state of the administrator (setFreeMode), and administrators suspend / resume a user's AI+
+// bodies), free mode is a state of the user that only administrators switch, and administrators suspend / resume a user's AI+
 // function.
 import { retryBody, suggestBody, type AiLang, type SendBody } from '../domain/ai-chat.ts';
 import type { StudyAskBody, ReplyLang } from '../domain/ai-plus.ts';
@@ -155,7 +155,7 @@ export const resumeAiUser = async (userId: number): Promise<AiAdminUserRow> =>
 /** A user's chats and memories (read only; every view is written to the System log) */
 export const fetchAiUser = (id: number): Promise<AiAdminUserDetail> => getJson<AiAdminUserDetail>(`/api/ai/admin/user?id=${id}`);
 
-/** v1.1 (A-OWNER-21): an administrator switches the AI Chat free mode of an administrator account; answers its row */
+/** v1.1 (A-OWNER-21): an administrator switches the AI Chat free mode of an account (v3.6: of any account); answers its row */
 export const setAiAdminFree = async (userId: number, free: boolean): Promise<AiAdminUserRow> =>
   (await postJson<{ user: AiAdminUserRow }>('/api/ai/admin/free', { userId, free })).user;
 

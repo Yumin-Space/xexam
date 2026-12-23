@@ -60,6 +60,7 @@ async fn users_with_ai_and_audited_views() {
             "tokensIn",
             "tokensOut",
             "features",
+            "freeMode",
             "calls"
         ]
     );

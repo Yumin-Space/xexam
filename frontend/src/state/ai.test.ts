@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { beforeEach, mock, test } from 'node:test';
 import {
-  AI_STATUS_MAX_AGE_MS, aiBadgeOn, aiChatVisible, aiEnabled, aiFreeMode, aiModeShown, aiNeedsRender, aiStatus, aiSuspended, callBlock, noteCallBlock,
+  AI_STATUS_MAX_AGE_MS, aiBadgeOn, aiChatExempt, aiChatVisible, aiEnabled, aiFreeMode, aiModeShown, aiNeedsRender, aiStatus, aiSuspended, callBlock, chatCallBlock, noteCallBlock,
   onCallBlockChange, recheckCallBlock, RECHECK_MIN_MS, refreshAiStatus, resetAiStatus, setAiFreeMode, statusOf,
   aiGenStatus, genStatusOf, jobOf, onAiStatusChange, setAiGenJob, setAiStatusForTest,
   type AiStatus,
@@ -293,6 +293,36 @@ test('caps: recheckCallBlock forces a read, throttled to one per 5 s; false when
   assert.equal(await recheckCallBlock({ now: 1000 + RECHECK_MIN_MS, fetcher }), false, 'freed by the new caps');
   assert.equal(reads, 2);
   assert.equal(callBlock(), null);
+});
+
+test('free mode: the caps leave AI Chat alone (chatExempt), the other features keep them; a status that takes it away blocks again', async () => {
+  const blocked = (o: Record<string, unknown> = {}): unknown => answer({ freeMode: true, calls: callsOf({ blocked: blockOf(), ...o }) });
+  const read = (now: number, a: unknown): Promise<boolean> => refreshAiStatus({ mustChangePassword: false, now, force: true, fetcher: async () => a });
+  await read(1000, blocked({ chatExempt: true }));
+  assert.equal(aiChatExempt(), true);
+  assert.deepEqual(callBlock(), blockOf(), 'hints, analyses and summaries are still refused');
+  assert.equal(chatCallBlock(), null);
+  await read(2000, answer({ calls: callsOf({ blocked: blockOf() }) }));
+  assert.equal(aiChatExempt(), false);
+  assert.deepEqual(chatCallBlock(), blockOf());
+  // Only the server's `true` counts, never the free mode alone (an older ai-service still limits it)
+  await read(3000, blocked({ chatExempt: 'yes' }));
+  assert.equal(aiFreeMode(), true);
+  assert.deepEqual(chatCallBlock(), blockOf());
+});
+
+test('free mode: switching it for oneself moves the exemption too; the page is drawn again when a status changes it', async () => {
+  const on = statusOf(answer({ freeMode: true, calls: callsOf({ chatExempt: true }) }));
+  const off = statusOf(answer({ calls: callsOf() }));
+  assert.equal(aiNeedsRender(off, on), true, 'given by an administrator meanwhile');
+  assert.equal(aiNeedsRender(on, off), true, 'taken away');
+  assert.equal(aiNeedsRender(on, statusOf(answer({ freeMode: true, calls: callsOf({ chatExempt: true }) }))), false);
+  await refreshAiStatus({ mustChangePassword: false, now: 1000, force: true, fetcher: async () => answer({ calls: callsOf() }) });
+  setAiFreeMode(true);
+  assert.deepEqual([aiFreeMode(), aiChatExempt()], [true, true]);
+  assert.equal(aiNeedsRender(aiStatus(), on), false, 'the next read changes nothing');
+  setAiFreeMode(false);
+  assert.deepEqual([aiFreeMode(), aiChatExempt()], [false, false]);
 });
 
 const job = (o: Record<string, unknown> = {}) => ({

@@ -840,7 +840,7 @@ erDiagram
         INTEGER first_seen_at "Unix 秒"
         INTEGER last_seen_at "Unix 秒"
         INTEGER function_enabled "1 = 使用中，0 = 已暂停（v2）"
-        INTEGER free_mode "1 = 管理员的自由模式已开启（v2）"
+        INTEGER free_mode "自由模式：0 关闭，1 管理员开启，2 给普通用户开启（v2，2 从 v3.6 起）"
         INTEGER features_off
     }
     chats {
@@ -1159,9 +1159,9 @@ erDiagram
 
 - **`settings`**（一行）保存 AI+ 功能开关 `enabled`、`retention_days`、`features_off`（全局功能开关位），以及谁在什么时候改的。它从不保存机密，也不保存连接：那些在 `connections` 和 `connection_secrets` 里（见 [security.md](security.md) 第 11 节）；封存的密钥上的 `key_id` 说明它是用哪个加密密钥封存的。**`limits`**（一行）保存 AI 设置里的安全上限，每个都带范围 `CHECK`；改它们从不会把 AI 关掉。
 - **在 schema 10（v2.0）退役的**：`settings` 里单连接时代的列、过去用来决定 AI 能否开启的指纹（`verified_at`、`verified_fp`）、表 `secrets`，以及 `limits` 里五个长度列。已经没有任何东西读它们（第 8.2g 节）。
-- **`users`** 只保存 ai-service 见过的用户（他们在主数据库里的 id 和身份标记，以及最后知道的名字）；这个用户第一次对话、写记忆或调用时才写入一行，只是看看不会写入。**`function_enabled`**（v2，默认 1）是每个用户 AI+ 功能的**暂停**：0 表示管理员暂停了这个用户（AI 设置里的 **暂停**），1 表示使用中；没有行的用户是使用中的，管理员永远不会被设为 0。它和 AI+ 功能的授权（主数据库里的 `users.ai_enabled`）是分开的：把功能关掉再打开，不会清除暂停，只有 **恢复** 才会。值为 0 的 id 就是心跳向后端报告的内容（见 [architecture.md](architecture.md) 第 5 节）。**`free_mode`**（v2，默认 0）是管理员的**自由模式**：是用户的状态，不是对话的状态。它在设置里的 **AI 对话模式** 下设置（`POST /api/ai/free`，只有管理员），并且只对管理员读取，所以留在以前的管理员身上的值不起作用。
-- **`chats`**、**`messages`** 和 **`memories`** 是用户的内容。对话没有模式：管理员的自由模式开启期间，任何对话（旧的或新的）里的每条消息都以自由模式回答。每条消息都记录它是在哪种模式下写的（**`messages.free`**，v2，默认 0），所以历史可以在模式改变时告诉模型（见 [architecture.md](architecture.md) 第 5 节）。删除一个用户的行会删除他的对话、消息、记忆和任务（`ON DELETE CASCADE`）；他的 **`usage`** 行保留，`user_id` 变成 NULL，所以按模型和按天的合计仍然正确。`memories.content` 自 v1.1 起最多允许 2000000 个字符（记忆上限能设的最大值，250000 个 Token）；当前的上限由服务检查。学习消息（见下）以 `free = 0` 写入。
-- **`usage`** 每次模型调用一行（对话、测试、模型列表、记忆笔记，从 v0.9 起还有学习回答），带 Token、时间和状态，从不包含任何内容、密钥或地址。**`tokens_cached`**（v2）是服务商从它的提示词缓存里提供的那部分输入 token（AI 设置里用量的 **缓存命中** 一列）；NULL 表示服务商没有报告。**`purpose`**（v3）对学习功能的模型调用是 `hint`、`explain` 或 `summary`，对 AI 对话和没有对话的调用是 NULL；AI 设置里用量的 **按功能** 表按它给对话的行分组（AI 对话、提示、解析、总结；这四行始终都在，零也列出；`GET /api/ai/admin/usage` 把它们作为 `byPurpose` 返回）。它的行一直保留（没有保留期）；它们很小。 **每用户请求上限（v1.0）** 读取这张表，而不是自己的计数器：用户在最近一分钟、最近一小时以及服务器时区 0:00 以来的调用，是该用户的 `chat` 和 `memory` 行（每种状态都计入），加上内存里仍在运行的调用。计数用的是现有的 `idx_usage_user` 索引，没有新增索引或表。
+- **`users`** 只保存 ai-service 见过的用户（他们在主数据库里的 id 和身份标记，以及最后知道的名字）；这个用户第一次对话、写记忆或调用时才写入一行，只是看看不会写入。**`function_enabled`**（v2，默认 1）是每个用户 AI+ 功能的**暂停**：0 表示管理员暂停了这个用户（AI 设置里的 **暂停**），1 表示使用中；没有行的用户是使用中的，管理员永远不会被设为 0。它和 AI+ 功能的授权（主数据库里的 `users.ai_enabled`）是分开的：把功能关掉再打开，不会清除暂停，只有 **恢复** 才会。值为 0 的 id 就是心跳向后端报告的内容（见 [architecture.md](architecture.md) 第 5 节）。**`free_mode`**（v2，默认 0）是 AI 对话的**自由模式**：是用户的状态，不是对话的状态，只有管理员能切换（AI 设置的 **AI+ 用户**）。0 = 关闭，1 = 管理员账户开启，2 = 管理员给普通用户开启（v3.6，schema 不变）。对管理员，只要不是 0 就有效；对普通用户只有 2 有效，所以留在以前的管理员身上的 1 不起作用。
+- **`chats`**、**`messages`** 和 **`memories`** 是用户的内容。对话没有模式：用户的自由模式开启期间，他在任何对话（旧的或新的）里的每条消息都以自由模式回答。每条消息都记录它是在哪种模式下写的（**`messages.free`**，v2，默认 0），所以历史可以在模式改变时告诉模型（见 [architecture.md](architecture.md) 第 5 节）。删除一个用户的行会删除他的对话、消息、记忆和任务（`ON DELETE CASCADE`）；他的 **`usage`** 行保留，`user_id` 变成 NULL，所以按模型和按天的合计仍然正确。`memories.content` 自 v1.1 起最多允许 2000000 个字符（记忆上限能设的最大值，250000 个 Token）；当前的上限由服务检查。学习消息（见下）以 `free = 0` 写入。
+- **`usage`** 每次模型调用一行（对话、测试、模型列表、记忆笔记，从 v0.9 起还有学习回答），带 Token、时间和状态，从不包含任何内容、密钥或地址。**`tokens_cached`**（v2）是服务商从它的提示词缓存里提供的那部分输入 token（AI 设置里用量的 **缓存命中** 一列）；NULL 表示服务商没有报告。**`purpose`**（v3）对学习功能的模型调用是 `hint`、`explain` 或 `summary`，对 AI 对话和没有对话的调用是 NULL；AI 设置里用量的 **按功能** 表按它给对话的行分组（AI 对话、提示、解析、总结；这四行始终都在，零也列出；`GET /api/ai/admin/usage` 把它们作为 `byPurpose` 返回）。它的行一直保留（没有保留期）；它们很小。 **每用户请求上限（v1.0）** 读取这张表，而不是自己的计数器：用户在最近一分钟、最近一小时以及服务器时区 0:00 以来的调用，是该用户的 `chat` 和 `memory` 行（每种状态都计入），加上内存里仍在运行的调用。计数用的是现有的 `idx_usage_user` 索引，没有新增索引或表。自由模式的 AI 对话调用（v3.6）没有 `usage` 行：它们是 purpose 为 `free` 的 `gen_calls` 行，所以上限看不到它们，用量统计把它们算作 AI 对话。
 - **`tasks`** 保存 AI 生成和 AI 导入的任务（从 v1.1 起；见第 8.2a 节）。已结束的任务在 30 天后删除。
 - **`audit_outbox`** 保存管理员清除操作的审计日志，直到后端把它们取走放进系统日志（见 [security.md](security.md) 第 11 节）。
 - 索引：`idx_chats_user (user_id, updated_at)`、`idx_chats_updated (updated_at)`、`idx_messages_chat (chat_id, id)`、`idx_memories_user (user_id, id)`、`idx_tasks_state (state, run_after)`、`idx_usage_day (day)`、`idx_usage_user (user_id, day)`、`idx_usage_model (model, day)`，从 v3 起还有三个部分索引：`idx_chats_ref`，在 `(user_id, kind, ref) WHERE ref IS NOT NULL` 上唯一（每次会话或每条记录一个对话，不用扫描就能找到）；`idx_messages_study`，在 `(chat_id, question_id, kind, source, role, id) WHERE question_id IS NOT NULL` 上（一道题已保存的提示或解析）；`idx_messages_streaming`，在 `(status) WHERE status = 'streaming'` 上（启动时的修复）。之后的 schema 又增加了：`messages` 上的 `idx_messages_parent (chat_id, parent_id, id)`（回复的各个版本）；`tasks` 上的 `idx_tasks_user (user_id, kind, created_at)`、`idx_tasks_charged (user_id, charged_at) WHERE charged = 1`（每日额度），以及两个唯一索引 `idx_tasks_job (job_key) WHERE job_key IS NOT NULL`（每个键一个任务）和 `idx_tasks_active (user_id, kind) WHERE state IN ('queued', 'running')`（每个用户每种任务同时只有一个在进行）；`gen_calls` 上的 `idx_gen_calls_day (day)`、`idx_gen_calls_task (task_id)` 和 `idx_gen_calls_user (user_id, day)`；`connections` 上的 `idx_connections_name (name COLLATE NOCASE)`，唯一（两个连接不能同名）；`study_shared` 上的 `idx_study_shared_key (question_id, content_hash, kind, lang)`，唯一（每份题目内容、每种类型、每种语言一份共享回答），和 `idx_study_shared_used (COALESCE(last_hit_at, updated_at))`（删除最久没用过的）。`tests/v09_store.rs` 用 `EXPLAIN QUERY PLAN` 检查已保存回答的查询、按引用查对话和修复的计数都用到了它们，没有临时排序。
@@ -1180,7 +1180,7 @@ erDiagram
 AI 数据库在 v1.1 的 ai-service 第一次启动时，从 schema 4 **升级到 schema 6**（下面 schema 5 和 6 的步骤一起完成），只升级一次，升级前先写副本 `backups/xexam-ai-schema4-<日期时间>.db`。新增内容包括：
 
 - 生成和导入任务的记录（`tasks`，类型 `bank_gen`）：`charged` 与 `charged_at`。任务在计入配额的当天计数（生成在开始时，导入在确认时）。
-- `gen_calls.purpose`：区分生成调用、导入调用和识别调用。
+- `gen_calls.purpose`：区分生成调用、导入调用和识别调用（`generate`、`plan`、`import`、`recognise`；没有任务的还有 `assess`，即重试的学习评估，以及从 v3.6 起的 `free`，即自由模式的 AI 对话调用）。
 - `users.features_off`（INTEGER，默认 0）：置位的位表示该用户的某项功能已关闭。六项功能是对话、提示、解析、总结、生成和导入（从 v1.3 起，提示和解析两个位总是相同：它们是同一个开关）。
 - 生成与导入的上限（`gen_max_calls` 15、`import_max_calls` 25、`recognize_max_calls` 20（8 到 40）、`gen_call_tokens` 20000、`import_max_mb` 20、`import_max_questions` 50（1 到 50）），与 v1.0 的上限并列。
 
@@ -1390,7 +1390,7 @@ erDiagram
 | 对话和学习会话 | `chats`、`messages`、`memories`、`assess_latest`（v2.6） | `chats.kind` 是 `chat`、`practice`、`exam` 或 `summary`；`assess_latest` 把每个用户最新的学习评估和它的对话分开保存 |
 | 共享的提示和解析 | `study_shared` | 跨用户复用，不带用户 id |
 | AI 出题和 AI 导入 | `tasks`、`gen_items`、`gen_calls` | `tasks.kind` 两者都是 `bank_gen`，靠 payload 区分 |
-| 计量 | `usage`（对话、提示、解析、总结、学习评估、校验）、`gen_calls`（出题和导入） | 故意分成两张：每用户的调用上限只读 `usage` |
+| 计量 | `usage`（对话、提示、解析、总结、学习评估、校验）、`gen_calls`（出题和导入、重试的评估，从 v3.6 起还有自由模式的 AI 对话） | 故意分成两张：每用户的调用上限只读 `usage` |
 | 系统 | `meta`、`audit_outbox` | |
 
 实线是声明了的外键；虚线是故意不加外键、由代码维持的关系（消息分支、对话选的连接、用量历史）。
@@ -1428,7 +1428,7 @@ erDiagram
 | `assess_latest` | （v2.6）每个用户最新一次完成的 AI 学习评估：文字、语言、模型、它的依据、日期和当天成功的次数 | PK `user_id`，→ `users`（CASCADE） | 删除对话、「删除全部对话」和保留期限都不影响它 |
 | `tasks` | 后台任务：AI 出题和 AI 导入 | PK `id`；`user_id` → `users`（CASCADE） | `job_key` 是部分唯一索引 |
 | `gen_items` | 正在进行的任务里已接受的题（断点续跑） | PK `(task_id, no)`；指向 `tasks`（CASCADE） | |
-| `gen_calls` | 出题和导入的每次模型调用（token、耗时、结果） | PK `id`；`task_id`、`user_id`（SET NULL） | |
+| `gen_calls` | 出题和导入的每次模型调用，以及（没有任务的）每次重试的评估和自由模式的 AI 对话调用（token、耗时、结果） | PK `id`；`task_id`、`user_id`（SET NULL） | |
 | `usage` | 其他所有模型调用，只有 token、耗时和状态，没有内容 | PK `id`；`user_id`（SET NULL） | `assess = 1`（v2.6）表示学习评估调用，它的 `purpose` 仍是 `summary` |
 | `audit_outbox` | 等着发给后端的活动行 | PK `id` | 临时队列 |
 | `connections` | AI 连接：地址、格式、网关认证、思考强度家族 `effort_family`、状态，以及启用开关 `enabled` | PK `id`；`name` 唯一，不分大小写 | `format` 只允许 `openai` 和 `anthropic`；OpenAI Responses 是 `openai` 加 `responses = 1` |

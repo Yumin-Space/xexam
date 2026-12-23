@@ -6,6 +6,22 @@ The changes in each version of Xexam, newest first. The **About Xexam** page of 
 
 <!-- Every update adds one entry at the very top of all three changelogs (docs/en, docs/ja and docs/zh-CN): ### vX.Y — date, with the version equal to CODE_VERSION in VERSION and the same headings in all three (CI checks this). The About page shows the entries and the GitHub Release notes come from the English one, so keep to simple Markdown: paragraphs, "- " bullets, nested "  - " bullets, **bold** and `code`. Links are relative to this folder. -->
 
+### v3.6 — 2026-12-24
+
+**Administrators can give the free mode of AI Chat to normal users, and AI Chat in free mode no longer has a request limit. Schemas unchanged (main 13, AI 11); upgrade the three images together, nothing else to do ("v3.5 → v3.6" in [migration.md](migration.md)).**
+
+- **Free mode for normal users**
+  - In **AI settings** → **AI+ users** every user's row now has the **Free mode** switch; until now only administrators had it. It is off by default, and only administrators can switch it.
+  - A user in free mode talks to the model directly, without the study-assistant role and without AI memories. AI Chat shows the green **Free mode** tag, and the line above an answer names the model and the time.
+  - The user cannot choose the API, the model or the thinking strength: the answers come from the AI Chat model of the AI settings. The name of the API connection stays hidden.
+  - An open AI Chat shows the change at its next status check, without a reload. Switched off, the tag and the model names are gone again.
+  - On a phone held sideways, AI Chat now shows the **Free mode** tag too, beside the title of the chat.
+  - Free mode of a former administrator does not carry over: an administrator has to give it again.
+- **No request limit in free mode**
+  - AI Chat in free mode, of users and administrators, is no longer limited by the requests per minute, hour and day or by the site-wide daily token budget, and it does not use up the requests of the other AI features. Hints, analyses, summaries, the study assessment and memory suggestions keep their limits.
+  - It uses your API quota: a line above the list of AI+ users says so. The calls and tokens still count in **AI usage** as AI Chat. One answer at a time, the message length and the numbers of chats and messages stay limited.
+- **API**: `POST /api/ai/admin/free` accepts every account (409 `ai.freeAdminOnly` is gone); `freeMode` is in every user row and is true in the status of a normal user in free mode; `calls.chatExempt` is new.
+
 ### v3.5 — 2026-12-22
 
 **Finished exams, practices and results no longer get lost, Most missed on Home shows one question bank at a time, moving through long quizzes on phones is faster, the first visit downloads much less, and many small faults on phones, in the AI features and in administration are fixed. Schemas unchanged (main 13, AI 11); upgrade the three images together ("v3.1 → v3.5" in [migration.md](migration.md)).**
