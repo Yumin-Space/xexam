@@ -191,8 +191,9 @@
       // (a row cut by the scroller's edge is what a thumb scrolls into view before tapping it)
       for (let p = e.parentElement; p && p !== document.body; p = p.parentElement) {
         if (!/(auto|scroll)/.test(getComputedStyle(p).overflowY)) continue;
-        const pr = p.getBoundingClientRect();
-        if ((r.top < pr.top - 0.5 || r.bottom > pr.bottom + 0.5) && r.height < pr.height) {
+        const pr = p.getBoundingClientRect(), m = Math.max(0, (44 - r.height) / 2);
+        // (with its invisible tap margin: a row that just touches the edge is cut there too)
+        if ((r.top - m < pr.top - 0.5 || r.bottom + m > pr.bottom + 0.5) && r.height < pr.height) {
           // centred, so the scroller's edge does not cut the control's tap margin
           e.scrollIntoView({ block: 'center', inline: 'nearest' });
           r = e.getBoundingClientRect();

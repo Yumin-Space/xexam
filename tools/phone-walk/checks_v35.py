@@ -436,7 +436,8 @@ def miss_case(rc, lang, theme, size):
             p.append('%s: shows "%s", menu closed %s, focus on the box %s' % (what, b['name'], not js(d, MENU_JS), b['focus']))
         # with a mouse the room of the longest question is kept, so nothing moves; else a longer one makes the card longer
         more = b['card'][1] - a['card'][1] if not mouse and b['card'][1] > a['card'][1] else 0
-        rest = [[t + (more if t > a['card'][0] else 0), h] for t, h in a['rest']]
+        # (the leaderboard beside it is as high as the card on a wide page)
+        rest = [[t + (more if t > a['card'][0] else 0), h + (more if abs(t - a['card'][0]) <= 1 else 0)] for t, h in a['rest']]
         for x, y, label in ((a['y'], b['y'], 'the scroll position'), (a['h'] + more, b['h'], 'the page height'), (a['card'][0], b['card'][0], 'the upper edge of the card'),
                             (a['card'][1] + more, b['card'][1], 'the height of the card'), (rest, b['rest'], 'the rest of the page')):
             if not near(x, y):

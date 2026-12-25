@@ -394,6 +394,9 @@ def keys_case(rc, lang, theme, size):
         before = s.call('/api/settings')
         d = fresh(rc, lang, 'light', size)
         try:
+            if name == 'twice':                               # the language of the page is the browser's own (Chrome on Linux does not take it from the start option)
+                mine = d.js('document.documentElement.lang')
+                page, server = dict(page, lang=mine), dict(server, uiLang=mine[:2])
             shown = press(d)
             if shown is not None and shown != picked:
                 p.append('%s: the keys made the sign-in page %s, expected %s' % (name, shown, picked))
