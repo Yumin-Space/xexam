@@ -1474,7 +1474,7 @@ def _v11_scenes(s, base, cookie, code):
             # the AI bank row with its AI+ badge must be above the fold. v3.1: start the screen 16 px above the first blue category
             # head, so no group is cut at the top edge; when the AI row would then end below the screen, fall back to putting it
             # about a third down the screen (as before the categories)
-            print('  AI bank row:', s.js("(() => { const r = [...document.querySelectorAll('.bk-bank')].find(e => /AI\+/.test(e.textContent)); "
+            print('  AI bank row:', s.js("(() => { const r = [...document.querySelectorAll('.bk-bank')].find(e => /AI\\+/.test(e.textContent)); "
                                           "if (!r) return 'not found'; window.scrollTo(0, 0); const c = document.querySelector('.bk-cat'); "
                                           "let how = 'first category at the top'; "
                                           "if (c) window.scrollTo(0, Math.max(0, c.getBoundingClientRect().top - 16)); "

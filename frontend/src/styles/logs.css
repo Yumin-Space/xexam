@@ -229,7 +229,8 @@
   /* The two filters share one row; the explanation of the log is the (i) tip of the tool row */
   .act-sel { flex: 1 1 calc(50% - 6px); min-width: 0; text-overflow: ellipsis; }
   .act-note { display: none; }
-  .act-info { display: inline-flex; }
+  /* the 10 px tap margin of the (i) button (main.css) has its own room, so it never covers the eye beside it */
+  .act-info { display: inline-flex; margin-right: 6px; }
   .act-seg button { min-width: 44px; }
 }
 

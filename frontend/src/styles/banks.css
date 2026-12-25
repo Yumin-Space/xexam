@@ -387,6 +387,10 @@ details[open] > summary .bk-chev { transform: rotate(180deg); }
   .bk-selclear { padding-inline: 10px; margin-right: -10px; }
   .bk-selhint { margin-bottom: 8px; }
 }
+/* the smallest phones: tighter labels, so the three actions stay on one row in English too */
+@media (max-width: 350px) {
+  .bk-selacts :is(.btn, .ibtn) { gap: 4px; padding-inline: 4px; font-size: 13px; }
+}
 /* a phone on its side: one row (the count, the actions, clear) */
 @media (orientation: landscape) and (max-height: 500px) {
   .bk-list { --bk-pad-b: 8px; }

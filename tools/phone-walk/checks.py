@@ -98,6 +98,15 @@ def open_memories(d, wait=0.8):
 
 
 # ---------------------------------------------------------------------------------------------------- the run
+# v3.8 keeps a half-written AI Chat message per chat in the browser: the text one check leaves in the box would stand in the box of the
+# next one. The box is emptied too, as the page stores its text again when it is left.
+FORGET_DRAFTS_JS = """(() => { try {
+  const t = document.getElementById('ai-input');
+  if (t && t.value) { t.value = ''; t.dispatchEvent(new Event('input', {bubbles: true})); }
+  Object.keys(localStorage).filter((k) => /\\.aiDrafts\\.v1$/.test(k)).forEach((k) => localStorage.removeItem(k));
+} catch { /* a blank page has no storage */ } return 1; })()"""
+
+
 class Run:
     """Dimensions, devices, fixtures and the report of one walk."""
 
@@ -140,6 +149,7 @@ class Run:
             self.devs[key] = d
         else:
             self.devs.move_to_end(key)
+            d.js(FORGET_DRAFTS_JS)
             if d.kb_open:
                 d.keyboard(False)
             if (d.w, d.h) != tuple(size):

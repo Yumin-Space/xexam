@@ -38,8 +38,8 @@ as the last child of span.t) + button.strike-btn (a sibling, absolutely placed b
   W-V34-ST-A11Y  390x844, 1280x800: label per key, aria-pressed false / true, the mark aria-hidden and no button inside
                  `.opt`, the struck option's text includes `quiz.struck`, Tab order option -> strike -> next option, the
                  keyboard focus ring is drawn around the "ab" only (not the 40 px box, none without focus), forced colours: the
-                 mark is LinkText and the struck state still shows, (desktop) ArrowRight keeps the focus on strike B of the next
-                 question, a time-up session cannot be struck
+                 mark is LinkText and the struck state still shows, (desktop) after ArrowRight the focus is on the text of the
+                 next question and the next Tab is its first option (v3.8), a time-up session cannot be struck
 
 Hooks (also in README.md): `.opt-row`, `.strike-btn`, `.strike-mark`, `.is-struck`. Registered in checks.py (GROUPS_V34_ST);
 run alone with --only 'W-V34-ST-*'. Not run in the build step; the CI shard of "quiz and answer sheet" runs it.
@@ -881,13 +881,16 @@ def a11y_case(rc, lang, theme, size):
         d.js("document.querySelectorAll('.opts > .opt-row .strike-btn')[%d].focus(); 1" % idx_of(d, 'B'))
         d.key('ArrowRight', 'ArrowRight', 39)
         time.sleep(0.6)
-        r = d.js("""(() => { const a = document.activeElement; return {strike: !!a && a.classList.contains('strike-btn'), label: a ? (a.getAttribute('aria-label') || '') : '',
-          body: a === document.body, hs: !!document.querySelector('.hs')} })()""")
-        if r['hs']:
-            if not r['body']:
-                p.append('next question is a hotspot: the focus should stay on body')
-        elif not r['strike'] or r['label'] != strike_label(lang, 'B'):
-            p.append('after ArrowRight the focus is not on the next question\'s strike B (label "%s")' % r['label'])
+        # the question text, not the same button of another question; the first control after it is the first answer choice
+        at = "(() => { const a = document.activeElement; return a.matches('.qz .stem') ? 'text' : a === document.querySelector('.qz :is(.opts, .hs) button') ? 'first' : a.className || a.tagName })()"
+        r = d.js(at)
+        if r != 'text':
+            p.append('after ArrowRight the focus is on "%s", not on the text of the next question' % r)
+        d.key('Tab', 'Tab', 9)
+        time.sleep(0.15)
+        r = d.js(at)
+        if r != 'first':
+            p.append('the Tab after ArrowRight goes to "%s", not to the first option' % r)
     errs = d.js("window.__errs || []")
     if errs:
         p.append('console errors: %s' % errs[:2])
@@ -932,7 +935,7 @@ def a11y_case(rc, lang, theme, size):
                 pass
     rec_shot(rc, 'W-V34-ST-A11Y', 'a11y', 'riley', size, lang, theme, p, d,
              'labels and aria-pressed per key, struck text read, Tab order option -> strike -> option, small focus ring around "ab", '
-             'forced colours, focus kept after the arrow key, time-up refuses a strike')
+             'forced colours, focus on the next question after the arrow key, time-up refuses a strike')
 
 
 # ------------------------------------------------------------------------------------------------ registration

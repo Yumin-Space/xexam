@@ -339,7 +339,7 @@
 @media (orientation: landscape) and (max-height: 500px) {
   /* One row while it fits; on a narrower screen the options wrap under the buttons (the scope text shrinks to an ellipsis first,
      the equal-width Start buttons keep 1fr columns that may shrink) */
-  .home-go { flex-wrap: wrap; gap: 6px 8px; padding-top: 6px; padding-bottom: calc(6px + env(safe-area-inset-bottom)); }
+  .home-go { flex-wrap: wrap; gap: 8px; padding: 6px 12px calc(6px + env(safe-area-inset-bottom)); }
   .home-go-btns { gap: 6px; grid-auto-columns: minmax(0, 1fr); }
   .home-go-btns .btn.big { min-width: 0; padding-inline: 10px; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .home-scoperow { flex: 1 1 0; }
@@ -350,6 +350,8 @@
   .home-count, .home-shuffle, .home-limit { gap: 6px; }
   .home-count input, .home-limit .home-limit-field { width: 52px; padding-inline: 6px; font-size: 14px; }
   .home-limit { flex: none; }
+  /* as on an upright phone: the minutes field only while the time limit is ticked, so the options stay beside the buttons */
+  .home-limit:not(:has(> input:checked)) > :is(.home-limit-field, .home-limit-unit) { display: none; }
 }
 
 /* v2.6 preview, blackboard mode (html[data-hand], the top-bar "Aa" switch): the Exam & practice page's own texts (titles,
@@ -373,8 +375,14 @@ html[data-hand] :is(.home-go-exam, .home-go-practice) { display: inline-flex; al
   html[data-hand] .hand-ico { width: 20px; height: 15px; }
   html[data-hand] :is(.home-go-exam, .home-go-practice) > span { white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 }
-@media (max-width: 360px) {
+/* no room for the drawings: the smallest phones, and the smaller ones on their side (the start bar stays one row, the scope text readable) */
+@media (max-width: 360px), (orientation: landscape) and (max-height: 500px) and (max-width: 760px) {
   html[data-hand] .hand-ico { display: none; }
+}
+/* The minutes field takes the room of the scope text there: no text rather than a stub of it (the Count field shows the number,
+   screen readers still get the text) */
+@media (orientation: landscape) and (max-height: 500px) and (max-width: 760px) {
+  .home-go:has(.home-limit > input:checked) .home-scope:not(.home-scope-warn, .home-scope-line) { opacity: 0; }
 }
 .hand-ico path { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
 .hand-ico .dash-doodle-line.dash-s1 { stroke-width: 1.9; }

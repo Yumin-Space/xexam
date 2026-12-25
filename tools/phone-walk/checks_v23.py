@@ -31,7 +31,8 @@ page always opens a new chat). Every case takes screenshots into the output fold
   W-V23-CMP  the composer box is ONE compact pill row when empty (brain, input, send on one line, fully rounded); a long line
              switches it to the expanded layout (the input on top at the full width, the controls in a row under it, a large
              rounded rectangle) with the focus kept; many lines grow the input up to 8 lines / 40 % of the visible height and
-             then it scrolls inside; clearing the text returns to the compact row
+             then it scrolls inside; clearing the text returns to the compact row; a new chat opens with the cursor in the box where
+             there is a mouse, never on a touch screen (v3.8)
   W-V23-NT   the administrator notice is under the composer (and in the memory view) but not in the drawer, and it fits ONE line at
              375 / 393 / 430 px; over 900 px it is the one line under the page title instead (never both)
 
@@ -41,7 +42,7 @@ Made-up accounts and data only; the screenshots stay in the output folder. Regis
 import re
 import time
 
-from checks import ai_send, goto, open_sidebar, until
+from checks import ai_send, goto, open_sidebar, phone, until
 from checks_v22 import DESKTOP, PHONES, go, js, skip
 
 TABLET = (768, 1024)
@@ -856,6 +857,12 @@ def cmp_case(rc, lang, theme, size):
     if not r:
         skip(rc, 'W-V23-CMP', 'ai', 'composer-grow', 'sam', size, lang, theme, 'no composer')
         return
+    # v3.8: on a computer the cursor stands in the box of a new chat; on a phone the keyboard never opens by itself
+    fine = d.js("matchMedia('(pointer: fine)').matches")
+    if phone(size) and fine:
+        p.append('the emulated phone reports a mouse')
+    if r['focus'] != fine:
+        p.append('a new chat opened with the cursor %s the box (mouse: %s)' % ('in' if r['focus'] else 'outside', fine))
     if not r['compact']:
         p.append('the empty box is not compact')
     if r['bh'] > 60:

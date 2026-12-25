@@ -584,7 +584,7 @@ function startPanel(nb: Notebook): HTMLElement {
       limitDraft.checked = limitBox.checked;
       if (!limitBox.checked) showLimitError(false);
       // On a phone the field appears with the tick (home.css): the next thing to do is to fill it in
-      else if (window.matchMedia('(max-width: 480px)').matches) limitInput.focus({ preventScroll: true });
+      else if (window.matchMedia('(max-width: 480px), (orientation: landscape) and (max-height: 500px)').matches) limitInput.focus({ preventScroll: true });
     },
   });
   const limitInput = h('input', {

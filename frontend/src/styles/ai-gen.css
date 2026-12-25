@@ -54,10 +54,11 @@
 .gen-acts { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 8px; margin-top: 6px; }
 .gen-acts .btn { min-height: 40px; }
 /* A-OWNER-33: the close "x" floats in the card's top-right corner (first child), so the card's text wraps beside it, never under
-   it; a small rounded-square outline, 36 px, 44 px on touch */
+   it; a small rounded-square outline, 36 px, 44 px on touch. Above the token line, whose full-width box reaches under it when
+   the card's text is short */
 .gen-card { display: flow-root; }
 .gen-x {
-  float: right; display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; margin: -6px -6px 6px 10px;
+  position: relative; z-index: 1; float: right; display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; margin: -6px -6px 6px 10px;
   border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--ink3); cursor: pointer;
 }
 @media (pointer: coarse) { .gen-x { width: 44px; height: 44px; margin: -10px -8px 4px 8px; } }
