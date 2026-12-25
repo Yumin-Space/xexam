@@ -342,7 +342,7 @@ def swipe_case(rc, lang, theme, size):
                 # beside the chat list on wide screens), as the start zone says
                 h = size[1]
                 x0 = EDGE_X + (dd.js(START_JS % name) or 0)
-                dd.drag_from(x0, h / 2, SHORT * size[0], 0)
+                dd.drag_from(x0, h / 2, SHORT * size[0], 0, steps=40)     # slowly: 0.5 px per ms and more is a flick, which goes back
                 time.sleep(0.4)
                 if not dd.js(child):
                     p.append('%s: a %d %% drag did not spring back' % (name, SHORT * 100))

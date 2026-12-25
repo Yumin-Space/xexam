@@ -136,7 +136,7 @@ def ab_case(rc, lang, theme, size):
             rc.rec('W-V22-AB', 'home', 'tip-' + user, user, size, lang, theme, not q, '; '.join(q) or 'tap shows the name tip', d)
             # a tap elsewhere closes it, Esc closes it
             r = []
-            d.tap(size[0] / 2, size[1] * 0.6, wait=0.4)
+            d.tap_sel('.page h1', wait=0.4)                      # never near a link: the finger is led to it, and it opens another tab
             t2 = js(d, TIP_JS)
             if t2 and t2['open']:
                 r.append('a tap elsewhere did not close the tip')
