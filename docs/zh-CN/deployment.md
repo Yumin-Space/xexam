@@ -69,7 +69,7 @@ docker compose -f docker/docker-compose.build.yml up -d --build
 | `XEXAM_SQLITE_JOURNAL` | （不设：WAL） | `delete` 让 SQLite 继续用以前的回滚日志，而不是 WAL。只在数据卷放在网络文件系统上，或者是绑定挂载进 Docker Desktop 的 Windows 文件夹时才设置；其他任何值都表示 WAL。见 [database.md](database.md) 第 2.1 节 |
 | `XEXAM_COOKIE_SECURE` | （不设） | `1` = 会话 Cookie 总是带 `Secure`。只在浏览器总是通过 HTTPS 访问 Xexam 时设置（例如通过 Cloudflare Tunnel）；不设时，`Secure` 按每个请求决定（第 10 节） |
 | `XEXAM_LOG` | （不设：`info`） | 后端的日志过滤，`docker compose logs backend` 和系统日志页面都用它，例如 `debug` 或 `warn`。为空或只有空格 = `info`；不是有效过滤的值也退回 `info`，日志开头会有一条写明问题的警告 |
-| `TZ` | （不设：宿主机的时区） | 数据库里时间的时区，以及 AI 用量统计里日期的时区；自 v1.0 起还包括每个用户每天的 AI 请求上限在 0:00 重新计数（ai-service）；compose 文件把宿主机的 `/etc/localtime` 挂载进了后端和 ai-service，所以只有想用别的时区时才设置 `TZ`（例如 `UTC`） |
+| `TZ` | （不设：宿主机的时区） | 数据库里的时间、主页的“今天”（v3.9）和 AI 用量统计里的日期所用的时区；自 v1.0 起还包括每个用户每天的 AI 请求上限在 0:00 重新计数（ai-service）；compose 文件把宿主机的 `/etc/localtime` 挂载进了后端和 ai-service，所以只有想用别的时区时才设置 `TZ`（例如 `UTC`） |
 | `XEXAM_AI_SECRET_KEY` | （不设：AI 卷里的一个密钥文件） | 加密 AI 服务商密钥所用的密钥：32 字节，写成 64 个十六进制数字或 base64（`openssl rand -base64 32`）。见第 3.2 节 |
 | `XEXAM_INTERNAL_TOKEN` | （不设：ai_auth 卷里的一个随机令牌） | 后端和 ai-service 共用的令牌，两者用同一个值：至少 32 个可打印的 ASCII 字符，不能有空格（`openssl rand -hex 32`）。见第 3.3 节 |
 | `XEXAM_AI_LOG` | （不设：`info`） | ai-service 的日志过滤，`docker compose logs ai-service` 和它发到系统日志的行都用它；规则和 `XEXAM_LOG` 一样（为空 = `info`，无效的值退回 `info` 并记一条警告） |
@@ -113,7 +113,7 @@ v0.9 没有新增任何变量，compose 文件也没有改动。改了 `.env` �
 
 所以时间跟随宿主机的时区；`.env` 里的 `TZ` 优先于它。`create_host_path: false` 让 Compose 在没有 `/etc/localtime` 的宿主机上报错停下（「bind source path does not exist」），而不是在那里建一个空文件夹（它挂载不到镜像里的文件上）。**在这样的宿主机上，请从 `docker-compose.yml` 里删掉这六行（后端和 ai-service 里各有一处），并在 `.env` 里设置 `TZ`**（例如 `TZ=UTC`），否则容器起不来。既没有这个挂载、也没有 `TZ` 时，镜像用 UTC。
 
-在 Docker Desktop（Windows、macOS）上，宿主机的 `/etc/localtime` 是 Docker 自己的虚拟机里的文件，不是你电脑上的，而那台虚拟机通常用的是 UTC。挂载本身没问题，但不管你的电脑用什么时区，时间都会是 UTC：请在 `.env` 的 `TZ` 里设置你想用的时区。
+在 Docker Desktop（Windows、macOS）上，宿主机的 `/etc/localtime` 是 Docker 自己的虚拟机里的文件，不是你电脑上的，而那台虚拟机通常用的是 UTC。挂载本身没问题，但不管你的电脑用什么时区，时间和主页的“今天”（v3.9）都会按 UTC 算：请在 `.env` 的 `TZ` 里设置你想用的时区。
 
 AI 对话里 AI+ 学习对话的标题（一次练习或考试的开始时间、一条记录的时间）是 ai-service 按它自己容器的时区写的，所以它们遵循同一个设置。
 
@@ -328,6 +328,7 @@ ai-service 对自己的数据库也这样做：v0.9 的 ai-service 第一次启�
 
 逐步的检查清单、升级后的检查和回退见 [migration.md](migration.md)：
 
+- **从 v3.8 升级到 v3.9**（migration.md 的“v3.8 → v3.9”一节）：三个镜像一起 `docker compose pull && docker compose up -d`，没有新变量，也不用改 `docker-compose.yml`。主数据库从 schema 15 升到 16（备份 `xexam-schema15-<日期时间>.db`，在 `xexam_backend_data` 里）；AI 数据库仍是 schema 12。回退到 v3.8 不需要恢复数据。
 - **从 v3.7 升级到 v3.8**（migration.md 的“v3.7 → v3.8”一节）：三个镜像一起 `docker compose pull && docker compose up -d`，没有新变量，也不用改 `docker-compose.yml`。主数据库从 schema 14 升到 15（备份 `xexam-schema14-<日期时间>.db`，在 `xexam_backend_data` 里），AI 数据库从 schema 11 升到 12（备份 `xexam-ai-schema11-<日期时间>.db`，在 `xexam_ai_data` 里）。回退到 v3.7：主数据库不用恢复，AI 数据库需要恢复副本或执行两行 SQL。
 - **从 v3.6 升级到 v3.7**（migration.md 的“v3.6 → v3.7”一节）：`docker compose pull && docker compose up -d`，没有新变量，也不用改 `docker-compose.yml`。主库从 schema 13 升到 14（备份 `xexam-schema13-<日期-时间>.db` 在 `xexam_backend_data` 里），AI 库仍是 schema 11。你自己的反向代理要允许 80 MB 的上传。回退到 v3.6 不需要恢复数据。
 - **从 v3.5 升级到 v3.6**（migration.md 的“v3.5 → v3.6”一节）：`docker compose pull && docker compose up -d`，schema 没有变化，没有新变量，也不用改 `docker-compose.yml`。

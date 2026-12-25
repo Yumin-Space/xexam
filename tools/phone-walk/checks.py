@@ -25,6 +25,8 @@ v3.8 ids (checks_v38_lists.py): W-V38-HOME / LONG (the first screen of Home with
 v3.8 ids (checks_v38_look.py): W-V38-RES / NEXT / RAIL / GO / CK / UPD / BAR / TOAST / TABS / LOG (the result page, the bar after a check, the answer
 sheet, the start bar, the tick boxes, the update line, the selection bar, a message over a dialog, the tabs of AI settings, the log).
 v3.8 ids (checks_v38_sync.py): W-V38-SY-1 ... 11 (one unfinished session per account: a phone and a computer of one user, two windows).
+v3.9 ids (checks_v39.py): W-V39-AA / PLAIN / BAR / SI / KEYS / DEV / DAYS / MID / NB / DAY (the two looks and the Aa key, the page links of a wide
+bar, the keys of the sign-in page, the study days, a page left open over midnight, the folding notebook, the records by day).
 Only made-up values exist; nothing prints keys. The administrator's AI request caps are raised for the walk (so the AI
 checks do not trip them by accident) and put back to the defaults at the end; W-CAP-* lower them on purpose.
 """
@@ -117,6 +119,7 @@ class Run:
         # user -> (lang, theme) last saved to the server by one of the devices
         self.saved = {}
         self.cache = {}
+        self.made = {}                 # login -> id of the users of made_user()
         self.t0 = time.time()
         self.t_last = self.t0          # end of the previous entry: 'ms' of an entry = the time since then
         self.notes = []
@@ -237,6 +240,31 @@ class Run:
                 pass
             self.cache['longuser'] = name
         return self.cache['longuser']
+
+    def made_user(self, name, ai=False, **fields):
+        """The login of a made-up user that only the asking check uses (no record yet, nobody else's settings), made at the first
+        call: every bank unless `fields` says otherwise, `ai` = the AI+ feature. The walk deletes it again at its end."""
+        login = 'walk-%s@example.invalid' % name
+        if login not in self.made:
+            admin = self.session('admin')
+            for u in admin.call('/api/users')['users']:
+                if u['username'] == login:                       # left over from a run that was killed
+                    admin.call('/api/users/delete', {'id': u['id']})
+            admin.create_user(login, **dict({'banks': 'all'}, **fields))
+            self.made[login] = admin.user_id(login)
+            self.walk.stack._cookies[login] = seed.Session(self.walk.base).sign_in(login, seed.INITIAL).cookie[seed.COOKIE]
+            if ai:
+                admin.call('/api/users/update', {'id': self.made[login], 'ai': True})
+        return login
+
+    def forget_users(self):
+        for login, uid in list(self.made.items()):
+            self.made.pop(login)
+            self.walk.stack._cookies.pop(login, None)
+            try:
+                self.session('admin').call('/api/users/delete', {'id': uid})
+            except Exception as e:
+                self.notes.append('could not delete %s: %s' % (login, e))
 
     def paging_users(self):
         """Twelve made-up AI+ users, each with one AI call, so that both admin tables run to a second page (W-PT-*)."""
@@ -416,7 +444,7 @@ FINISH_JS = """(async (n) => { const wait = window.__wait; const click = s => { 
     await wait(40);
     if (i < n - 1) { click('[data-act="next"]'); await wait(70) }
   }
-  click('[data-act="submit"]') || click('[data-act="finish"]') || click('.rail .btn.primary'); await wait(350);
+  click('[data-act="submit"]') || click('[data-act="finish"]') || click('[data-focus="rail-submit"]'); await wait(350);
   click('dialog[open] .acts .btn.primary') || click('dialog[open] .btn.primary'); await wait(1800);
   return location.hash })""" % ()
 
@@ -1051,13 +1079,16 @@ def g_records(rc):
 
 
 def records_case(rc, lang, theme, size):
+    """v3.9: the three numbers and the line of the latest results stand above the list (before, the first card began within 360 px): the
+    two newest results are whole on the first screen, and a card stays low"""
     d = rc.dev('lee', lang, theme, size)
     goto(d, '#/records', 2.0)
-    r = d.js("""(() => { const sels = ['.rec-card', '.rec-item', '.rec-row', '.rec-list > li', '.rec-table tbody tr']; for (const s of sels) {
-      const els = [...document.querySelectorAll(s)].filter(e => e.offsetParent); if (els.length) {
-        const bs = els.slice(0, 5).map(e => e.getBoundingClientRect()); return {sel: s, top: bs[0].top, maxH: Math.max(...bs.map(b => b.height)), n: els.length} } } return null })()""")
-    ok = bool(r) and r['top'] <= 360 and r['maxH'] <= 140
-    rc.rec('W-RC-1', 'records', 'list', 'lee', size, lang, theme, ok, ('first card top %d px (limit 360), tallest of the first five %d px (limit 140), %s' % (r['top'], r['maxH'], r['sel'])) if r else 'no record card found', d if not ok else None)
+    until(d, "document.querySelector('.rec-table .rec-row')", 8)
+    r = d.js("""(() => { const els = [...document.querySelectorAll('.rec-table .rec-row')].filter(e => e.getClientRects().length); if (els.length < 5) return null;
+      const bs = els.slice(0, 5).map(e => e.getBoundingClientRect()); return {top: bs[0].top, second: bs[1].bottom, maxH: Math.max(...bs.map(b => b.height)), h: innerHeight, line: !!document.querySelector('.rec-sum .tr-board')} })()""")
+    ok = bool(r) and r['line'] and r['second'] <= r['h'] - 34 and r['maxH'] <= 140
+    rc.rec('W-RC-1', 'records', 'list', 'lee', size, lang, theme, ok, ('first card top %d px, the second ends at %d px (screen %d px, 34 of them the home bar), tallest of the first five %d px (limit 140), line of the latest results %s' % (
+        r['top'], r['second'], r['h'], r['maxH'], 'shown' if r['line'] else 'missing')) if r else 'not five record cards found', d if not ok else None)
 
 
 def g_home(rc):
@@ -2513,8 +2544,10 @@ AIBTN_JS = """((sel) => { const b = document.querySelector(sel); if (!b) return 
   return {bg: cs.backgroundColor, fg: cs.color, ratio: Math.round(hi / lo * 100) / 100, dis: b.getAttribute('aria-disabled') === 'true',
           h: Math.round(r.height), desc: b.getAttribute('aria-describedby'), tipId: tip ? tip.id : null, tipText: tip ? tip.textContent.trim() : '',
           tipTap: !!(wrap && wrap.classList.contains('tip-tap'))} })(%s)"""
-# A-OWNER-73b: flat amber #F59E0B with white text (the owner's pick; its text outline carries the contrast, so no 4.5:1 rule here)
+# A-OWNER-73b: flat amber #F59E0B with white text (the owner's pick; its text outline carries the contrast, so no 4.5:1 rule here).
+# v3.9: that is the system look; the hand-written one writes dark amber on a quiet ground, one pair per theme, readable by the 4.5:1 rule
 ORANGE = 'rgb(245, 158, 11)'
+CALM_AI = {'light': ('rgb(138, 75, 0)', 'rgb(255, 244, 220)'), 'dark': ('rgb(245, 176, 65)', 'rgba(245, 158, 11, 0.16)')}
 AIBTN_UNTICK = """(() => { for (const row of document.querySelectorAll('.home-setup input[type=checkbox]')) { const host = row.closest('.home-bankhead'); if (row.checked && host && host.querySelector('.ai-badge')) row.click(); } return 1 })()"""
 AIBTN_TICK = """(() => { for (const row of document.querySelectorAll('.home-setup input[type=checkbox]')) { const host = row.closest('.home-bankhead'); if (!row.checked && host && host.querySelector('.ai-badge')) { row.click(); return 1 } } return 0 })()"""
 
@@ -2525,17 +2558,22 @@ def aibtn_look(d, sel, what, problems, want_dis, coarse):
     if r is None:
         problems.append('%s: no button' % what)
         return None
+    hand = d.js("document.documentElement.hasAttribute('data-ink')")
+    fg, bg = CALM_AI[d.theme] if hand else ('rgb(255, 255, 255)', ORANGE)
     if not want_dis:
         if r['dis']:
             problems.append('%s: greyed, expected usable' % what)
-        elif r['bg'] != ORANGE or r['fg'] != 'rgb(255, 255, 255)':
-            problems.append('%s: %s on %s, expected white on %s' % (what, r['fg'], r['bg'], ORANGE))
+        elif (r['fg'], r['bg']) != (fg, bg):
+            problems.append('%s: %s on %s, expected %s on %s' % (what, r['fg'], r['bg'], fg, bg))
+        c = W(d, 'contrastOf', [{'name': what, 'selector': sel}])[0]
+        if hand and (not c['found'] or c['ratio'] < 4.5):
+            problems.append('%s: contrast %s' % (what, c.get('ratio')))
     else:
         if not r['dis']:
             problems.append('%s: usable, expected greyed' % what)
             return r
-        if r['bg'] == ORANGE or r['fg'] == 'rgb(255, 255, 255)':
-            problems.append('%s: greyed but still orange / white (%s on %s)' % (what, r['fg'], r['bg']))
+        if r['bg'] == bg or r['fg'] == fg:
+            problems.append('%s: greyed but still coloured like a usable one (%s on %s)' % (what, r['fg'], r['bg']))
         if not (r['tipId'] and r['tipText'] and r['desc'] == r['tipId'] and r['tipTap']):
             problems.append('%s: the reason is not a tap tip described by the button (%s)' % (what, r['tipId']))
     if coarse and r['h'] < 40:
@@ -2591,7 +2629,20 @@ def aibtn_banks(d, who, problems, seen, coarse):
 
 
 def aibtn_case(rc, lang, theme, size):
-    d = rc.dev('admin', lang, theme, size)
+    """In the hand-written look at both sizes, in the system look (v3.9) on the phone"""
+    for hand in ((True, False) if phone(size) else (True,)):
+        users = [rc.dev('admin', lang, theme, size)]
+        try:
+            aibtn_in(rc, lang, theme, size, users, hand)
+        finally:
+            if not hand:
+                for d in users:
+                    d.save_settings()
+
+
+def aibtn_in(rc, lang, theme, size, users, hand):
+    d = users[0]
+    d.save_settings(handMode=hand)
     coarse = phone(size)
     problems = []
     seen = []
@@ -2617,12 +2668,14 @@ def aibtn_case(rc, lang, theme, size):
     # Bank management: the toolbar button and the AI import button, whatever state they are in (admin, then a bank manager)
     aibtn_banks(d, 'admin ', problems, seen, coarse)
     d2 = rc.dev('sam', lang, theme, size)
+    users.append(d2)
+    d2.save_settings(handMode=hand)
     aibtn_banks(d2, 'sam ', problems, seen, coarse)
     if not seen:
         rc.rec('W-AI-BTN', 'home', 'ai-buttons', 'admin', size, lang, theme, None, 'no AI button on this stack')
         return
-    rc.rec('W-AI-BTN', 'home', 'ai-buttons', 'admin', size, lang, theme, not problems,
-           '; '.join(problems) or 'AI+ buttons (%s): white on %s, greyed ones plain grey with the reason only in the tip' % (', '.join(seen), ORANGE),
+    rc.rec('W-AI-BTN', 'home', 'ai-buttons' if hand else 'ai-buttons-plain', 'admin', size, lang, theme, not problems,
+           '; '.join(problems) or 'AI+ buttons (%s): %s, greyed ones plain grey with the reason only in the tip' % (', '.join(seen), '%s on %s' % (CALM_AI[theme] if hand else ('white', ORANGE))),
            d if problems else None)
 
 
@@ -3157,21 +3210,29 @@ def ab1_case(rc, lang, theme, size):
 
 TOP_SUBMIT = """(() => { const vis = e => !!e && e.getClientRects().length > 0 && getComputedStyle(e).display !== 'none'; const tx = e => { if (!e) return ''; const c = e.cloneNode(true); c.querySelectorAll('.same-w-ghost').forEach(g => g.remove()); return c.textContent; };
   const r = e => { const b = e.getBoundingClientRect(); return {l: b.left, r: b.right, t: b.top, b: b.bottom, h: b.height, w: b.width} };
-  const rail = document.querySelector('.rail .btn.primary'); const sub = document.querySelector('.qbar .qsubmit');
+  const rail = document.querySelector('.rail [data-focus="rail-submit"]'); const sub = document.querySelector('.qbar .qsubmit');
   const cnt = document.querySelector('.qbar .qcount'); const clock = document.querySelector('.qbar .qtime'); const exit = document.querySelector('.qbar .qexit');
   const over = (a, b) => a && b && a.l < b.r - 0.5 && b.l < a.r - 0.5 && a.t < b.b - 0.5 && b.t < a.b - 0.5;
   const rs = vis(sub) ? r(sub) : null, rc = vis(clock) ? r(clock) : null, re = vis(exit) ? r(exit) : null, rn = vis(cnt) ? r(cnt) : null;
   return {rail: vis(rail), sub: !!rs, count: rn ? ((vis(cnt.querySelector('.qcount-s')) ? cnt.querySelector('.qcount-s') : cnt.querySelector('.qcount-l')) ? tx(vis(cnt.querySelector('.qcount-s')) ? cnt.querySelector('.qcount-s') : cnt.querySelector('.qcount-l')).trim() : '') : null, subH: rs ? Math.round(rs.h) : 0, subW: rs ? Math.round(rs.w) : 0,
     overlap: !!(over(rs, rc) || over(rs, re) || over(rn, rs) || over(rn, rc)), inside: !rs || (rs.r <= innerWidth + 0.5 && rs.l >= -0.5),
     leftOfClock: !rs || !rc || rs.r <= rc.l + 0.5,
-    colors: sub ? (() => { const c = getComputedStyle(sub); const q = document.createElement('i'); q.style.color = 'var(--go-exam)'; document.body.appendChild(q); const ex = getComputedStyle(q).color; q.style.color = 'var(--go-practice)'; const pr = getComputedStyle(q).color; q.remove();
-      return {bg: c.backgroundColor, fg: c.color, ex, pr, tip: sub.getAttribute('aria-label'), lbl: tx(sub.querySelector('.lbl'))} })() : null, label: !!sub && vis(sub.querySelector('.lbl')), side: document.documentElement.scrollWidth <= innerWidth + 1} })()"""
+    colors: (() => { const e = [sub, rail].find(vis); if (!e) return null; const c = getComputedStyle(e);
+      const of = (v) => { const q = document.createElement('i'); q.style.color = v; document.body.appendChild(q); const x = getComputedStyle(q).color; q.remove(); return x };
+      return {bg: c.backgroundColor, fg: c.color, ring: c.boxShadow, solid: {exam: of('var(--go-exam)'), practice: of('var(--go-practice)')}, line: {exam: of('var(--answer-right)'), practice: of('var(--answer-wrong)')},
+        tip: e.getAttribute('aria-label') || tx(e), lbl: tx(sub && sub.querySelector('.lbl'))} })(), label: !!sub && vis(sub.querySelector('.lbl')), side: document.documentElement.scrollWidth <= innerWidth + 1} })()"""
+# Every question of a short quiz answered (in a practice also checked)
+ANSWER_ALL_JS = """(async (n) => { const wait = window.__wait, press = (a) => { const e = document.querySelector('[data-act="' + a + '"]'); if (e && !e.disabled) e.click(); };
+  for (let i = 0; i < n; i++) { await window.__answer(false); await wait(80); press('check'); await wait(200); if (i < n - 1) { press('next'); await wait(300); } }
+  return 1 })(%d)"""
 
 
 def as1_case(rc, lang, theme, size):
     """A-OWNER-22 / 24b / 25: up to the rail line (880 px) the answer sheet has no finish button (folded or open) and the top
     row has the count + a 交卷 / 完成 pill left of the clock (no overlap); wider, the rail keeps its button
-    and the top row has neither"""
+    and the top row has neither. v3.9: while questions are open the button is only an outline in the colour of its kind (exam green,
+    practice orange); with the last question done it is solid, with white text"""
+    names = {'practice': ('完成练习', 'Finish practice', '練習を終了'), 'exam': ('完成考试', 'Finish exam', '試験を終了')}
     for kind in ('practice', 'exam'):
         d = rc.dev('sam', lang, theme, size)
         start_quiz(d, kind)
@@ -3184,20 +3245,31 @@ def as1_case(rc, lang, theme, size):
             time.sleep(0.4)
         narrow = size[0] <= 880
         s0 = states[0]
-        if narrow and s0['colors']:
-            # A-OWNER-44 / 44b: exam green, practice orange (the Home button colours), white text, the full name as the tip
-            cl = s0['colors']
-            want = {'practice': ('完成练习', 'Finish practice', '練習を終了'), 'exam': ('完成考试', 'Finish exam', '試験を終了')}[kind]
-            s0['sub'] = bool(s0['sub']) and cl['bg'] == (cl['ex'] if kind == 'exam' else cl['pr']) and cl['fg'] == 'rgb(255, 255, 255)'                 and cl['tip'] in want and (not s0['label'] or cl['lbl'] in want)
+        look = []
+        cl = s0['colors']
+        if narrow and cl:
+            # A-OWNER-44 / 44b: the colour of the Home button of the same kind, the full name as the tip
+            if cl['bg'] in cl['solid'].values() or cl['fg'] != cl['line'][kind] or 'inset' not in cl['ring']:
+                look.append('questions are open, but the pill is no outline in the colour of the %s (%s on %s, %s)' % (kind, cl['fg'], cl['bg'], cl['ring'][:44]))
+            if cl['tip'] not in names[kind] or s0['label'] and cl['lbl'] not in names[kind]:
+                look.append('the pill is called %r / %r' % (cl['tip'], cl['lbl']))
         if narrow:
             ok = (not any(x['rail'] for x in states) and s0['sub'] and s0['count'] and not s0['overlap'] and s0['inside']
                   and s0['leftOfClock'] and s0['side'])  # the pill is 30 px high with a 44 px tap area (A-OWNER-60; W-L60 measures that)
         else:
             ok = s0['rail'] and not s0['sub'] and not s0['count']
+        # the last question done: solid, on the pill or on the button of the answer sheet
+        start_quiz(d, kind, 2)
+        d.js(ANSWER_ALL_JS % 2)
+        time.sleep(0.5)
+        cl = d.js(TOP_SUBMIT)['colors']
+        if not cl or cl['bg'] != cl['solid'][kind] or cl['fg'] != 'rgb(255, 255, 255)':
+            look.append('every question is done, but the button is %s on %s' % (cl and cl['fg'], cl and cl['bg']))
+        ok = bool(ok) and not look
         rc.rec('W-AS-1v', 'quiz', 'top-submit-' + kind, 'sam', size, lang, theme, ok,
-               'sheet button %s; top row: count %r, button %s (%dx%d px, label %s), overlap %s' % (
+               '; '.join(look + ['sheet button %s; top row: count %r, button %s (%dx%d px, label %s), overlap %s' % (
                    'shown' if any(x['rail'] for x in states) else 'hidden', s0['count'], 'shown' if s0['sub'] else 'hidden',
-                   s0['subW'], s0['subH'], 'shown' if s0['label'] else 'hidden', s0['overlap']), d if not ok else None)
+                   s0['subW'], s0['subH'], 'shown' if s0['label'] else 'hidden', s0['overlap'])]), d if not ok else None)
 
 
 def ft1_case(rc, lang, theme, size):
@@ -3631,8 +3703,10 @@ def l60_case(rc, lang, theme, size):
                     problems.append('the pill is %d px tall' % r['sub']['h'])
                 if r['sub']['y'] < r['bar']['y'] - 0.5 or r['sub']['bt'] > r['bar']['bt'] + 0.5:
                     problems.append('the pill sticks out of the bar')
-                if r['border'] not in ('0px', '') or r['shadow'] != 'none':
-                    problems.append('a second frame (border %s, shadow %s)' % (r['border'], r['shadow'][:30]))
+                # v3.9: while questions are open the pill is an outline: that one line, no border or shadow besides
+                ring = re.fullmatch(r'rgba?\([^)]*\) 0px 0px 0px (\d+(?:\.\d+)?)px inset', r['shadow'] or '')
+                if r['border'] not in ('0px', '') or not ring or float(ring.group(1)) > 2:
+                    problems.append('not one thin frame (border %s, shadow %s)' % (r['border'], r['shadow'][:60]))
                 if d.js("matchMedia('(pointer: coarse)').matches") and (r['hitH'] < 43.5 or r['hitW'] < 43.5 and r['sub']['w'] < 43.5):
                     problems.append('tap area %dx%d' % (r['hitW'], r['hitH']))
             # v2.7 (owner): on phones the count is two lines, the word over "a / n"; it leaves the row only at the last but one
@@ -3861,7 +3935,7 @@ def rs9_case(rc, lang, theme, size):
     start_quiz(d, 'exam', 51)
     time.sleep(0.4)
     d.js("""(async () => { const w = ms => new Promise(r => setTimeout(r, ms)); const click = s => { const e = document.querySelector(s); if (e && !e.disabled) { e.click(); return true } return false };
-      click('[data-act="submit"]') || click('[data-act="finish"]') || click('.rail .btn.primary'); await w(500);
+      click('[data-act="submit"]') || click('[data-act="finish"]') || click('[data-focus="rail-submit"]'); await w(500);
       click('dialog[open] .acts .btn.primary') || click('dialog[open] .btn.primary'); await w(2500) })()""")
     time.sleep(3)
     r = d.js(RS9_JS)
@@ -3961,8 +4035,9 @@ from checks_v37 import GROUPS_V37  # noqa: E402
 from checks_v38_lists import GROUPS_V38_LISTS  # noqa: E402
 from checks_v38_look import GROUPS_V38_LOOK  # noqa: E402
 from checks_v38_sync import GROUPS_V38  # noqa: E402
+from checks_v39 import GROUPS_V39  # noqa: E402
 
-GROUPS = GROUPS + GROUPS_V12_QUIZ + GROUPS_V12_AI + GROUPS_V12_TOKENS + GROUPS_V12_CHARTS + GROUPS_V13 + GROUPS_V22 + GROUPS_V23 + GROUPS_V25 + GROUPS_V26 + GROUPS_V27 + GROUPS_V30 + GROUPS_V31_CAT + GROUPS_V31_PUSH + GROUPS_V311 + GROUPS_V33 + GROUPS_V34_CAT + GROUPS_V34_ST + GROUPS_V35 + GROUPS_V36 + GROUPS_V37 + GROUPS_V38_LISTS + GROUPS_V38_LOOK + GROUPS_V38
+GROUPS = GROUPS + GROUPS_V12_QUIZ + GROUPS_V12_AI + GROUPS_V12_TOKENS + GROUPS_V12_CHARTS + GROUPS_V13 + GROUPS_V22 + GROUPS_V23 + GROUPS_V25 + GROUPS_V26 + GROUPS_V27 + GROUPS_V30 + GROUPS_V31_CAT + GROUPS_V31_PUSH + GROUPS_V311 + GROUPS_V33 + GROUPS_V34_CAT + GROUPS_V34_ST + GROUPS_V35 + GROUPS_V36 + GROUPS_V37 + GROUPS_V38_LISTS + GROUPS_V38_LOOK + GROUPS_V38 + GROUPS_V39
 
 
 def run(walk):
@@ -3975,4 +4050,5 @@ def run(walk):
     finally:
         rc.set_caps(DEFAULT_CAPS)
         rc.close()
+        rc.forget_users()
     return rc.write_report()

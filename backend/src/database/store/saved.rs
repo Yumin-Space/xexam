@@ -12,6 +12,7 @@
 //! never shown as unfinished. The state is never logged.
 
 use super::banks::{stamp_digest, ATTEMPT_STAMP_USER_SQL, STATS_STAMP_USER_SQL};
+use super::days::DAYS_STAMP_USER_SQL;
 use super::push::REMIND_AFTER_SECS;
 use super::users::ensure_active;
 use super::Store;
@@ -241,7 +242,7 @@ fn saved_stamp_of(c: &Connection, user: i64) -> Result<String, DbError> {
 pub struct AccountStamps {
     /// The unfinished sessions; "" = none
     pub saved: String,
-    /// The records and the wrong-question statistics
+    /// The records, the wrong-question statistics and the study days
     pub study: String,
     /// The stored settings
     pub prefs: String,
@@ -413,6 +414,7 @@ impl Store {
                 g.query_row(STATS_STAMP_USER_SQL, params![user], |r| {
                     Ok((r.get(0)?, r.get(1)?))
                 })?;
+            let days: String = g.query_row(DAYS_STAMP_USER_SQL, params![user], |r| r.get(0))?;
             let mut st =
                 g.prepare("SELECT key, value FROM user_settings WHERE user_id=?1 ORDER BY key")?;
             let mut rows = st.query(params![user])?;
@@ -427,7 +429,7 @@ impl Store {
             }
             Ok(AccountStamps {
                 saved: saved_stamp_of(g, user)?,
-                study: stamp_digest(&format!("{records}.{last}.{stats}.{answers}")),
+                study: stamp_digest(&format!("{records}.{last}.{stats}.{answers}.{days}")),
                 prefs: stamp_digest(&prefs),
             })
         })

@@ -9,39 +9,68 @@
 .rec-back { padding-inline: 10px 14px; gap: 4px; }
 .rec-back .rec-back-ic { width: 16px; height: 16px; flex: none; }
 
-/* ---------- Overview: soft tiles (three numbers, then the latest results as small bars) ---------- */
-.rec-scope { margin: -10px 0 16px; font-size: 13.5px; color: var(--ink3); }
-.rec-sum-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.6fr); gap: 12px; }
-.rec-kpi, .rec-chart {
-  display: grid; align-content: space-between; gap: 6px; min-width: 0;
-  padding: 12px 14px; border-radius: 8px; background: var(--fill);
-}
-.rec-kpi b { font: 700 26px/1.1 var(--num), var(--en); color: var(--ink); }
-.rec-kpi span, .rec-chart span { font-size: 13px; line-height: 1.45; color: var(--ink2); overflow-wrap: anywhere; }
-/* One series, oldest first: thin bars with a rounded top, standing on the baseline */
-.rec-chart .bars { height: 32px; margin: 0; gap: 4px; }
-.rec-chart .bars i { max-width: 10px; border-radius: 2px 2px 0 0; }
+/* ---------- Overview: three numbers and the line of the latest results (v3.9; components/trend-chart.ts) ----------
+   Wide: the numbers one under the other at the left, the line beside them. Narrow: the numbers in a row, the line under it. */
+.rec-sum-grid { display: grid; gap: 12px 20px; }
+.rec-sum-grid.has-trend { grid-template-columns: minmax(200px, 1fr) minmax(0, 3fr); }
+.rec-kpis { display: grid; gap: 8px; min-width: 0; }
+.rec-sum-grid:not(.has-trend) .rec-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.rec-kpi { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; align-content: center; gap: 0 12px; min-width: 0; padding: 8px 14px; border-radius: 8px; background: var(--fill); }
+.rec-kpi b { order: 2; font: 700 24px/1.15 var(--num), var(--en); color: var(--ink); }
+.rec-kpi span { font-size: 13px; line-height: 1.4; color: var(--ink2); overflow-wrap: anywhere; }
 
-/* ---------- Filters: calm form fields (border, radius and focus ring come from the form base in main.css) ---------- */
-.rec-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 12px 16px; }
+.tr { display: grid; gap: 2px; min-width: 0; }
+.tr-board { position: relative; height: 120px; min-width: 0; overflow: hidden; border: 1px solid var(--board-line); border-radius: 12px; background: var(--board); }
+.tr-art { position: absolute; inset: 0; display: block; pointer-events: none; }
+.tr-art path { fill: none; stroke: var(--chalk); stroke-linecap: round; stroke-linejoin: round; }
+.tr-line { stroke-width: 1.7; }
+.tr-line.dash-s2 { stroke-width: 1.2; opacity: .6; }
+.tr-dot { stroke-width: 1.3; }
+.tr-dot-last { stroke-width: 1.7; }
+.tr-fill { stroke-width: 1.1; }
+/* the line does not show through a point */
+.tr-under { fill: var(--board); }
+.tr-art path.tr-ring { stroke: var(--chalk-hi); stroke-width: 1.5; }
+.tr-art path.tr-good { stroke: var(--answer-right); stroke-width: 1.2; stroke-dasharray: 5 6; opacity: .7; }
+.tr-t { fill: var(--chalk-dim); font: 500 11.5px var(--num), var(--en); font-variant-numeric: tabular-nums; }
+.tr-t-last { fill: var(--chalk); font-size: 14px; font-weight: 700; }
+.tr-cap { position: absolute; left: 12px; top: 6px; margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--chalk-dim); pointer-events: none; }
+.tr-pts { position: absolute; inset: 0; margin: 0; padding: 0; list-style: none; }
+.tr-pt { position: absolute; top: 0; bottom: 0; padding: 0; border: 0; border-radius: 8px; background: none; cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+.tr-pt:focus-visible { outline: 2px solid var(--print); outline-offset: -3px; }
+.tr-foot { display: flex; align-items: center; gap: 4px 10px; min-width: 0; margin: 0; padding-left: 12px; font-size: 13.5px; color: var(--ink2); }
+.tr-say { display: flex; align-items: baseline; gap: 10px; flex: 1 1 auto; min-width: 0; }
+.tr-day { flex: none; }
+.tr-bank { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--en); }
+.tr-say b { flex: none; color: var(--ink); font-size: 15px; }
+.tr-open { display: inline-flex; flex: none; align-items: center; gap: 2px; min-height: 36px; padding: 0 8px; border-radius: 6px; color: var(--print); font-weight: 600; text-decoration: none; }
+.tr-fwd { width: 14px; height: 14px; }
+@media (hover: hover) { .tr-open:hover { background: var(--hover); } }
+@media (pointer: coarse) { .tr-open { min-height: 44px; } }
+
+/* ---------- The heading of the list with its filter button (v3.9: at every width, no card of its own) ---------- */
+.rec-listhead { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; margin-bottom: 8px; }
+.panel .rec-listhead h2 { margin: 0; min-width: 0; }
+.rec-ftoggle { flex: none; gap: 6px; padding-inline: 12px 10px; }
+.rec-ftoggle :is(.rec-fi, .rec-fchev) { width: 16px; height: 16px; flex: none; }
+.rec-fchev { transition: transform .15s ease; }
+.rec-ftoggle[aria-expanded="true"] .rec-fchev { transform: rotate(180deg); }
+/* Calm form fields (border, radius and focus ring come from the form base in main.css) in a soft box */
+.rec-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 12px 16px; margin-bottom: 12px; padding: 12px 14px 14px; border-radius: 10px; background: var(--fill); }
+/* Some records are hidden: how many are left, and the way back to all of them */
+.rec-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.rec-count { min-width: 0; font-size: 13.5px; color: var(--ink2); }
+.rec-reset { flex: none; margin-right: -10px; color: var(--print); }
+.rec-reset .rec-ri { width: 14px; height: 14px; }
 .rec-field { min-width: 0; }
 /* A fixed height: a date field is taller than a select by nature, and the four sit in one row */
 .rec-field select, .rec-field input { width: 100%; min-width: 0; height: 38px; padding: 6px 10px; font-size: 15px; }
 @media (hover: hover) { .rec-field select:hover:not(:focus), .rec-field input:hover:not(:focus) { border-color: var(--ink3); } }
 /* "From" after "To": a small red callout under the fields */
 .rec-warn {
-  max-width: max-content; margin-top: 12px; padding: 6px 12px; border-radius: 8px;
+  max-width: max-content; margin-bottom: 8px; padding: 6px 12px; border-radius: 8px;
   background: var(--danger-soft); color: var(--danger); font-size: 13.5px; font-weight: 500;
 }
-.rec-filter { display: flex; flex-direction: column; }
-.rec-filter > h2 { order: 0; }
-.rec-filters { order: 1; }
-.rec-warn { order: 2; }
-.rec-bar { order: 3; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-top: 12px; }
-.rec-count { font-size: 13.5px; color: var(--ink3); }
-/* The fold button of the phone filter bar (RC-1) is only there up to 640px */
-.rec-ftoggle { display: none; }
-
 /* ---------- Record list: hairline rows with a soft hover (soft cards up to 900px) ---------- */
 /* The rows reach 10px into the block's padding, so the text lines up with the heading and the hover fill has room */
 .rec-scroll { overflow-x: auto; margin: 0 -10px; }
@@ -58,25 +87,30 @@
 }
 /* Microsoft YaHei has no semibold: its bold would make the small grey headings heavy (zh table heads: one shared rule in main.css) */
 .rec-table td { padding: 10px; border-bottom: 1px solid var(--line-soft); vertical-align: middle; }
-.rec-table tbody tr { cursor: pointer; transition: background-color .12s ease; }
-@media (hover: hover) { .rec-table tbody tr:hover { background: var(--rec-row-hover); } }
+.rec-table .rec-row { cursor: pointer; transition: background-color .12s ease; }
+@media (hover: hover) { .rec-table .rec-row:hover { background: var(--rec-row-hover); } }
 .rec-table tbody tr:last-child td { border-bottom: 0; }
 .rec-time { white-space: nowrap; }
-.rec-time a { color: var(--print); font-weight: 600; text-decoration: none; border-radius: 4px; }
-.rec-time a:hover { text-decoration: underline; color: var(--print); }
+.rec-time a { color: var(--ink); text-decoration: none; border-radius: 4px; }
+@media (hover: hover) { .rec-row:hover .rec-time a { color: var(--print); text-decoration: underline; } }
+.rec-d { white-space: pre; }
 .rec-banks { overflow-wrap: anywhere; min-width: 8em; }
-.rec-banks .rec-bnames { overflow-wrap: anywhere; }
+.rec-table .rec-bnames { font-weight: 600; overflow-wrap: anywhere; }
+.rec-timeup { margin-left: 6px; }
 .rec-mode { display: block; font-size: 12.5px; color: var(--ink3); }
 .rec-table td.num { white-space: nowrap; }
-.rec-pct { font-weight: 600; font-size: 16px; }
+.rec-pct { font-weight: 700; font-size: 18px; }
 .rec-pct.hi { color: var(--answer-right); }
 .rec-pct.lo { color: var(--answer-wrong); }
-/* The action cells hold one icon button each (the red trash; AI 总结 first): their cells take only the button's width.
+/* The days and the line of figures belong to the cards of narrow screens; the table has columns for them */
+.rec-dayrow, .rec-facts { display: none; }
+.rec-table tbody:not(:last-child) tr:last-child td { border-bottom: 1px solid var(--line-soft); }
+/* The action cells hold one icon button each (AI 总结, then the red trash): their cells take only the button's width.
    The trash is red everywhere, hover or not (SH-16). */
 .rec-table td.rec-act, .rec-table td.rec-ai { width: 1%; white-space: nowrap; }
+.rec-table td.rec-act .ibtn-ic { width: 18px; height: 18px; }
 .rec-act { text-align: right; }
-.rec-table td.rec-ai { padding-right: 0; }
-.rec-table.has-ai th:first-child { padding-right: 0; }
+.rec-table td.rec-ai { padding-right: 0; text-align: right; }
 .rec-nomatch { display: grid; justify-items: start; gap: 12px; }
 .rec-retention { margin-top: 16px; font-size: 13px; }
 /* Retention note and the rarely used "Delete all" at the end of the list page */
@@ -108,77 +142,81 @@
   border-color: var(--line); background: var(--hover-strong); color: var(--ink3); text-shadow: none; font-weight: 500; cursor: not-allowed; opacity: 1;
 }
 .rec-ai-btn.ibtn-ai[aria-disabled="true"] .ibtn-ic, .rec-ai-btn.ibtn-ai[aria-disabled="true"] .rec-lbl { color: var(--ink3); }
+/* v3.9: in the list the same button steps back behind the results: a soft amber tint with an amber icon and word (5.3:1 light, 8.6:1
+   dark); the solid one stays on the page of the record */
+.rec-table .rec-ai-btn { --soft: #FFF4DC; --soft-hi: #FFE9BD; --soft-ink: #A84A08; }
+:root[data-theme="dark"] .rec-table .rec-ai-btn { --soft: #2A1F0B; --soft-hi: #3B2B0E; --soft-ink: #F5B041; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .rec-table .rec-ai-btn { --soft: #2A1F0B; --soft-hi: #3B2B0E; --soft-ink: #F5B041; } }
+.rec-table .ibtn.rec-lblbtn.rec-ai-btn.ibtn-ai:not([aria-disabled="true"]) { border-color: transparent; background: var(--soft); color: var(--soft-ink); font-weight: 600; text-shadow: none; }
+@media (hover: hover) { .rec-table .ibtn.rec-lblbtn.rec-ai-btn.ibtn-ai:hover:not([aria-disabled="true"]) { border-color: transparent; background: var(--soft-hi); color: var(--soft-ink); } }
+.rec-table .ibtn.rec-lblbtn.rec-ai-btn.ibtn-ai:active:not([aria-disabled="true"]) { border-color: transparent; background: var(--soft-hi); color: var(--soft-ink); }
 /* the 无法使用 tag, as .gen-na in ai-gen.css (that sheet is not loaded on this page); hidden where only the icon fits */
 .rec-na { flex: none; margin-left: 6px; padding: 1px 6px; border-radius: 4px; background: var(--card); color: var(--ink3); font-size: 11px; font-weight: 600; line-height: 1.5; }
 @media (pointer: coarse) {
   .ibtn.rec-lblbtn { min-width: 44px; }
 }
 
-/* Stacked cards whenever the list is narrower than the table needs: up to 900px (the AI 总结 column needs about that much
-   room as well). Three rows (RC-3): (1) the date link with › and the accuracy; (2) kind tag, bank names, mode;
-   (3) "Correct 8/12 · Time used 5:00" (+ "Answered n/m" only when something was left out), then ✦ and the trash. */
+/* Cards whenever the list is narrower than the table needs: up to 900px. Two lines (v3.9): (1) the kind, the bank and the accuracy;
+   (2) time · right · time used, then the sparkle and the trash. The day stands over its cards. */
 @media (max-width: 900px) {
   /* The list block steps back: its heading sits on the sheet and every record is a soft card of its own (no box in a box) */
   .rec-listpanel { padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
-  .rec-listpanel > h2 { margin: 8px 0 10px; }
+  .rec-sum + .rec-listpanel { margin-top: 12px; }
   .rec-scroll { overflow-x: visible; margin: 0; }
   .rec-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
   .rec-table, .rec-table tbody { display: block; }
-  .rec-table tr {
-    display: grid; grid-template-columns: auto auto auto minmax(0, 1fr) auto auto; align-items: center; gap: 6px 0;
-    margin-bottom: 8px; padding: 10px 14px;
+  .rec-table tbody + tbody { margin-top: 14px; }
+  .rec-table .rec-dayrow { display: block; cursor: default; }
+  .rec-table .rec-dayrow th { display: block; padding: 0 2px 6px; border: 0; font-size: 13px; font-weight: 600; line-height: 1.5; color: var(--ink2); }
+  .rec-table .rec-row {
+    position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 2px 0;
+    margin-bottom: 8px; padding: 10px 14px 6px;
     border: 1px solid var(--line-soft); border-radius: 10px; background: var(--card); box-shadow: var(--shadow-xs);
   }
   .rec-table tbody tr:last-child { margin-bottom: 0; }
-  .rec-table td { display: block; padding: 0; border: 0; min-width: 0; }
-  .rec-table .rec-time { grid-column: 1 / 6; grid-row: 1; }
-  .rec-table .rec-time a { display: inline-block; padding-block: 4px; }
-  .rec-table .rec-time a::after { content: "›"; content: "›" / ""; margin-left: 6px; color: var(--ink3); }
-  .rec-table .rec-pct { grid-column: 6; grid-row: 1; text-align: right; font-size: 22px; line-height: 1.2; }
-  /* Row 2: tag, names (one line, ellipsis), mode */
-  .rec-table .rec-banks { grid-column: 1 / -1; grid-row: 2; display: flex; align-items: center; gap: 4px; min-width: 0; font-size: 13.5px; }
-  .rec-table .rec-banks .kind-tag { flex: none; margin: 0; }
-  .rec-table .rec-banks .rec-bnames { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .rec-table .rec-mode { display: inline; flex: none; }
-  .rec-table .rec-mode::before { content: "·"; margin-right: 4px; }
-  /* Row 3: the figures, with their labels in front (no label on the date or the accuracy) */
-  .rec-table td.rec-st { grid-row: 3; font-size: 13px; color: var(--ink2); white-space: nowrap; }
-  .rec-table td.rec-st::before { content: attr(data-label) " "; color: var(--ink3); }
-  .rec-table td.rec-st-ok { grid-column: 1; }
-  .rec-table td.rec-st-dur { grid-column: 2; }
-  /* "Answered n / m" only exists when something was left out: it gets a line of its own, so no figure ever breaks */
-  .rec-table td.rec-st-ans { grid-column: 1 / 5; grid-row: 4; }
-  /* ... and ✦ and the trash span rows 3 and 4 there, so the extra line costs only a few pixels (RC-3: 140 px at most) */
-  .rec-table tr.rec-part td.rec-ai, .rec-table tr.rec-part td.rec-act { grid-row: 3 / 5; }
-  .rec-table td.rec-st-dur::before { content: "· " attr(data-label) " "; margin-left: 6px; }
-  .rec-table td.rec-full { display: none; }
-  .rec-table td.rec-ai { grid-column: 5; grid-row: 3; width: auto; }
-  .rec-table td.rec-act { grid-column: 6; grid-row: 3; width: auto; display: flex; justify-content: flex-end; }
-  /* Without AI+ the trash is the last item of the row: it takes the AI column's place at its right edge */
-  /* The card is the tap target: its buttons are icons only */
+  .rec-table td { display: block; padding: 0; min-width: 0; }
+  .rec-table td, .rec-table tbody:not(:last-child) tr:last-child td { border: 0; }
+  .rec-table .rec-banks { grid-area: 1 / 1; display: flex; align-items: center; gap: 6px; padding-right: 12px; font-size: 15.5px; }
+  .rec-table .rec-banks .tag { flex: none; margin: 0; }
+  .rec-table .rec-bnames { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rec-table .rec-banks .rec-mode, .rec-table td.rec-st { display: none; }
+  .rec-table .rec-pct { grid-area: 1 / 2 / 2 / 4; text-align: right; font-size: 22px; line-height: 1.25; }
+  /* Line 2: the parts break between each other, never inside one; it always keeps the height of the icons. The dot between two
+     parts hangs to the left of the second one: at the start of a new line it falls outside the cell and is not seen */
+  .rec-table td.rec-time { grid-area: 2 / 1; display: flex; flex-wrap: wrap; align-items: center; align-content: center; gap: 0 14px; min-height: 36px; overflow: hidden; font-size: 13.5px; line-height: 1.5; color: var(--ink2); }
+  .rec-time .rec-d { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); }
+  .rec-table .rec-time a { color: inherit; }
+  /* The whole card is the link (its buttons lie above it): the keyboard ring is drawn around the card */
+  .rec-table .rec-time a::after { content: ""; position: absolute; inset: 0; border-radius: 10px; }
+  .rec-table .rec-time a:focus-visible { outline: none; }
+  .rec-table .rec-time a:focus-visible::after { outline: 2px solid var(--print); outline-offset: 1px; }
+  .rec-table .rec-facts { display: contents; }
+  .rec-facts > span { position: relative; white-space: nowrap; }
+  .rec-facts > span::before { content: "·"; content: "·" / ""; position: absolute; left: -14px; width: 14px; text-align: center; color: var(--ink3); }
+  /* The icons reach to the edges of the card; what a finger hits is bigger than what is seen */
+  .rec-table td.rec-ai, .rec-table td.rec-act { position: relative; z-index: 1; width: auto; margin-block: -4px; }
+  .rec-table td.rec-ai { grid-area: 2 / 2; }
+  .rec-table td.rec-act { grid-area: 2 / 3; margin-right: -10px; }
   .rec-table .rec-ai .rec-lbl, .rec-table .rec-ai .rec-na { display: none; }
-  .rec-table .rec-ai .ibtn.rec-lblbtn { width: 36px; padding: 0; }
-}
-@media (max-width: 900px) and (pointer: coarse) {
-  .rec-table .rec-ai .ibtn.rec-lblbtn { width: 44px; }
-  .rec-table td.rec-ai { margin-inline-end: 6px; }
-  /* The date link keeps its 31 px line in the card; an invisible margin above and below makes it 44 px to tap */
-  .rec-table .rec-time a { position: relative; }
-  .rec-table .rec-time a::before { content: ""; position: absolute; inset: -7px 0; }
+  .rec-table .rec-ai .ibtn.rec-lblbtn.rec-ai-btn.ibtn-ai { width: 44px; height: 44px; padding: 0; border-color: transparent; background: none; }
+  .rec-table .rec-ai .rec-ai-btn::before { content: ""; position: absolute; z-index: -1; inset: 6px; border-radius: 8px; background: var(--soft); }
+  .rec-table .rec-ai .rec-ai-btn[aria-disabled="true"]::before { background: var(--fill); }
 }
 /* A card keeps its own white under the hover fill */
 @media (max-width: 900px) and (hover: hover) {
-  .rec-table tbody tr:hover { background: var(--card); background-image: linear-gradient(var(--rec-row-hover), var(--rec-row-hover)); }
+  .rec-table .rec-row:hover { background: var(--card); background-image: linear-gradient(var(--rec-row-hover), var(--rec-row-hover)); }
 }
 /* A phone turned sideways (RC-7): two columns of cards */
 @media (orientation: landscape) and (max-height: 500px) and (min-width: 640px) and (max-width: 900px) {
   .rec-table tbody { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; align-items: start; }
-  .rec-table tr { margin-bottom: 0; }
+  .rec-table .rec-dayrow { grid-column: 1 / -1; margin-bottom: -8px; }
+  .rec-table .rec-row { margin-bottom: 0; }
 }
 
 /* ---------- Exam detail ---------- */
 .rec-score { align-items: start; }
-.rec-score .big { padding-top: 6px; }
+/* (v3.9: the number stays beside the first line; on wide screens it had sunk to the end of the facts) */
+.rec-score .big { align-self: start; padding-top: 6px; }
 /* The facts of the exam: the shared property list (.props), a little apart from the summary line */
 .rec-meta { margin: 14px 0 0; }
 .rec-hints { margin-top: 10px; }
@@ -189,6 +227,11 @@
 .rec-err-acts { margin-top: 12px; }
 /* The action row (RC-8): [重做错题] [retake] [AI 总结] and the red delete, apart at the end of the row */
 .rec-acts { align-items: center; }
+.score .rec-acts { margin-top: 16px; }
+/* v3.9: the next step stays on one line in every language; the icons go under it on a small phone */
+.score.rec-score .rec-acts { flex-wrap: wrap; }
+.score.rec-score .rec-acts > .btn.primary { flex: none; max-width: 100%; white-space: nowrap; }
+@media (max-width: 374px) { .score.rec-score .rec-acts > .btn.primary { flex: 1 0 100%; } }
 .rec-score .acts .rec-del:not(:first-child) { margin-inline-start: auto; }
 @media (max-width: 600px), (orientation: landscape) and (max-height: 500px) { /* PHONE */
   /* Icons only, except the primary text button */
@@ -198,13 +241,18 @@
 @media (pointer: coarse) and (max-width: 600px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) {
   .rec-acts .ibtn.rec-lblbtn { width: 44px; }
 }
+/* v3.9: a long choice ends in dots on a small phone, not in half a letter */
+.rec-filters select { text-overflow: ellipsis; }
+/* v3.9: nothing to redo: "once more" is the first button then, and says so */
+.rec-acts .ibtn.rec-lblbtn:first-child:not(.rec-del) { width: auto; padding: 0 12px 0 8px; }
+.rec-acts .rec-lblbtn:first-child:not(.rec-del) .rec-lbl { display: inline; }
 /* The score block (phones): the number and the summary line side by side, the facts and the actions across the full width */
 @media (max-width: 600px), (orientation: landscape) and (max-height: 500px) { /* PHONE */
   .score.rec-score { grid-template-columns: auto minmax(0, 1fr); grid-template-areas: "big says" "meta meta" "acts acts" "hints hints"; }
   .rec-score .says { display: contents; }
-  .rec-score .says > p:first-child { grid-area: says; }
+  .rec-score .says > p:first-child { grid-area: says; text-wrap: balance; }
   .rec-score .rec-meta { grid-area: meta; margin: 4px 0 0; }
-  .rec-score .rec-acts { grid-area: acts; }
+  .rec-score .rec-acts { grid-area: acts; margin-top: 4px; }
   .rec-score .rec-hints { grid-area: hints; margin-top: 0; }
   /* v3.5: the note on unfinished questions gets a row of its own, across both columns (without :has() support: the last row) */
   .rec-score .rec-opennote { grid-column: 1 / -1; margin: 0; }
@@ -213,79 +261,56 @@
 }
 /* Label and value stay side by side on phones too (the labels are short in every language) */
 @media (max-width: 480px) { .rec-meta { gap: 4px 14px; } }
-/* "Retry wrong answers" / "Practise these" again after a long list */
+/* "Retry wrong answers" again after a long list */
 .wr-foot { margin-top: 20px; }
 
 /* ---------- Empty states ---------- */
 .rec-empty { display: grid; justify-items: start; gap: 10px; }
 .rec-empty h2 { margin-bottom: 0; }
 
-/* ---------- Wrong-answer review ---------- */
-.wr-intro { max-width: 48em; margin-bottom: 16px; color: var(--ink2); }
-.wr-tools { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px 20px; margin-bottom: 16px; }
-.wr-tools .rec-field { width: min(320px, 100%); }
-.wr-count { font-size: 13.5px; font-weight: 400; color: var(--ink3); }
-/* The stats and the "still missing" chip share one row (RC-10); the chip is neutral, not a blue line */
-.wr-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
-.wr-left {
-  display: inline-block; padding: 2px 8px; border-radius: 999px; background: var(--fill); color: var(--ink2);
-  font-size: 12.5px; font-weight: 500; line-height: 1.5; white-space: nowrap;
-}
-
 /* ---------- Review cards (shared; the card rules themselves are in review.css) ---------- */
 .badge.retired { color: var(--ink3); background: var(--fill); }
 .verdict .vp { display: inline-block; margin-right: 1.5em; }
 .verdict .vp:last-child { margin-right: 0; }
 .page-result .seg, .page-records .seg { max-width: 100%; flex-wrap: wrap; }
+/* v3.9: on a phone always the title above the filter, not by the last pixel of the text's width */
+@media (max-width: 480px) { .rvhead h2 { flex: 1 0 100%; } }
+@media (max-width: 340px) { .rvhead .seg button { padding-inline: 8px; } }
 
 /* ---------- Narrow screens (and a phone turned sideways) ---------- */
 @media (max-width: 640px), (orientation: landscape) and (max-height: 500px) {
-  /* Overview (RC-2): one compact row of the three numbers; the heading and the scope line are only hidden visually (the
-     panel stays named), the bars are left out */
-  .rec-sum { padding-block: 8px; }
-  .rec-sum > h2, .rec-sum > .rec-scope {
-    position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
-  }
-  .rec-sum-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-  .rec-chart { display: none; }
+  /* Overview (RC-2): the three numbers in one compact row, the line of the latest results under it */
+  .rec-sum { padding-block: 8px 4px; }
+  .rec-sum-grid:not(.has-trend) { padding-bottom: 4px; }
+  .rec-sum-grid, .rec-sum-grid.has-trend { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .rec-sum-grid .rec-kpis, .rec-sum-grid:not(.has-trend) .rec-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   /* The labels may wrap here: each label stays right under its number */
-  .rec-kpi { align-content: start; gap: 2px; padding: 6px 10px; }
-  .rec-kpi b { font-size: 20px; }
+  .rec-kpi { display: grid; align-content: start; gap: 2px; padding: 6px 10px; }
+  .rec-kpi b { order: 0; font-size: 20px; }
   .rec-kpi span { font-size: 12.5px; line-height: 1.35; }
-  /* Filters (RC-1): one bar [筛选 (n)] · the count · 清除筛选; the five fields open inline, two columns. The heading is
-     only hidden visually: the panel's aria-labelledby still points to it. */
-  .rec-filter > h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-  .rec-filter { padding-block: 8px; }
-  .rec-bar { order: 0; flex-wrap: nowrap; justify-content: flex-start; gap: 4px 10px; margin-top: 0; }
-  .rec-bar .rec-count { flex: 1 1 auto; min-width: 0; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .rec-bar .rec-ftoggle { display: inline-flex; flex: none; gap: 6px; padding-inline: 10px; }
-  .rec-bar .rec-reset, .rec-bar > .btn.quiet { flex: none; padding-inline: 8px; }
-  .rec-ftoggle .rec-fi { width: 16px; height: 16px; flex: none; }
-  .rec-ftoggle .rec-fchev { width: 16px; height: 16px; flex: none; transition: transform .15s ease; }
-  .rec-filter.open .rec-fchev { transform: rotate(180deg); }
-  .rec-filter:not(.open) .rec-filters { display: none; }
-  .rec-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; margin-top: 10px; }
-  .rec-warn { margin-top: 10px; }
+  .tr-foot { padding-left: 4px; }
+  .rec-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; padding: 10px 12px 12px; }
 }
-/* Clear filters: the x alone on narrow bars, so the bar stays one 44 px row */
-.rec-reset .rec-ri { display: none; width: 16px; height: 16px; flex: none; }
-@media (max-width: 400px) {
-  .rec-bar .rec-reset { display: inline-flex; align-items: center; justify-content: center; width: 40px; padding: 0; }
-  .rec-bar .rec-reset[hidden] { display: none; }
-  .rec-reset .rec-ri { display: block; }
-  .rec-reset .rec-rtxt { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+/* A phone turned sideways has the room beside the numbers, not under them */
+@media (orientation: landscape) and (max-height: 500px) and (min-width: 640px) {
+  .rec-sum-grid.has-trend { grid-template-columns: minmax(170px, 1fr) minmax(0, 3fr); }
+  .rec-sum-grid.has-trend .rec-kpis { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .rec-sum-grid.has-trend .rec-kpi { display: flex; padding-block: 4px; }
+  .rec-sum-grid.has-trend .rec-kpi b { order: 2; }
+  .rec-filters { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
 }
+/* Two dates do not fit side by side on the narrowest phones */
+@media (max-width: 360px) { .rec-filters .rec-field:has(input) { grid-column: 1 / -1; } }
 @media (pointer: coarse), (max-width: 480px) {
   .rec-field select, .rec-field input { height: 44px; }
-  .rec-time a { display: inline-block; padding-block: 8px; }
 }
 /* iOS Safari zooms into any focused form control under 16px */
 @media (pointer: coarse) {
   .rec-field select, .rec-field input { font-size: 16px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .rec-table tbody tr { transition: none; }
-  .rec-ftoggle .rec-fchev { transition: none; }
+  .rec-table .rec-row { transition: none; }
+  .rec-fchev { transition: none; }
 }
 
 /* ---------- Exam / Practice tag (v0.6.5): in front of the bank names of a row, and in the detail's facts ---------- */
@@ -319,13 +344,13 @@ dialog.rec-jump .rec-up-ic { width: 16px; height: 16px; flex: none; }
    and its line icons hand-drawn; the bank names keep the page font. The [lang] rules reach texts that carry their own
    language (question paragraphs, options), which the per-language font rules would otherwise set back to the page font. */
 html[data-hand] .page-records,
-html[data-hand] .page-records :is(.stem, .opt, .hs-item, .explain, .mnemo, .note) [lang] { font-family: 'Xexam Hand Latin', var(--en); }
+html[data-hand] .page-records :is(.stem, .nb-row, .opt, .hs-item, .explain, .mnemo, .note) [lang] { font-family: 'Xexam Hand Latin', var(--en); }
 html[data-hand]:lang(zh-CN) .page-records,
 html[data-hand] .page-records :is(.stem, .opt, .hs-item, .explain, .mnemo, .note) [lang|="zh"] { font-family: 'Xexam Hand', var(--zh); }
 html[data-hand]:lang(ja) .page-records,
 html[data-hand] .page-records :is(.stem, .opt, .hs-item, .explain, .mnemo, .note) [lang="ja"] { font-family: 'Xexam Hand', var(--jp); }
-html[data-hand] .page-records :is(.rec-bnames, .rv-src, .rec-bank-sel) { font-family: var(--en); }
-html[data-hand]:lang(zh-CN) .page-records :is(.rec-bnames, .rv-src, .rec-bank-sel) { font-family: var(--zh); }
-html[data-hand]:lang(ja) .page-records :is(.rec-bnames, .rv-src, .rec-bank-sel) { font-family: var(--jp); }
+html[data-hand] .page-records :is(.rec-bnames, .rv-src, .rec-bank-sel, .tr-bank, .nb-bank, .nb-src-t, .rec-retention, .rec-meta, .rec-banks, .ptb-of) { font-family: var(--en); }
+html[data-hand]:lang(zh-CN) .page-records :is(.rec-bnames, .rv-src, .rec-bank-sel, .tr-bank, .nb-bank, .nb-src-t, .rec-retention, .rec-meta, .rec-banks, .ptb-of) { font-family: var(--zh); }
+html[data-hand]:lang(ja) .page-records :is(.rec-bnames, .rv-src, .rec-bank-sel, .tr-bank, .nb-bank, .nb-src-t, .rec-retention, .rec-meta, .rec-banks, .ptb-of) { font-family: var(--jp); }
 html[data-hand] .page-records .ico { filter: url(#xexam-hand) drop-shadow(.6px -.5px 0 currentColor); }
 .page-record .opt.review .tag { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }

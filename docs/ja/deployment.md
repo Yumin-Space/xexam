@@ -69,7 +69,7 @@ docker compose -f docker/docker-compose.build.yml up -d --build
 | `XEXAM_SQLITE_JOURNAL` | （未設定：WAL） | `delete` にすると、WAL ではなく SQLite の従来のロールバックジャーナルのままになります。データボリュームがネットワークファイルシステムや、Docker Desktop にバインドマウントした Windows のフォルダにある場合にだけ設定します。それ以外の値は WAL を意味します。[database.md](database.md) の 2.1 節を参照 |
 | `XEXAM_COOKIE_SECURE` | （未設定） | `1` = セッションの Cookie に常に `Secure` を付けます。ブラウザが常に HTTPS で Xexam に届く場合（たとえば Cloudflare Tunnel 経由）だけ設定してください。未設定なら、`Secure` はリクエストごとに決まります（第 10 節） |
 | `XEXAM_LOG` | （未設定：`info`） | バックエンドのログのフィルターで、`docker compose logs backend` とシステムログのページの両方に効きます。例：`debug`、`warn`。空やスペースだけなら `info` です。フィルターとして正しくない値の場合も `info` になり、ログの最初に、問題を示す警告が 1 行出ます |
-| `TZ` | （未設定：ホストのタイムゾーン） | データベース内のタイムスタンプと、AI の使用量の統計の日付のタイムゾーン。v1.0 からは、利用者ごとの AI リクエスト上限の 1 日分の 0:00 のリセット（ai-service）も含みます。compose ファイルがホストの `/etc/localtime` をバックエンドと ai-service にマウントするので、別のタイムゾーン（例：`UTC`）を使うときだけ設定します |
+| `TZ` | （未設定：ホストのタイムゾーン） | データベース内のタイムスタンプ、ホームの「今日」（v3.9）、AI の使用量の統計の日付のタイムゾーン。v1.0 からは、利用者ごとの AI リクエスト上限の 1 日分の 0:00 のリセット（ai-service）も含みます。compose ファイルがホストの `/etc/localtime` をバックエンドと ai-service にマウントするので、別のタイムゾーン（例：`UTC`）を使うときだけ設定します |
 | `XEXAM_AI_SECRET_KEY` | （未設定：AI ボリューム内のキーファイル） | AI プロバイダーのキーを暗号化するキー：32 バイトを 16 進数 64 桁か base64 で（`openssl rand -base64 32`）。3.2 節 |
 | `XEXAM_INTERNAL_TOKEN` | （未設定：ai_auth ボリューム内のランダムなトークン） | バックエンドと ai-service が共有するトークンで、両方に同じ値を使います：空白を含まない表示可能な ASCII 文字で 32 文字以上（`openssl rand -hex 32`）。3.3 節 |
 | `XEXAM_AI_LOG` | （未設定：`info`） | ai-service のログのフィルターで、`docker compose logs ai-service` とシステムログに送る行に効きます。規則は `XEXAM_LOG` と同じです（空なら `info`、正しくない値なら警告を 1 回出して `info`） |
@@ -113,7 +113,7 @@ v0.9 では変数も compose の変更も加わりません。`.env` を変更�
 
 そのため、タイムスタンプはホストのタイムゾーンに従います。`.env` の `TZ` はそれより優先されます。`create_host_path: false` により、`/etc/localtime` のないホストでは、Compose はイメージのファイルの上にマウントできない空のフォルダをそこに作る代わりに、エラー（"bind source path does not exist"）で止まります。**そのようなホストでは、`docker-compose.yml` からこの 6 行を（バックエンドと AI サービスの両方で）削除し、`.env` で `TZ` を設定してください**（例：`TZ=UTC`）。そうしないと、コンテナが起動しません。マウントも `TZ` もなければ、イメージは UTC を使います。
 
-Docker Desktop（Windows、macOS）では、ホストの `/etc/localtime` はお使いのパソコンのファイルではなく Docker 自身の仮想マシンのファイルで、その仮想マシンはたいてい UTC で動いています。マウントは機能しますが、パソコンのタイムゾーンにかかわらず日時は UTC になります。使いたいタイムゾーンを `.env` の `TZ` に設定してください。
+Docker Desktop（Windows、macOS）では、ホストの `/etc/localtime` はお使いのパソコンのファイルではなく Docker 自身の仮想マシンのファイルで、その仮想マシンはたいてい UTC で動いています。マウントは機能しますが、パソコンのタイムゾーンにかかわらず、日時も、それに従うホームの「今日」（v3.9）も UTC になります。使いたいタイムゾーンを `.env` の `TZ` に設定してください。
 
 後からタイムゾーンを変えても、保存済みの日時は書き換えません。書き込まれたときのタイムゾーンのままです。
 
@@ -329,6 +329,7 @@ ai-service も自分のデータベースに同じことをします：v0.9 の 
 
 手順のチェックリスト、その後の確認、ロールバックは [migration.md](migration.md) にあります。
 
+- **v3.8 から v3.9 へ**（migration.md の「v3.8 → v3.9」の節）：3 つのイメージすべてについて `docker compose pull && docker compose up -d`。新しい変数も、`docker-compose.yml` の変更もありません。メインのデータベースはスキーマ 15 から 16 に上がり（バックアップは `xexam_backend_data` の `xexam-schema15-<日時>.db`）、AI のデータベースはスキーマ 12 のままです。v3.8 に戻すときも復元は要りません。
 - **v3.7 から v3.8 へ**（migration.md の「v3.7 → v3.8」の節）：3 つのイメージすべてについて `docker compose pull && docker compose up -d`。新しい変数も `docker-compose.yml` の変更もありません。メインのデータベースはスキーマ 14 から 15 へ（バックアップは `xexam_backend_data` の `xexam-schema14-<日時>.db`）、AI のデータベースはスキーマ 11 から 12 へ（バックアップは `xexam_ai_data` の `xexam-ai-schema11-<日時>.db`）移ります。v3.7 に戻すとき：メインのデータベースは復元が不要で、AI のデータベースはコピーか 2 行の SQL が必要です。
 - **v3.6 から v3.7 へ**（migration.md の「v3.6 → v3.7」の節）：`docker compose pull && docker compose up -d`。新しい変数も、`docker-compose.yml` の変更もありません。メインのデータベースはスキーマ 13 から 14 に上がります（バックアップは `xexam_backend_data` の `xexam-schema13-<日時>.db`）。AI のデータベースはスキーマ 11 のままです。自分のリバースプロキシがあれば、80 MB のアップロードを許可してください。v3.6 に戻すときも復元は要りません。
 - **v3.5 から v3.6 へ**（migration.md の「v3.5 → v3.6」の節）：`docker compose pull && docker compose up -d`。スキーマの変更も、新しい変数も、`docker-compose.yml` の変更もありません。

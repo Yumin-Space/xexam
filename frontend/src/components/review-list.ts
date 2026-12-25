@@ -1,4 +1,4 @@
-// A long list of review cards (v3.8): the result page, a record and the wrong-question notebook. Drawing hundreds of cards at once
+// A long list of review cards (v3.8): the result page and a record (v3.9: the notebook has folded rows of its own). Drawing hundreds of cards at once
 // froze a phone for seconds, so every card first stands there as an empty box of about its height:
 //   · the cards on the first screen are drawn at once, the others when they come near the screen, and all the rest in the browser's
 //     idle time, starting beside the place being read - so find-in-page, the scroll bar and links to a question soon have all of them;

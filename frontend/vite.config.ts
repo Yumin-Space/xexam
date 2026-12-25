@@ -152,6 +152,16 @@ function bootScript(): Plugin {
   };
 }
 
+/** The modules main.ts reaches without an import(): what the start of the app needs */
+let atStart: Set<string> | null = null;
+function neededAtStart(id: string, info: (id: string) => { importedIds: readonly string[] } | null): boolean {
+  if (!atStart) {
+    atStart = new Set([fileURLToPath(new URL('./src/main.ts', import.meta.url)).replaceAll('\\', '/')]);
+    for (const m of atStart) for (const next of info(m)?.importedIds ?? []) atStart.add(next);
+  }
+  return atStart.has(id);
+}
+
 export default defineConfig({
   plugins: [changelog(), uiTexts(), bootScript(), xexamAiAuth()],
   build: {
@@ -161,6 +171,11 @@ export default defineConfig({
     // One stylesheet for all pages, also those that are fetched later: once a style file of a lazy page fails to load, Vite's
     // import() counts it as loaded, and the page would be drawn without its styles until the app is loaded again
     cssCodeSplit: false,
+    // Everything the start needs in one file, as long as only it needs it at once: without this the bundler cuts it into three because the parts
+    // that are fetched later (the drawings, the administrators' pages) use some of it too, and the style sheet has to wait between them
+    rolldownOptions: {
+      output: { codeSplitting: { groups: [{ name: (id, ctx) => (neededAtStart(id, (m) => ctx.getModuleInfo(m)) ? 'app' : null) }] } },
+    },
   },
   server: {
     host: '127.0.0.1',

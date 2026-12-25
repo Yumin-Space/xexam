@@ -1,0 +1,246 @@
+/* v3.9, the drawings of the hand-written look: a fine pen, black on white, light on black. Every rule under html[data-ink].
+   --a-ink pen, --a-soft thin side lines, --a-paper the white of the objects, --a-wash the one soft grey,
+   --a-far the points of the sky: grey on white paper, where black ones would look like specks of dirt. */
+html[data-ink] {
+  --a-ink: #24231F; --a-red: #CF222E; --a-soft: #A3A29C; --a-paper: #FFFFFF; --a-wash: #ECEBE7; --a-light: #FFFFFF; --a-far: #8E8D86; --a-hero: #24231F; --page: #FFFFFF; --sheet: #FFFFFF; --fill: #F6F5F3; --line-soft: #E9E8E4; --shadow-xs: none; --chalk-hi: #24231F; --board-line: #E9E8E4;
+}
+@media (prefers-color-scheme: dark) {
+  html[data-ink]:not([data-theme="light"]) { --a-ink: #F0EFEB; --a-red: #DA3633; --a-soft: #85847E; --a-paper: #000000; --a-wash: #2C2B28; --a-light: #F0EFEB; --a-far: var(--a-ink); --a-hero: #1B1B19; --fill: #171715; --line-soft: #2A2A27; --shadow-xs: none; --chalk-hi: #F0EFEB; --board-line: #2A2A27; }
+}
+html[data-ink][data-theme="dark"] { --a-ink: #F0EFEB; --a-red: #DA3633; --a-soft: #85847E; --a-paper: #000000; --a-wash: #2C2B28; --a-light: #F0EFEB; --a-far: var(--a-ink); --a-hero: #1B1B19; --fill: #171715; --line-soft: #2A2A27; --shadow-xs: none; --chalk-hi: #F0EFEB; --board-line: #2A2A27; }
+
+/* ---------- The pen ---------- */
+html[data-ink] .a-pic { display: block; overflow: visible; pointer-events: none; }
+html[data-ink] .a-pic path { fill: none; stroke: none; stroke-linecap: round; stroke-linejoin: round; }
+html[data-ink] .a-pic .a-ink { stroke: var(--a-ink); stroke-width: 1.6; }
+html[data-ink] .a-pic .a-again { stroke-width: 1.1; }
+html[data-ink] .a-pic .a-fine { stroke: var(--a-ink); stroke-width: 1.2; }
+html[data-ink] .a-pic .a-soft { stroke: var(--a-soft); stroke-width: 1; }
+html[data-ink] .a-pic .a-shade { stroke: var(--a-ink); stroke-width: .8; opacity: .3; }
+html[data-ink] .a-pic .a-face { fill: var(--a-paper); }
+html[data-ink] .a-pic .a-wash { fill: var(--a-wash); }
+html[data-ink] .a-pic .a-pick { fill: var(--a-ink); }
+html[data-ink] .a-pic .a-dark { fill: var(--a-ink); stroke: var(--a-ink); stroke-width: .8; }
+html[data-ink] .a-pic .a-light { fill: var(--a-light); }
+html[data-ink] .a-pic .a-star { fill: var(--a-ink); }
+html[data-ink] .a-pic .a-dots { stroke: var(--a-ink); }
+html[data-ink] .a-pic .a-far { stroke: var(--a-far); }
+html[data-ink] .a-pic .a-glass { fill: var(--a-paper); opacity: .7; }
+
+/* ---------- Seen for the first time ---------- */
+/* A whole picture comes up out of the paper (one layer: hundreds of lines that draw themselves cost a phone every frame); only the mark of a
+   checked answer is drawn, line by line */
+@keyframes a-line { from { stroke-dasharray: 1 1.3; stroke-dashoffset: 1.02; } to { stroke-dasharray: 1 1.3; stroke-dashoffset: 0; } }
+@keyframes a-print { from { opacity: 0; } }
+@keyframes a-in { from { opacity: 0; transform: translateY(5px); } }
+@media (prefers-reduced-motion: no-preference) {
+  html[data-ink] :is(.a-signin.a-go > .a-place, .a-score.a-go .a-score-art) > .a-pic { animation: a-print .5s ease-out backwards; }
+  html[data-ink] .a-verdict.a-go .a-vd :is(.a-ink, .a-fine) { animation: a-line .35s cubic-bezier(.4, .1, .3, 1) backwards; }
+  html[data-ink] .a-verdict.a-go .a-vd .a-wash { animation: a-print .35s ease-out .3s backwards; }
+}
+
+/* ---------- Home: the study days (days.ts) ---------- */
+/* the box is the page's (styles/contrib.css): the same place and size as the graph of the system look, here without a frame */
+html[data-ink] .a-days {
+  display: grid; grid-template: "say say" 24px "cal art" minmax(0, 1fr) / auto minmax(0, 176px); column-gap: 14px; justify-content: start; border-color: transparent; background: none;
+}
+html[data-ink] .a-days-say { grid-area: say; overflow: hidden; margin: 0; font-size: 14px; line-height: 20px; font-weight: 600; white-space: nowrap; text-overflow: ellipsis; color: var(--ink); }
+html[data-ink] .a-cal-box { grid-area: cal; min-height: 0; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+html[data-ink] .a-pic.a-cal { width: auto; height: 100%; }
+html[data-ink] .a-cal text { text-anchor: middle; font-size: 13.8px; fill: var(--ink); }
+html[data-ink] .a-cal .a-cal-w { font-size: 11px; fill: var(--ink3); }
+html[data-ink] .a-cal .a-ahead { fill: var(--ink3); }
+/* one red mark per day with a record, all the same drawing, with a white number (4.6:1 and more on either red); today's number is bold */
+html[data-ink] .a-cal .a-now text { font-weight: 700; }
+html[data-ink] .a-pic .a-day-mark { fill: var(--a-red); }
+html[data-ink] .a-cal :is(text.a-on, .a-on text) { fill: #FFFFFF; }
+@keyframes a-stamp { from { opacity: 0; transform: scale(.55); } }
+html[data-ink] .a-cal.ink-in .a-now.a-on > * { animation: a-stamp .32s cubic-bezier(.3, 1.5, .5, 1) var(--ink-t, 0ms) both; }
+html[data-ink] .a-days-art { grid-area: art; align-self: end; width: 100%; max-width: 132px; }
+html[data-ink] .a-days-art .a-pic { width: 100%; height: auto; }
+/* from a tablet on (days.ts sets the class: WIDE_ART_MQ in utils/media.ts) the picture fills the free room at the right, flush with the tile under it
+   (-1px: the box has a line here too, an unseen one). It is never higher than the box and the gap above it, so it does not reach the line of the
+   greeting */
+html[data-ink] .a-days.a-wide { position: relative; overflow: visible; }
+html[data-ink] .a-wide .a-days-art { position: absolute; grid-area: auto; right: -1px; bottom: -1px; width: min(555px, 100% - 380px); max-width: none; }
+
+/* The hand-written kana are as wide as those of the phones (one square each), so nothing is adjusted there. Only the kana of Windows are
+   narrower: in the row of keys of a record the hand-written ones stand closer on wide pages (the Latin letters: size-adjust in
+   styles/hand-font.css) */
+@media (max-width: 600px) { html[data-ink]:lang(en) .dash-hero-sub { letter-spacing: -.012em; } }
+@media (min-width: 601px) { html[data-ink]:lang(ja) .rec-acts :is(.btn, .rec-lbl) { letter-spacing: -.07em; } }
+@media (max-width: 340px) { html[data-ink]:lang(en) .score .res-facts { letter-spacing: -.02em; } }
+/* Keys, badges and the dates of the records table are as wide as in the system look, so what stands beside them stays: single words are not covered by
+   the average of size-adjust */
+html[data-ink]:lang(zh-CN) .rec-time a { letter-spacing: .026em; }
+html[data-ink]:is(:lang(en), :lang(ja)) .rec-time a { letter-spacing: -.016em; }
+html[data-ink]:lang(zh-CN) :is(.score .acts > .res-act:last-child .lbl, .home-latest .stat .dim) { letter-spacing: .024em; }
+html[data-ink]:lang(en) .rec-acts .rec-lbl { letter-spacing: -.015em; }
+html[data-ink]:lang(en) .home-latest .stat .dim { letter-spacing: -.025em; }
+html[data-ink]:lang(en) :is(.rec-acts .rec-ai-btn .rec-lbl, .aip-sum-btn) { letter-spacing: .05em; }
+html[data-ink]:lang(en) :is(.rec-ftxt, .home-pickacts .btn, .rec-foot .btn) { letter-spacing: -.037em; }
+html[data-ink]:lang(en) :is(.tr-open, .badge.ng) { letter-spacing: .06em; }
+html[data-ink]:lang(en) :is(.rec-table .rec-ai .rec-lbl, .rv-kind, .rv-no-full, .rv .tag.ng, .stat-chip.nb, .mseg-label, .rvhead .seg button[aria-pressed="true"]) { letter-spacing: .026em; }
+html[data-ink]:lang(en) :is(.rvhead .seg button[aria-pressed="false"] .l-short, .page-acts .btn, .page-home .ibtn-ai .l-full, .rs-acts .btn) { letter-spacing: .01em; }
+/* the name in the bar too */
+html[data-ink] .top-brand .brand-name { font-size: 20px; letter-spacing: .047em; }
+
+/* ---------- Drawings in free room (room.ts, still.ts) ---------- */
+html[data-ink] .a-out { visibility: hidden; }
+html[data-ink] .a-pic.a-free, html[data-ink] .a-free { position: absolute; }
+html[data-ink] .a-still { position: fixed; z-index: 0; right: max(20px, env(safe-area-inset-right)); bottom: 0; opacity: .45; pointer-events: none; }
+@media (orientation: landscape) and (max-height: 500px) { html[data-ink] .a-still { display: none; } }
+
+/* the telescope at the end of Home: on the footer's line (main.css, .foot: 20 px under the page), in the room dashboard.css leaves there */
+html[data-ink] .main-body:has(> .page-dash > .a-end) { position: relative; }
+html[data-ink] .page-dash > .a-end { position: absolute; right: 26px; bottom: -20px; }
+
+/* ---------- Home: tiles ---------- */
+html[data-ink] .a-ico { flex: none; width: 42px; height: 42px; }
+/* the drawing takes the room of the 28 px line icon, no more, and reaches over it: the label stands where it stands in the system look */
+html[data-ink] .dash-row .a-ico { margin-block: -11px -3px; }
+html[data-ink] .dash-hero > .a-ico { margin: -7px; }
+/* the big tile: white ink on a dark ground in both themes */
+html[data-ink] .dash-hero { --a-ink: #FFFFFF; --a-soft: #FFFFFF; --a-light: #FFFFFF; --a-paper: var(--a-hero); --a-wash: #55534C; background: var(--a-hero); color: #FFFFFF; }
+/* under a mouse the big tile and the small ones answer quietly, as the keys between them do */
+@media (hover: hover) { html[data-ink] .dash-hero:hover { --a-hero: #2C2B28; } html[data-ink] .dash-row .dash-tile:hover { background: var(--hover); } }
+@media (max-width: 699px) { html[data-ink] .dash-row[data-n="5"] .dash-tile:nth-child(n+4) .a-ico { width: 36px; height: 36px; margin-block: -6px; } }
+/* the keys that start at once: the page's own line icons in ink */
+html[data-ink] :is(.quick-ico, .home-again-ico) { color: var(--a-ink); overflow: visible; }
+/* clean lines, as in the tiles: neither the page's second, shifted line nor its rough edges */
+html[data-ink] .page :is(.quick .quick-ico, .home-again .home-again-ico) { filter: none; }
+/* the comet on the big tile (its room: styles/dashboard.css) */
+html[data-ink] .dash-hero .a-hero-sky { --a-soft: rgba(255, 255, 255, .6); }
+html[data-ink] .a-hero-sky path { vector-effect: non-scaling-stroke; }
+/* ---------- Result: the ring stands in the place of the plain number (review.css, .score .big) and takes its room, no more ---------- */
+html[data-ink] .a-score { position: relative; }
+html[data-ink] .a-keep { visibility: hidden; }
+html[data-ink] .a-ring-box { position: absolute; top: 50%; left: max(50%, .46em); width: 1.16em; height: 1.16em; margin: -.58em 0 0 -.58em; }
+/* (--u: about one px of the screen in units of the drawing, which is shown at three sizes. Not vector-effect: the arc's dash would then be
+   measured on the screen, and the arc would be complete too early or too late) */
+html[data-ink] .a-ring { --u: .95px; display: block; width: 100%; height: 100%; overflow: visible; }
+@media (max-width: 880px) { html[data-ink] .a-ring { --u: 1.25px; } }
+@media (max-width: 600px), (orientation: landscape) and (max-height: 500px) { html[data-ink] .a-ring { --u: 2.03px; } }
+html[data-ink] .a-ring path { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+html[data-ink] .a-ring-wash { fill: var(--a-wash); opacity: .5; }
+html[data-ink] .a-track { stroke: var(--a-soft); stroke-width: calc(1.1 * var(--u)); }
+html[data-ink] .a-arc { stroke: var(--a-ink); }
+html[data-ink] .a-arc.dash-s1 { stroke-width: calc(3 * var(--u)); }
+html[data-ink] .a-arc.dash-s2 { stroke-width: calc(1.8 * var(--u)); }
+html[data-ink] .a-num { position: absolute; inset: 0; display: flex; align-items: baseline; justify-content: center; line-height: 2.7; font-family: 'Xexam Hand Latin', var(--num); font-size: .43em; letter-spacing: 0; color: var(--ink); }
+html[data-ink] .score .a-num small { margin-left: 1px; font-size: .5em; line-height: 1; color: var(--ink2); }
+html[data-ink] .a-num.a-100 { font-size: .35em; line-height: 3.31; }
+html[data-ink] .a-score-art { position: absolute; width: 180px; }
+html[data-ink] .a-score-art .a-pic { width: 100%; height: auto; }
+@media (max-width: 880px), (max-height: 500px) { html[data-ink] .a-score-art { width: 108px; } }
+@keyframes a-num { from { opacity: 0; transform: scale(.8); } }
+@media (prefers-reduced-motion: no-preference) {
+  html[data-ink] .a-go .a-arc { animation: a-line .7s cubic-bezier(.45, .1, .2, 1) backwards; }
+  html[data-ink] .a-go .a-arc.dash-s2 { animation-delay: .1s; }
+  html[data-ink] .a-go .a-num { animation: a-num .3s ease-out .45s backwards; }
+}
+
+/* ---------- Verdict (practice) ---------- */
+/* the drawing and the word lie over the key of the system look (quiz.css, .pverdict), which keeps the room of the line and is not seen */
+html[data-ink] .a-verdict { position: relative; }
+html[data-ink] .a-verdict .pverdict svg { padding: 0; }
+html[data-ink] .a-verdict > :is(.a-vd, .a-vd-w) { position: absolute; top: -9px; bottom: -9px; margin-block: auto; white-space: nowrap; }
+html[data-ink] .a-verdict:focus { outline: none; }
+html[data-ink] .a-verdict.ok { --a-v: var(--answer-right); --a-wash: var(--answer-right-soft); }
+html[data-ink] .a-verdict.ng { --a-v: var(--answer-wrong); --a-wash: var(--answer-wrong-soft); }
+html[data-ink] .a-vd { left: 0; width: 36px; height: 36px; }
+html[data-ink] .a-pic.a-vd .a-ink { stroke: var(--a-v); }
+html[data-ink] .a-pic.a-vd .a-mark { stroke-width: 3; }
+html[data-ink] .a-vd-w { left: 46px; height: 30px; font-family: var(--hand); font-size: 19px; line-height: 30px; font-weight: 700; color: var(--a-v); }
+@media (prefers-reduced-motion: no-preference) {
+  html[data-ink] .a-verdict.a-go .a-pic .a-mark { animation-duration: .3s; animation-delay: .25s; }
+  html[data-ink] .a-verdict.a-go .a-vd-w { animation: a-in .3s ease-out .3s backwards; }
+}
+
+/* ---------- Empty states, the waiting page, page titles ---------- */
+/* a picture never takes a place of its own: the frame lies over the block, empty.ts finds the free spot */
+html[data-ink] :is(.panel, .allgood, .ai-list-body):has(> .empty-art) { position: relative; }
+html[data-ink] .empty-art { position: absolute; inset: 0; pointer-events: none; }
+html[data-ink] .empty-art-wrong .a-pic, html[data-ink] .empty-art-records .a-pic { width: 190px; height: auto; }
+html[data-ink] .allgood { background: var(--card); box-shadow: inset 0 0 0 1px var(--line-soft); color: var(--ink); }
+@media (max-width: 600px) { html[data-ink] .empty-art-missed .a-pic { width: 62px; height: auto; } }
+/* the locked book in the place of the lock (forbidden.css, .forbidden-ico) */
+html[data-ink] .forbidden .empty-art { position: static; display: flex; justify-content: center; align-items: flex-end; height: 42px; margin: 0 auto 12px; }
+html[data-ink] .forbidden .empty-art .a-pic { flex: none; width: 46px; height: 56px; }
+/* the two empty lists of the AI chat: under the note, where the list goes on */
+html[data-ink] :is(.empty-art-chats, .empty-art-memory) { inset: auto; left: 0; right: 0; display: flex; justify-content: center; margin-top: 28px; }
+/* beside a page title: in the room between the title and the keys, never wider than what is left there */
+html[data-ink] .head-art { position: relative; flex: 1 1 0; min-width: 0; height: 0; margin-left: -20px; container-type: inline-size; }
+html[data-ink] .head-art .a-ico { position: absolute; left: 10px; top: -17px; width: 32px; height: 32px; }
+@container (max-width: 52px) { html[data-ink] .head-art .a-ico { display: none; } }
+/* the start screen (styles/writing-pencil.css) and the waiting page after it: all in the middle, each thing at one height from the first moment on.
+   The atom comes with the other drawings: its room (84 px and 8 px) is kept until then */
+html[data-ink] .solo:has(> :is(.boot-bar, [role="status"])) { text-align: center; }
+html[data-ink] .solo:has(> :is(.boot-bar, [role="status"])) .brand { justify-content: center; text-align: start; }
+/* (as wide as the hand-written name also before its letters are there) */
+html[data-ink] .solo:has(> :is(.boot-bar, [role="status"])) .brand-name { width: 2.9em; white-space: nowrap; }
+html[data-ink] .solo > .solo-brand + [role="status"] { padding-top: 92px; }
+html[data-ink] .solo:has(> .err) .solo-art { display: none; }
+html[data-ink] .solo-art .a-waiting { width: 180px; height: auto; margin: 0 auto 8px; }
+/* an electron on its ellipse: to and fro on both axes, a quarter of the way apart (the curve is the sine) */
+html[data-ink] .a-el-halo { fill: var(--a-paper); }
+html[data-ink] .a-el-x { transform: translateX(-25px); }
+html[data-ink] .a-el-y { transform: translateY(-9.2px); }
+@keyframes a-el-x { from { transform: translateX(36px); } to { transform: translateX(-36px); } }
+@keyframes a-el-y { from { transform: translateY(-12.96px); } to { transform: translateY(12.96px); } }
+@media (prefers-reduced-motion: no-preference) {
+  html[data-ink] :is(.a-el-x, .a-el-y) { --t: 1.1s; --d: 0s; animation: a-el-x var(--t) cubic-bezier(.3642, 0, .6358, 1) var(--d) infinite alternate; }
+  html[data-ink] .a-el-y { animation-name: a-el-y; animation-delay: calc(var(--d) - var(--t) / 2); }
+  html[data-ink] .a-el-1 { --t: 1.3s; --d: -.7s; }
+  html[data-ink] .a-el-2 { --t: .95s; --d: -1.5s; }
+}
+
+/* ---------- AI Chat: its pencil sketch in the same ink and grey ---------- */
+html[data-ink] .ai-welcome-art { color: var(--a-ink); }
+html[data-ink] .ai-welcome-art g:is(:nth-of-type(1), :nth-of-type(5)) .sk-face { fill: var(--a-wash); }
+
+/* ---------- v3.9b: black and white, much air: ink on white, one soft grey, nothing that shouts ---------- */
+html[data-ink] .dash-row .dash-tile { border-color: transparent; background: none; }
+/* The main button and the category bars in ink too, the AI buttons on a quiet ground. Light values first, then the dark ones twice: for the
+   dark theme of the settings and for "follow the system" on a dark device (a light value left standing there makes white on white) */
+html[data-ink] { --primary: #24231F; --primary-hover: #3B3A34; --on-primary: #FFFFFF; --cat-head: #F3F2EE; --cat-ink: #24231F; --cat-edge: #E3E1DB; --cat-rail: #D8D6CF; --calm-sel: #F3F2EE; --calm-ai: #FFF4DC; --calm-ai-ink: #8A4B00; --mnemo-bg: #FBF6E6; }
+html[data-ink][data-theme="dark"] { --primary: #F0EFEB; --primary-hover: #FFFFFF; --on-primary: #161614; --cat-head: #1B1B19; --cat-ink: #F0EFEB; --cat-edge: #33322E; --cat-rail: #45443F; --calm-sel: #1F1F1C; --calm-ai: rgba(245, 158, 11, .16); --calm-ai-ink: #F5B041; }
+@media (prefers-color-scheme: dark) { html[data-ink]:not([data-theme="light"]) { --primary: #F0EFEB; --primary-hover: #FFFFFF; --on-primary: #161614; --cat-head: #1B1B19; --cat-ink: #F0EFEB; --cat-edge: #33322E; --cat-rail: #45443F; --calm-sel: #1F1F1C; --calm-ai: rgba(245, 158, 11, .16); --calm-ai-ink: #F5B041; } }
+html[data-ink] :is(.btn.aip-sum-btn, .gen-btn.ibtn-ai, .gen-impbtn.ibtn, .rec-acts .ibtn.rec-lblbtn.rec-ai-btn.ibtn-ai, .btn.primary.ai):not([aria-disabled="true"], :disabled) {
+  border-color: transparent; background: var(--calm-ai); color: var(--calm-ai-ink); text-shadow: none;
+}
+/* no blue: links, ticks, switches and the lines of a choice are ink as well; what lies on them has the colour of the paper */
+html[data-ink] { --cat-body: #FAF9F7; --print: #24231F; --print-soft: #F1F0EC; --print-hover: #000000; --print-ring: rgba(36, 35, 31, .22); }
+html[data-ink][data-theme="dark"] { --cat-body: #0D0D0C; --print: #E4E2DB; --print-soft: #23221F; --print-hover: #FFFFFF; --print-ring: rgba(240, 239, 235, .32); --seg-on: #2C2B28; }
+@media (prefers-color-scheme: dark) { html[data-ink]:not([data-theme="light"]) { --cat-body: #0D0D0C; --print: #E4E2DB; --print-soft: #23221F; --print-hover: #FFFFFF; --print-ring: rgba(240, 239, 235, .32); --seg-on: #2C2B28; } }
+/* AI Chat: the message box and the three ideas on the quiet ground too */
+html[data-ink][data-theme="dark"] { --compose-bg: #1B1B19; }
+@media (prefers-color-scheme: dark) { html[data-ink]:not([data-theme="light"]) { --compose-bg: #1B1B19; } }
+html[data-ink] .ai-start { border-color: var(--field-line); background: none; }
+html[data-ink] .ai-start:active { background: var(--fill); }
+@media (hover: hover) { html[data-ink] .ai-start:hover { background: var(--fill); } }
+html[data-ink] input[type="checkbox"] { --ck-ink: var(--a-paper); }
+html[data-ink] .mini-switch[aria-checked="true"] .mini-knob { background: var(--a-paper); }
+html[data-ink] .set-switch[aria-checked="true"] { --set-knob: var(--a-paper); }
+/* letters and the picked answer in ink, quiet keys around them */
+html[data-ink] .opt:not(.is-ans, .is-bad) .bubble { color: var(--ink2); border-color: var(--field-line); }
+html[data-ink] .opt[aria-pressed="true"] { background: var(--calm-sel); border-color: var(--a-ink); }
+html[data-ink] .opt[aria-pressed="true"] .bubble { background: var(--a-ink); border-color: var(--a-ink); color: var(--a-paper); }
+html[data-ink] .strike-mark { color: var(--ink3); }
+@media (forced-colors: active) { html[data-ink] .opt-row:not(.is-struck) .strike-mark { color: LinkText; } }
+html[data-ink] :is(.badge, .tag.b) { background: var(--fill); color: var(--ink2); }
+html[data-ink] .home-again { background: var(--fill); border-color: transparent; }
+html[data-ink] .home-go-practice:not(:disabled) { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
+html[data-ink] .home-go-exam:not(:disabled) { background: var(--card); border-color: var(--a-ink); color: var(--ink); }
+html[data-ink] .qsubmit { border-color: var(--field-line); color: var(--ink); background: none; }
+/* checked answers on soft tints, in the light theme only (the dark one has its own tinted cards) */
+html[data-ink][data-theme="light"] .opt.review.is-ans { background: #EDF3EC; border-color: transparent; color: var(--ink); }
+html[data-ink][data-theme="light"] .opt.review.is-bad { background: #FDF3E9; border-color: transparent; color: var(--ink); }
+html[data-ink][data-theme="light"] .opt.review.is-ans .bubble { border-color: var(--answer-right); color: var(--answer-right); }
+html[data-ink][data-theme="light"] .opt.review.is-bad .bubble { border-color: var(--answer-wrong); color: var(--answer-wrong); }
+@media (prefers-color-scheme: light) {
+  html[data-ink]:not([data-theme="dark"]) .opt.review.is-ans { background: #EDF3EC; border-color: transparent; color: var(--ink); }
+  html[data-ink]:not([data-theme="dark"]) .opt.review.is-bad { background: #FDF3E9; border-color: transparent; color: var(--ink); }
+  html[data-ink]:not([data-theme="dark"]) .opt.review.is-ans .bubble { border-color: var(--answer-right); color: var(--answer-right); }
+  html[data-ink]:not([data-theme="dark"]) .opt.review.is-bad .bubble { border-color: var(--answer-wrong); color: var(--answer-wrong); }
+}

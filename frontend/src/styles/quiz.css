@@ -65,6 +65,23 @@
 }
 .btn.qsubmit-exam:active:not(:disabled) { background: var(--go-exam-active); }
 .btn.qsubmit-practice:active:not(:disabled) { background: var(--go-practice-active); }
+/* v3.9: while questions are open the pill is only an outline: finishing is not the next step yet */
+.btn.qsubmit:not(.fin-done, .is-saving), .btn.qsubmit:not(.fin-done, .is-saving):active { background: var(--card); box-shadow: inset 0 0 0 1.5px currentColor; }
+.btn.qsubmit-exam:not(.fin-done) { color: var(--answer-right); }
+.btn.qsubmit-practice:not(.fin-done) { color: var(--answer-wrong); }
+@media (hover: hover) { .btn.qsubmit:not(.fin-done, .is-saving):hover { background: var(--hover-strong); } }
+/* v3.9: the finish button of the answer sheet and of the bar: a plain key until the last question is done, then solid in the colour the
+   quiz was started with, with one small jump */
+.btn.fin-done.fin-exam:not(.is-saving) { background: var(--go-exam); border-color: var(--go-exam); color: var(--on-answer-solid); font-weight: 600; }
+.btn.fin-done.fin-practice:not(.is-saving) { background: var(--go-practice); border-color: var(--go-practice); color: var(--on-answer-solid); font-weight: 600; }
+@media (hover: hover) {
+  .btn.fin-done.fin-exam:not(.is-saving):hover { background: var(--go-exam-hover); border-color: var(--go-exam-hover); }
+  .btn.fin-done.fin-practice:not(.is-saving):hover { background: var(--go-practice-hover); border-color: var(--go-practice-hover); }
+}
+.btn.fin-done.fin-exam:not(.is-saving):active { background: var(--go-exam-active); }
+.btn.fin-done.fin-practice:not(.is-saving):active { background: var(--go-practice-active); }
+@media (prefers-reduced-motion: no-preference) { .btn.fin-pop { animation: fin-pop .2s ease-out; } }
+@keyframes fin-pop { 50% { transform: scale(1.05); } }
 .btn.qsubmit .mi { width: 16px; height: 16px; }
 /* v3.5: the finish buttons (top row, bar, answer sheet) while the result is being saved: a neutral grey key like a disabled
    primary button, "Saving…" over the hidden label, so the button keeps its width and nothing beside it moves */
@@ -90,6 +107,35 @@
 /* the bar reaches 6 px past the cards (its negative margin pulls the exit button out); the line ends with them */
 .meter { flex: 0 0 calc(100% - 6px); height: 4px; margin: 4px 0 0; background: var(--hover-strong); border-radius: 999px; overflow: hidden; pointer-events: none; }
 .meter i { display: block; height: 100%; background: var(--print); border-radius: 999px; }
+/* v3.9: one piece per question: grey = open, blue = answered, green / orange = checked, yellow = marked; the current one stands out */
+.meter.seg-meter { display: flex; gap: 3px; height: 5px; background: none; border-radius: 0; overflow: visible; }
+.meter.seg-meter i { flex: 1 1 0; min-width: 0; border-radius: 999px; background: var(--hover-strong); transition: background-color .2s ease; }
+.meter.seg-meter.many { gap: 1px; }
+.meter.seg-meter.many i { border-radius: 1px; }
+.meter.seg-meter i.done { background: var(--print); }
+.meter.seg-meter i.part { background: linear-gradient(90deg, var(--print) 50%, var(--hover-strong) 50%); }
+.meter.seg-meter i.ok { background: var(--answer-right-solid); }
+.meter.seg-meter i.ng { background: var(--answer-wrong-solid); }
+.meter.seg-meter i.flag:not(.ok, .ng, .done, .part) { background: var(--mark); }
+.meter.seg-meter i.cur { position: relative; }
+.meter.seg-meter i.cur:not(.ok, .ng, .done, .part, .flag) { background: var(--ink3); }
+/* a small pointer under the current piece, in the ink of the page */
+.meter.seg-meter i.cur::after { content: ""; position: absolute; left: 50%; top: calc(100% + 2px); width: 6px; height: 6px; margin-left: -3px; border-radius: 50%; background: var(--ink); }
+
+/* v3.9: another question slides in: what is on the card, while the card and its bar stay where they are; after a swipe
+   (components/quiz-swipe.ts) the whole card, because the finger moved it. A question picked on the answer sheet only fades in */
+@media (prefers-reduced-motion: no-preference) {
+  .paper:is(.q-next, .q-prev, .q-jump):not(.q-swiped) > :not(.pfoot), .paper.q-swiped { animation: q-in .18s ease-out; }
+  .paper.q-next { --q-from: 16px; }
+  .paper.q-prev { --q-from: -16px; }
+  .paper.q-swiped { animation-duration: .22s; animation-timing-function: cubic-bezier(.2, .8, .2, 1); }
+  .paper.q-swiped.q-next { --q-from: 72px; }
+  .paper.q-swiped.q-prev { --q-from: -72px; }
+}
+@keyframes q-in { from { opacity: 0; transform: translateX(var(--q-from, 0)); } }
+@media (max-width: 880px), (orientation: landscape) and (max-height: 500px) { .wrap.qz .paper { touch-action: pan-y pinch-zoom; } .wrap.qz { overflow-x: clip; } }
+/* enlarged with two fingers: one finger moves the view, in every direction */
+html[data-zoomed] .wrap.qz .paper { touch-action: auto; }
 
 /* Auto-advance indicator: a small quiet tag with a dot, only there as a reminder */
 .qauto {
@@ -121,6 +167,20 @@
 .pfoot .nx-two { display: inline-grid; }
 .pfoot .nx-two > span { grid-area: 1 / 1; display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
 .pfoot .nx-two > .off { visibility: hidden; font-weight: 600; }
+/* v3.9: the key of the keyboard, on the button it presses, only where there is a mouse and the wide bar; there it takes the place of the
+   two chevrons */
+.kcap {
+  display: none; box-sizing: border-box; place-items: center; min-width: 18px; height: 18px; padding: 0 4px; border: 1px solid var(--line); border-radius: 4px;
+  color: var(--ink3); font: 500 11px/1 var(--en);
+}
+@media (hover: hover) and (min-width: 881px) and (min-height: 501px) {
+  .pfoot:not(.pf-c0) .kcap { display: inline-grid; }
+  .pfoot:not(.pf-c0) .btn:is([data-slot="prev"], [data-slot="next"]) .mi { display: none; }
+  .pfoot .btn { gap: 6px; }
+  .pfoot:not(.pf-c0), .pfoot:not(.pf-c0) .bar-main { gap: 8px; }
+  .pfoot:not(.pf-c0) :is(.btn, .aip-bar-btn) { padding-inline: 10px; }
+  .pfoot .btn.primary .kcap, .pfoot .btn.fin-done .kcap { border-color: currentColor; color: inherit; opacity: .75; }
+}
 /* "Mark to revisit" (the flag icon, v1.0) when on: readable in both themes (ink on a soft yellow, never ink on the plain
    --mark fill), with a 1px --ink2 edge (the yellow alone is under 3:1 on white) and no extra frame. */
 .pfoot .flagbtn[aria-pressed="true"] { background: var(--mnemo-bg); border-color: var(--ink2); color: var(--ink); box-shadow: none; }
@@ -140,7 +200,7 @@
   .pfoot.pf-c2 .ibtn.aip-bar-btn { width: 44px; min-width: 44px; padding: 0; }
   .pfoot.pf-c2 .aip-bar-btn .lbl { display: none; }
   .pfoot.pf-c2 .aip-bar-btn .aip-ai-mark {
-    display: block; position: absolute; top: 2px; right: 2px; padding: 0 3px; border-radius: 6px; background: var(--ai-2);
+    display: block; position: absolute; top: 2px; right: 2px; padding: 0 3px; border-radius: 6px; background: var(--ai-mark);
     color: #fff; font-size: 9px; font-weight: 700; font-style: italic; line-height: 12px; letter-spacing: 0; pointer-events: none;
   }
   .pfoot.pf-c2 .aip-bar-btn[aria-disabled="true"] .aip-ai-mark { background: var(--ink3); }
@@ -160,16 +220,17 @@
 .rail-close, .qz-backdrop { display: none; }
 /* Desktop: the tiles scroll inside the sheet, so the sheet is never taller than the window */
 .rail-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-.tiles { display: grid; grid-template-columns: repeat(auto-fill, 36px); justify-content: start; gap: 6px; padding: 3px; }
+/* v3.9: with a mouse six small circles in a row (51 questions: nine rows), narrower ones when a scroll bar takes a part of the width */
+.tiles { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); justify-items: center; gap: 5px 4px; padding: 3px; }
 .tile {
-  position: relative; display: grid; place-items: center; width: 36px; height: 36px;
+  position: relative; display: grid; place-items: center; width: min(32px, 100%); aspect-ratio: 1;
   border: 1.5px solid var(--print); border-radius: 50%; background: var(--card); color: var(--print);
-  font: 700 14px var(--num); padding: 0;
+  font: 700 13px var(--num); padding: 0;
   transition: background-color .12s ease, border-color .12s ease;
 }
 @media (pointer: coarse) {
-  .tiles { grid-template-columns: repeat(auto-fill, 44px); }
-  .tile { width: 44px; height: 44px; }
+  .tiles { grid-template-columns: repeat(auto-fill, 44px); justify-content: start; gap: 6px; }
+  .tile { width: 44px; font-size: 14px; }
 }
 @media (hover: hover) { .tile:not(.done):not(.part):hover { background: var(--print-soft); } }
 .tile.done { background: var(--graphite); border-color: var(--graphite); color: var(--on-graphite); }
@@ -185,16 +246,12 @@
 .sheet-chip:focus-visible { outline: 2px solid var(--print); outline-offset: 2px; }
 @media (pointer: coarse) { .sheet-chip { min-height: 44px; min-width: 44px; } }
 .tiles .tile[hidden] { display: none; }
-.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 12px 0; font-size: 12.5px; color: var(--ink3); }
-.legend span { display: flex; align-items: center; gap: 6px; }
-.legend i { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--print); background: var(--card); flex: none; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 8px; margin: 12px 0 0; font-size: 12px; color: var(--ink3); }
+.legend span { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.legend i { width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid var(--print); background: var(--card); flex: none; }
 .legend i.done { background: var(--graphite); border-color: var(--graphite); }
 .legend i.part { background: linear-gradient(90deg, var(--graphite) 50%, var(--card) 50%); border-color: var(--graphite); }
 .legend i.flag { border-radius: 3px; background: var(--mark); border-color: var(--mark); }
-.keys { margin-top: 12px; font-size: 12.5px; color: var(--ink3); line-height: 1.7; }
-.keys .kh { white-space: nowrap; } /* one hint never splits (v3.4: the pick line got longer) */
-/* Keyboard shortcut hints are meaningless on devices without a keyboard */
-@media (hover: none) { .keys { display: none; } }
 /* Partly answered hotspot tile (often the current one): the number sits on a card-coloured disc inside the half-filled ring,
    so it stays readable in both themes instead of straddling the graphite / card boundary */
 .tiles .tile.part {
@@ -241,7 +298,10 @@
   .meter { position: absolute; left: 0; right: 6px; bottom: 0; flex: none; margin: 0; }
   .rail-count { margin: 0; font-size: 13px; }
   .rail-body { margin-top: 12px; }
+  .tiles { grid-template-columns: repeat(auto-fill, 44px); justify-content: start; }
+  .tile { width: 40px; font-size: 14px; }
 }
+@media (max-width: 880px) and (pointer: coarse), (orientation: landscape) and (max-height: 500px) and (pointer: coarse) { .tile { width: 44px; } }
 
 /* ---------- 601-880 px (tablet): the same stepwise squeeze as the phone row ---------- */
 /* quiz.ts syncTopH adds .tight .. .tightest3 one after the other while the row is clipped or wraps (it measures, so a wider font
@@ -301,6 +361,11 @@
   .qtime .mi { display: inline; width: 16px; height: 16px; color: var(--ink3); }
   .meter { position: absolute; left: 0; right: 0; bottom: 0; flex: none; height: 3px; margin: 0; border-radius: 0; }
   .meter i { border-radius: 0; }
+  .meter.seg-meter { left: var(--qz-gl); right: var(--qz-gr); height: 4px; bottom: -2px; }
+  .meter.seg-meter:not(.many) i { border-radius: 999px; }
+  /* the row is pinned here and the question scrolls under it: the current piece is thicker instead of having a pointer under it */
+  .meter.seg-meter i.cur { transform: scaleY(1.75); }
+  .meter.seg-meter i.cur::after { display: none; }
   /* Auto-advance: only a dot (the text stays for screen readers) */
   .qauto { padding: 0; background: transparent; gap: 0; }
   .qauto-dot { width: 8px; height: 8px; }
@@ -509,6 +574,26 @@ html[data-hand] .pverdict svg { background: #fff; border-radius: 50%; padding: 2
 .pverdict.ng svg { stroke: var(--ans-w-ac, currentColor); }
 .pverdict:focus, .qz .stem:focus { outline: none; }
 .pfeed .verdict { margin-top: 8px; }
+/* v3.9: a checked answer comes in, once (pages/quiz.ts `fresh` and `pv-new`; a redraw has neither): the colour of the options, the verdict with
+   its mark drawn, then the explanation and the memory aid. Separate from the answer effects: their jolt and shake move the card by `translate` */
+@media (prefers-reduced-motion: no-preference) {
+  .paper:has(> .pfeed.fresh) .opt:is(.is-ans, .is-bad) { position: relative; isolation: isolate; }
+  .paper:has(> .pfeed.fresh) .opt:is(.is-ans, .is-bad)::before {
+    content: ""; position: absolute; inset: 0; z-index: -1; border-radius: 7px; background: var(--card); opacity: 0; pointer-events: none; animation: fb-tint .12s ease-out;
+  }
+  .paper:has(> .pfeed.fresh) .opt .tags { animation: fb-in .16s ease-out both; }
+  .pverdict.pv-new { animation: fb-pop .16s ease-out; transform-origin: 0 50%; }
+  .pv-new.ok :is(.mk-plain, .mk-ring) { stroke-dasharray: 64; animation: fb-draw .22s ease-out .06s backwards; }
+  .pv-new.ng :is(.mk-plain, .mk-hand) { animation: fb-wipe .18s ease-out .06s backwards; }
+  .pfeed.fresh > .verdict { animation: fb-in .16s ease-out .06s backwards; }
+  .pfeed.fresh > :is(.explain, .fig) { animation: fb-in .2s ease-out .12s backwards; }
+  .pfeed.fresh > :is(.mnemo, .note) { animation: fb-in .2s ease-out .18s backwards; }
+}
+@keyframes fb-tint { from { opacity: .6; } }
+@keyframes fb-pop { from { opacity: 0; transform: scale(.92); } }
+@keyframes fb-in { from { opacity: 0; transform: translateY(6px); } }
+@keyframes fb-draw { from { stroke-dashoffset: 64; } }
+@keyframes fb-wipe { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0); } }
 
 /* Answer sheet in a practice: checked questions filled right / wrong (the legend and the tile names say which), in the same
    solid green / orange as the graded options and the verdict (v0.7), white numbers, both themes */
@@ -523,13 +608,14 @@ html[data-hand] .pverdict svg { background: #fff; border-radius: 50%; padding: 2
 }
 
 /* v2.6 preview, blackboard mode (html[data-hand], the "Aa" switch in the bar): the question itself is hand-written (stem,
-   options, hotspot items and their choices); the bar, the counters and the buttons keep the page font */
-html[data-hand] .qz :where(.stem, .opt .t, .hs-item p),
-html[data-hand] .qz :is(.stem, .opt, .hs-item) [lang] { font-family: 'Xexam Hand Latin', var(--en); }
-html[data-hand]:lang(zh-CN) .qz :where(.stem, .opt .t, .hs-item p),
-html[data-hand] .qz :is(.stem, .opt, .hs-item) [lang|="zh"] { font-family: 'Xexam Hand', var(--zh); }
-html[data-hand]:lang(ja) .qz :where(.stem, .opt .t, .hs-item p),
-html[data-hand] .qz :is(.stem, .opt, .hs-item) [lang="ja"] { font-family: 'Xexam Hand', var(--jp); }
+   options, hotspot items and their choices), and (v3.9) what stands under a checked one ("your answer", the explanation, the memory
+   aid: the same text as on the result page, in the same hand); the bar, the counters and the buttons keep the page font */
+html[data-hand] .qz :where(.stem, .opt .t, .hs-item p, .pfeed .verdict, .pfeed .explain, .pfeed .mnemo, .pfeed .note),
+html[data-hand] .qz :is(.stem, .opt, .hs-item, .explain, .mnemo, .note) [lang] { font-family: 'Xexam Hand Latin', var(--en); }
+html[data-hand]:lang(zh-CN) .qz :where(.stem, .opt .t, .hs-item p, .pfeed .verdict, .pfeed .explain, .pfeed .mnemo, .pfeed .note),
+html[data-hand] .qz :is(.stem, .opt, .hs-item, .explain, .mnemo, .note) [lang|="zh"] { font-family: 'Xexam Hand', var(--zh); }
+html[data-hand]:lang(ja) .qz :where(.stem, .opt .t, .hs-item p, .pfeed .verdict, .pfeed .explain, .pfeed .mnemo, .pfeed .note),
+html[data-hand] .qz :is(.stem, .opt, .hs-item, .explain, .mnemo, .note) [lang="ja"] { font-family: 'Xexam Hand', var(--jp); }
 
 /* v3.4 strike-out, revised (owner, 2026-12-03): the cross-out control is a small "ab" link that follows the end of the
    option text, about two spaces after it (span.strike-mark, purely visual, the app's link colour --print, the UI font even
@@ -573,4 +659,16 @@ html[data-hand] .qz :is(.stem, .opt, .hs-item) [lang="ja"] { font-family: 'Xexam
   .strike-mark { color: LinkText; }
   .opt-row.is-struck .opt .t .strike-mark { color: GrayText; outline: 1px solid GrayText; outline-offset: 2px; }
   .strike-btn::before { outline-color: Highlight; }
+}
+
+/* v3.9: large screens: a wider page, a larger question, more room in the answer sheet */
+@media (min-width: 1600px) and (min-height: 501px) {
+  .wrap.qz { max-width: 1360px; }
+  .wrap.qz .quiz-grid { grid-template-columns: minmax(0, 1fr) 288px; gap: 28px; }
+  .wrap.qz .paper { padding: 32px 40px 0; }
+  .wrap.qz .stem p { font-size: 20px; }
+  .wrap.qz :is(.opt .t, .hs-item p) { font-size: 17.5px; }
+  .wrap.qz .chip { font-size: 16.5px; }
+  .wrap.qz :is(.explain .pre, .mnemo p, .verdict) { font-size: 17px; }
+  .wrap.qz .tile { width: 36px; font-size: 14px; }
 }

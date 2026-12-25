@@ -9,7 +9,7 @@ import { onRouteChange, render, renderSoon } from './actions.ts';
 import { refreshAssess } from './dash-assess.ts';
 import { homeStale, loadVisit, takeRecordsRead } from './dash-visit.ts';
 import { onStudyChanged, studyKnown } from './digests.ts';
-import { onClearUserData, S } from './store.ts';
+import { onClearUserData, S, setRecords } from './store.ts';
 
 let last: Dashboard | null = null;
 let failed = false;
@@ -42,10 +42,7 @@ function load(): void {
   void loadVisit({ dashboard: fetchDashboard, records })
     .then(({ data, records }) => {
       if (mine !== epoch) return;
-      if (records) {
-        S.records = records.records;
-        S.recordsRetention = records.retention;
-      }
+      if (records) setRecords(records);
       changed = records != null || !last || JSON.stringify(data ?? last) !== JSON.stringify(last);
       // A failed refresh keeps what is already on screen
       if (data) last = data;

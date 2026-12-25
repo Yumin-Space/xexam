@@ -20,7 +20,7 @@
 cd backend
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo test --all-targets          # 1173 个测试
+cargo test --all-targets          # 1191 个测试
 cargo run -- serve --data ../data --no-browser     # 监听 127.0.0.1:8765
 ```
 
@@ -28,6 +28,7 @@ cargo run -- serve --data ../data --no-browser     # 监听 127.0.0.1:8765
 - 所有测试都用临时目录里的新数据库，或 `tests/baseline/fixtures/sample.db` 的副本，**永远不碰 `data/`**。除了 `src/` 里的单元测试，测试文件有：`api_basic.rs`、`api_import.rs`、`api_misc.rs` 和 `api_golden.rs`（路由、守卫、旧版的响应），`db_golden.rs`（数据库对照旧版快照），`parser_golden.rs`、`parser_hardening.rs`、`parser_four_columns.rs`、`parser_six_columns.rs` 和 `id_vectors.rs`（解析器），以及每个版本一个文件：`v05_banks_records_settings.rs`（schema v2、题库、记录、设置）、`v06_users_and_sign_in.rs`（schema v3、账户、会话、登录限制）、`v065_bank_access_and_practice.rs`（schema v4、题库权限、可管理题库的用户、所有权、练习）、`v07_bank_access_and_layouts.rs`（勾选的题库和 **包括以后导入的题库**、预发布版 v4 数据库的转换、拒绝旧格式和下架它们的题）、`v07_wal_and_logs.rs`（WAL 模式、检查点、服务器运行时的 `reset-password`、系统日志）、`v07_log_floods.rs`（大量被拒绝的请求和失败的登录被汇总）`v08_ai_link.rs`（schema v5、AI+ 功能授权、内部令牌、认证步骤和内部路由；其中一个测试运行真正的程序）、`v20_db.rs`（*v2.0*：数据库整理。每个更老的 schema 都能升到 11 并和全新文件一致、孤儿规则、AUTOINCREMENT 计数、身份标记重复、什么都不改的失败重建、强制执行的外键、对回退的容忍；辅助文件 `tests/common/mod.rs` 构造真正的旧 schema 文件；AI 数据库见 `ai-service/tests/v20_schema.rs`：schema 1 到 9 都能升到 10 并和全新文件一致、被删密钥的保密、原子性、不带回退役列的修复）和 `v09_ai_study.rs`（schema v6 及其备份、保存的记录的会话 `key` 和 `startedAt` 以及它的 `recordId`，以及内部链接的三个学习路由：会话绑定、AI+ 检查、范围、上限、答错的题的随机抽样、同一个「未找到」）。*（v1.6）* 题库下载的代码在 `backend/src/export/`（`xlsx.rs` 按导入的格式写 Excel，`docx.rs` 写 Word 文件，`mod.rs` 管格式和文件名），由 `v16_bank_download.rs`（路由、权限、活动记录的行）、`v16_xlsx_export.rs`（下载的文件再导入时是同样的题）和 `v16_docx.rs`（结构和语言顺序）测试；思考强度的参数和它们的重试在 `ai-service/tests/v16_effort.rs` 和 `ai-service/src/effort.rs`。
 - *（v3.7）* **图片**：`v37_figures.rs`（解析器：属于哪个单元格、各种上限、每一种说明）、`v37_pictures.rs`（预览、导入、清理、`GET /api/figure`、升级到 schema 14、告诉 AI 的内容）和 `v37_export.rs`（两种下载；下载的题库再导入时全部「没变化」）。它们用 `tests/figure_common/mod.rs` 在代码里生成工作簿；不要提交用真正的 Excel 保存的文件，里面可能有你的名字和本地路径。
 - *（v3.8）* **每个账户的没做完的会话**：规则在 `src/database/saved_state.rs`（状态和合并，纯函数，带单元测试）和 `src/database/store/saved.rs`；`v38_saved_sync.rs` 用同一个用户的两个已登录的浏览器通过路由测试它们（写入路由的每一种回答、合并、在另一台设备上结束、各种上限、v3.7 的页面、退出登录、提醒、清理）。`v38_db.rs` 测试 schema 15、只读连接的查询计划和备份命令，`v38_backend.rs` 测试迟到的和重复的成绩怎样保存、工作表和记录的删除，以及精简后的导入回答，`v38_workbook.rs` 测试答案和选项的读取。合并规则有两份，一份是 Rust，一份在 `frontend/src/domain/saved-merge.ts`：要改就一起改。
+- *（v3.9）* **学习日**：规则在 `src/database/store/days.rs`；`v39_days.rs` 测试 schema 16（升级、v3.8 的程序打开同一个文件），并通过路由测试这些日子。凡是改动或删除记录的代码，都必须说明它的那一天怎么办。
 - **读和写（v3.8）**：新的存储方法如果只是大量读取，用 `self.read(...)`（`store/readers.rs`）；定时询问的路由里的短读取用 `self.read_small(...)`；凡是要写入的，或者必须看到同一个请求里还没提交的写入的，用主连接（`self.lock()`）。WAL 模式下，前两种走的是不能写入的额外连接。
 - 测试通过辅助代码登录；没有任何开关能关掉登录，测试也不例外。
 - **测试里的旧格式。** 正式运行时会拒绝三列和四列格式的工作簿（`services::check_layout`）。黄金测试套件重放旧版的导入，那些都是三列格式的文件，所以它们建立的 API 状态设置了 `old_layouts: OldLayouts::AllowForTests`（在 `backend/tests/api_common/mod.rs` 里，以及 `v05_banks_records_settings.rs` 和 `v065_bank_access_and_practice.rs` 里，这两个文件通过 API 导入已提交的三列格式夹具 `tests/baseline/fixtures/demo.xlsx`）。它是 API 状态的一个字段，只有测试代码会设置：`AppState::new` 和 `import` 命令始终用 `OldLayouts::Refuse`，没有任何环境变量、参数或设置能改变它。`v07_bank_access_and_layouts.rs` 测试正式运行时的规则。存储层的方法本身接受任何题目，所以数据库的黄金测试原样运行。
@@ -76,7 +77,7 @@ cargo tree -e normal --target all | grep -E 'aws-lc|openssl-sys|native-tls'   # 
 ```bash
 cd frontend
 npm ci
-npm run typecheck      # 先对程序跑 tsc，再对测试文件跑（tsconfig.test.json）
+npm run typecheck      # 先用 tsc 检查应用，再检查测试：tsconfig.test.json（src/domain 里的规则，不带浏览器类型）、tsconfig.tests.json（全部测试）
 npm test               # （从 v2.7 起包括 src/*.test.ts 文件，即路由测试）单元测试：API 客户端（Nginx 的 429 和重试、时间限制、AI 的流和错误码）、
                        # 判分和随机抽题、练习的核对、保存的成绩、语言规则、记录筛选、
                        # 锁定说明和等待时间、导入提醒、系统日志缓冲、题库状态、题库权限、暂存的考试、
@@ -84,6 +85,7 @@ npm test               # （从 v2.7 起包括 src/*.test.ts 文件，即路由�
                        # AI 设置的规则（包括连接原因和模型种类）、AI 状态、徽章状态、用户管理的 AI+ 功能规则、路由（`#/ai/<id>`、`#/ai/new`）、界面文字目录（所有者的措辞决定里的确切用词）、服务器提示的翻译、更新日志解析，以及 v0.9 的 AI+ 学习功能（谁看到哪个控件、一个回答的状态、带假定时器和假传输层的引擎、弹出框的规则、请求的构造、焦点目标、会话 key）
                        # 从 v3.3 起也包括 src/utils/*.test.ts；安装后应用的导航：返回深度、一次返回、滑动目标和返回键（domain/app-nav），滑动的计算（domain/edge-swipe），按 HTML 规范模拟 CloseWatcher 的 Android 返回栈和外来历史条目的守卫（state/app-back），导航模式的判断（utils/app-mode）
                        # 从 v3.8 起还有多台设备上的没做完的会话（domain/saved-merge：合并规则；state/saved-sync 用 state/saved-fake.ts 里的假服务器）、页面什么时候询问新情况（state/poll）、新版本的提示（state/app-update）、长列表（components/review-list、domain/review-window）、AI 对话的草稿，以及 src/boot.js 和存储键的对照（domain/boot-contract）
+                       # 从 v3.9 起还有 src/art/*.test.ts（日历和小画）、学习日历（domain/week、domain/contrib）和它依据的服务器日期（state/server-clock）、一组题的出题范围（domain/choice、domain/last-scope）、接下来出哪些题（domain/next-set、domain/weak-pick）、开着的页面过了午夜和在原处重画（state/day-watch、utils/in-place）、建议的分钟数（domain/limit-suggest）、学习记录的折线（domain/trend）、空的 AI 对话里的问题（domain/chat-starters）、滑动换题（components/quiz-swipe），以及登录页留下的选择（state/settings-cache、state/preferences）
                        # 从 v3.4 起也包括划掉的选项（domain/strike：切换、暂存会话的读写）和它的点按区域（domain/strike-hit），分类规则（domain/categories：名称、选项列表、来源题库共同的分类），分类选择框（components/category-picker），以及 v3.4 分类文字的三种语言
 npm run build          # 类型检查 + vite build → dist/
 npm run dev            # http://127.0.0.1:5173，/api 代理到 http://127.0.0.1:8765，/api/ai/ 代理到 http://127.0.0.1:8766
@@ -233,7 +235,7 @@ python tools/phone-walk/walk.py --out <dir> --chrome <path>
 |---|---|
 | `check` | `VERSION` 里**正好有一行** `CODE_VERSION=` 和**一行** `RELEASE_VERSION=`，两者都形如 `0.7` 或 `0.6.5`，而且 `RELEASE_VERSION` 不比 `CODE_VERSION` 新；三份更新日志（`docs/en/changelog.md`、`docs/ja/changelog.md`、`docs/zh-CN/changelog.md`）各自最新的条目 = `CODE_VERSION`，三份的 `### vX.Y — 日期` 标题相同、顺序相同；README 里不再有更新日志条目，每份 README 都链接到自己语言的更新日志；每份 README 顶部的发布徽章 = `RELEASE_VERSION`；`backend/Cargo.toml`、`ai-service/Cargo.toml` 和 `frontend/package.json` 写的是 `CODE_VERSION`；文件布局（根目录只有 `README.md`，另外两份 README 在 `README/` 里，compose 文件和 `.env.example` 在 `docker/` 里）、`docker/docker-compose.yml` 从 Docker Hub 拉取三个镜像，以及文档检查（第 9 节）。它输出的 `version`（`CODE_VERSION`）供后面的任务使用 |
 | `frontend · test (x86)` | 类型检查、单元测试、构建 |
-| `backend · test (x86)` | fmt、clippy、1173 个测试，以及 `progress.json` 迁移检查；Rust 缓存每次用新的键，并恢复同一份 `Cargo.lock` 最新的缓存 |
+| `backend · test (x86)` | fmt、clippy、1191 个测试，以及 `progress.json` 迁移检查；Rust 缓存每次用新的键，并恢复同一份 `Cargo.lock` 最新的缓存 |
 | `ai-service · test (x86)` | fmt、clippy、ai-service 的 1587 个测试，以及 TLS 检查：`cargo tree` 里不能有 `aws-lc`、`openssl-sys` 或 `native-tls`；Rust 缓存的处理与 `backend` 相同 |
 | `<component> · image build (x86\|arm64)` | 三个同名的任务：x86 的 frontend 镜像单独一个（这样 `Nginx · test` 在它就绪后就能开始），x86 的 backend 和 ai-service 镜像一个，arm64 的镜像一个。合起来：三个镜像（frontend、backend、ai-service）各自在两种架构上原生构建（x86 用 `ubuntu-latest`，arm64 用 `ubuntu-24.04-arm`，不模拟；最多 60 分钟），在 `check` 之后立即开始，与测试同时进行。每次构建都把镜像层写进 GitHub Actions 缓存，范围是 `<component>-<arch>`（例如 `backend-x86`）；然后启动镜像并检查：后端在 `/api/info` 里报告正确的架构（`x86_64` 或 `aarch64`）和 `CODE_VERSION`，前端响应 `/healthz` 并提供 `index.html`，单独运行的 ai-service 通过它的健康检查（`xexam-ai-service healthcheck`），并在 `/healthz` 里报告同样的内容 |
 | `Nginx · test (x86)` | 在 frontend 的 x86 镜像构建就绪后立即开始（不等另外两个）：用 `frontend-x86` 的缓存再构建一次 `xexam-frontend` 镜像（不再做 npm 的工作），跑 419 项 Nginx 检查 |
@@ -287,6 +289,18 @@ README 和文档里的图片（`docs/<lang>/screenshots`，每种语言 32 张�
 ### 9.3 手写字体
 
 `python3 tools/fonts/subset_hand_font.py`（需要 `pip install fonttools brotli`）把 `tools/fonts/xiaolai-hand.woff2` 拆成 `frontend/src/assets/fonts/` 里的四个 `xiaolai-hand-*.woff2`，并写出 `frontend/src/styles/hand-font.css`；这些文件不要手改。如果 `frontend/src/domain/hand-font.test.ts` 失败并指出某个字，说明界面文字用了还不在界面字体文件里的汉字：重新运行这个脚本，并提交这五个文件。源文件不随程序发布。
+
+*（v3.9）* 两种风格必须在同一个词处换行，这样按 **Aa** 时什么都不会移动：脚本让弯引号和间隔号取自页面字体，并把拉丁字母设成 93 %（`LATIN_SIZE`）。
+
+### 9.4 手写风格的小画（v3.9）
+
+小画由 `frontend/src/art/` 里的代码画出，没有图片文件，所以不用生成，也不用随程序发布别的东西。页面用 `art()` 去要一张图，普通风格下什么都得不到。要加一张新的：
+
+- 在 `types.ts` 的 `ArtPack` 里加上它的位置，在 `pack.ts` 里加上画法；每条线都由 `pen.ts` 里的笔画出，颜色用 `ink.css` 的变量（浅色和深色）。
+- 小画是一个单独的脚本文件，只在手写风格下读取：`src/art/` 以外的代码不要直接 import 某张图，否则它会进到启动时要等的那个文件里。
+- 画的内容是从原子到银河的世界、书和测量工具。
+- 小画不能挪动任何东西：它代替同样大小的东西，或者由 `room.ts` 里的 `placeFree()` 给它找一块空地方，否则就不画。请在 **Aa** 开和关时对比一下页面。
+- 它只是装饰：带 `aria-hidden`，不响应指针，减少动态效果时静止不动。每次画出来都一样的图要经过 `kept.ts` 里的 `kept()` 或 `keptIn()`：页面显示之后画一次，以后都是复制。
 
 ## 10. 版本、更新日志和许可证
 

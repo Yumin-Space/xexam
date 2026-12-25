@@ -35,8 +35,13 @@ CSS = REPO / 'frontend' / 'src' / 'styles' / 'hand-font.css'
 
 HAN = (0x4E00, 0x9FFF)
 KANA = (0x3040, 0x30FF)
-# Curly quotes and the ellipsis are full-width in this font: right in Chinese and Japanese, holes inside English words
-FULL_WIDTH = {0x2018, 0x2019, 0x201C, 0x201D, 0x2026}
+# Curly quotes, the middle dot and the ellipsis are full-width in this font, in the system faces they are not: the page font draws the quotes
+# and the dot (v3.9: a line keeps its length with "Aa" on and off), and in English text, where it would be a hole, the ellipsis too
+PAGE_FONT = {0x00B7, 0x2018, 0x2019, 0x201C, 0x201D}
+ELLIPSIS = {0x2026}
+# v3.9: the Latin letters are about 7 % wider than those of the system faces: set a little smaller, a line breaks at the same
+# word with "Aa" on and off (the full-width marks keep their size: they stand in the square of a Chinese character)
+LATIN_SIZE = '93%'
 
 HEAD = """/* Written by tools/fonts/subset_hand_font.py: change the script, not this file.
    The hand-written face of blackboard mode: Xiaolai (OFL, github.com/lxgw/kose-font; licence in public/fonts/Xiaolai-OFL.txt,
@@ -44,8 +49,10 @@ HEAD = """/* Written by tools/fonts/subset_hand_font.py: change the script, not 
    (GB2312 level 1), the 2965 common Japanese kanji (JIS level 1), kana and ASCII. It is split by unicode-range, so a browser
    fetches only the parts a page shows: Latin + punctuation, kana, the characters of the UI texts, the other characters. The
    last part has the broad range and stands first: where ranges overlap, the later rule wins.
-   'Xexam Hand' is the family of Chinese and Japanese text. 'Xexam Hand Latin' (English text) is the same without the curly
-   quotes and the ellipsis, which are full-width in this font: English takes those from the normal face. */
+   'Xexam Hand' is the family of Chinese and Japanese text. 'Xexam Hand Latin' (English text) is the same without the
+   ellipsis, which is full-width in this font. Curly quotes and the middle dot come from the normal face in both. Latin letters and digits
+   have a rule of their own (size-adjust): a little smaller, as wide as those of the system faces, so the lines of a page keep their
+   length when the face changes. */
 """
 
 
@@ -123,11 +130,12 @@ def main():
         print('%-6s %5d characters  %7d bytes' % (key, len(chars), len(data)))
 
     rules = []
-    for family, latin in (('Xexam Hand', parts['latin']), ('Xexam Hand Latin', parts['latin'] - FULL_WIDTH)):
-        ranges = {'han': 'U+%X-%X' % HAN, 'ui': unicode_range(ui), 'kana': unicode_range(kana), 'latin': unicode_range(latin)}
-        for key in ('han', 'ui', 'kana', 'latin'):
-            rules.append("@font-face { font-family: '%s'; src: url('../assets/fonts/xiaolai-hand-%s.woff2') format('woff2'); font-display: swap;\n"
-                         "  unicode-range: %s; }\n" % (family, key, ranges[key]))
+    for family, left_out in (('Xexam Hand', PAGE_FONT), ('Xexam Hand Latin', PAGE_FONT | ELLIPSIS)):
+        wide = {c for c in parts['latin'] if c >= 0x2000} - left_out
+        for key, chars, size in (('han', None, ''), ('ui', ui, ''), ('kana', kana, ''), ('latin', wide, ''),
+                                 ('latin', {c for c in parts['latin'] if c < 0x2000} - left_out, ' size-adjust: %s;' % LATIN_SIZE)):
+            rules.append("@font-face { font-family: '%s'; src: url('../assets/fonts/xiaolai-hand-%s.woff2') format('woff2'); font-display: swap;%s\n"
+                         "  unicode-range: %s; }\n" % (family, key, size, unicode_range(chars) if chars else 'U+%X-%X' % HAN))
     CSS.write_text(HEAD + ''.join(rules), encoding='utf-8', newline='\n')
     print('%s: %d bytes' % (CSS.name, CSS.stat().st_size))
 

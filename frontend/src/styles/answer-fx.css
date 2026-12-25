@@ -3,7 +3,7 @@
    No CSS filters on the moving parts: the claw shadows are baked into their bitmaps. */
 
 .fx-layer { position: fixed; inset: 0; z-index: 9999; pointer-events: none; overflow: hidden; will-change: transform; contain: strict; }
-.fx-layer.fx-out { transition: opacity .35s ease; opacity: 0; }
+.fx-layer.fx-out { transition: opacity var(--fx-fade, .35s) ease; opacity: 0; }
 .fx-layer > canvas:not(.fx-wipe) { position: absolute; inset: 0; width: 100%; height: 100%; }
 .fx-jolt { animation: fx-jolt var(--fx-jt, .35s) cubic-bezier(.36,.07,.19,.97) both; }
 @keyframes fx-jolt {

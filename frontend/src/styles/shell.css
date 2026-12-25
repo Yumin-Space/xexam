@@ -1,5 +1,5 @@
-/* The shell's v1.0 rules (spec SH-7, SH-14): the slim top bar of phones that hides on scroll, and the menu that never
-   outgrows the screen. Loaded after main.css, so these refine its .topbar / .nav-pop rules. Colours come from the tokens of
+/* The shell's v1.0 rules (spec SH-7, SH-14): the slim top bar of phones that hides on scroll, the bar of wide screens with its page
+   links (v3.9), and the menu that never outgrows the screen. Loaded after main.css, so these refine its .topbar / .nav-pop rules. Colours come from the tokens of
    main.css only. */
 
 /* The menu: never taller than the room under its button (components/shell.ts fits the exact height), scrolls inside
@@ -55,10 +55,58 @@
   .acct-role-s { display: inline; }
   .acct-tipwrap > .tip { white-space: pre-line; }
 }
-/* The account tip belongs to phones: on a wide screen the button opens the menu and the badge has its own tip */
-@media (min-width: 601px) and (not ((orientation: landscape) and (max-height: 500px))) {
+/* The account tip belongs to phones: on a wide screen the button opens the menu and the badge has its own tip.
+   (Two plain queries: Safari before 16.4 does not know "not" inside one) */
+@media (min-width: 601px) and (orientation: portrait), (min-width: 601px) and (min-height: 501px) {
   .acct-tipwrap > .tip { display: none !important; }
 }
+
+/* v3.9: on wider screens the bar stays at the top too (it never hides there: there is room for it). It takes over the padding above the
+   page, so nothing below it moves. Not where AI Chat locks the page (html.no-doc-scroll): only its lists scroll. The fill and the line
+   under it reach the edges of the window as a shadow, which makes no sideways scrolling; they are layers behind the bar's content, so
+   the open menu is not cut */
+@media (min-width: 601px) and (orientation: portrait), (min-width: 601px) and (min-height: 501px) {
+  html:not(.no-doc-scroll) .main { padding-top: 0; }
+  html:not(.no-doc-scroll) .topbar { position: sticky; top: 0; z-index: 30; min-height: calc(60px + env(safe-area-inset-top)); padding-top: env(safe-area-inset-top); }
+  html:not(.no-doc-scroll) .topbar::before, html:not(.no-doc-scroll) .topbar::after { content: ""; position: absolute; inset: 0; z-index: -1; clip-path: inset(0 -100vmax); }
+  html:not(.no-doc-scroll) .topbar::before { background: var(--sheet); box-shadow: 0 0 0 100vmax var(--sheet); }
+  html:not(.no-doc-scroll) .topbar::after { top: auto; height: 1px; background: var(--line-soft); box-shadow: 0 0 0 100vmax var(--line-soft); opacity: 0; transition: opacity .15s ease; }
+  html:not(.no-doc-scroll) .topbar-scrolled::after { opacity: 1; }
+  /* What gets the keyboard focus, or is jumped to, stops below the bar (WCAG 2.4.11) */
+  html:has(.shell):not(.no-doc-scroll) { scroll-padding-top: calc(68px + env(safe-area-inset-top)); }
+}
+
+/* On paper the bar stands above the page once, and the keys of the notebook too: not where the screen was scrolled to */
+@media print {
+  .topbar { position: relative !important; top: auto !important; transform: none !important; }
+  .nb-acts { position: static !important; }
+}
+
+/* v3.9: the main pages as links beside the logo, where the bar has the room (components/shell.ts topNav has the same width). The
+   menu keeps them all, so narrower screens lose nothing */
+.top-nav { display: none; }
+@media (min-width: 1000px) and (min-height: 501px) {
+  .top-nav { display: block; flex: none; margin: 0 auto 0 34px; }
+  .topbar:not(.nav-3) .menu-wrap { flex: none; }
+}
+.top-nav ul { display: flex; gap: 28px; margin: 0; padding: 0; list-style: none; }
+.top-link { position: relative; display: flex; align-items: center; height: 36px; border-radius: 6px; color: var(--ink2); font-size: 15px; line-height: 1.2; white-space: nowrap; text-decoration: none; transition: color .12s ease; }
+.top-link::before { content: ""; position: absolute; inset: -4px -10px; } /* 44 px high to hit, up to the next link */
+@media (hover: hover) { .top-link:hover { color: var(--ink); } }
+.top-link:active { color: var(--print); }
+.top-link.on { color: var(--ink); font-weight: 600; }
+.top-link:focus-visible { outline-offset: 4px; }
+/* An unseen bold copy of the text keeps its room: no link moves when another one becomes the current page */
+.top-link-l { display: grid; }
+.top-link-l::after { content: attr(data-l) / ""; height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
+.top-line { position: absolute; left: 0; bottom: 0; width: 100%; height: 8px; overflow: visible; color: var(--print); pointer-events: none; }
+.top-line path { fill: none; stroke: currentColor; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+.top-line-hand, html[data-hand] .top-line-plain { display: none; }
+html[data-hand] .top-line-hand { display: inline; }
+/* The steps of a bar that is too full (fitBar): closer links, then no Home (the logo is Home), then a shorter account name */
+.topbar.nav-1 .top-nav ul { gap: 18px; }
+.topbar.nav-1 .top-link::before { inset-inline: -8px; }
+.topbar.nav-2 .top-home { display: none; }
 
 @media (orientation: landscape) and (max-height: 500px) { /* SHORT_LANDSCAPE */
   /* Rows of 40 px with a 4 px gap: the invisible 2 px on each side makes the hit area 44 px without touching the next row */
@@ -70,7 +118,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .topbar-pin { transition: none; }
+  .topbar-pin, .topbar::after, .top-link { transition: none; }
 }
 
 /* ---------- v3.8: a new version of the app waits for a reload (components/update-bar.ts): one quiet line above the page ---------- */
@@ -90,7 +138,7 @@ html.no-doc-scroll .upd-bar { margin-inline: 12px; }
 .gh-link { position: relative; display: inline-flex; align-items: center; gap: 5px; color: var(--ink3); text-decoration: none; border-radius: 4px; transition: color .15s ease; }
 .gh-link:hover, .gh-link:focus-visible { color: var(--ink-hover); }
 .gh-ic { width: 14px; height: 14px; flex: none; color: inherit; }
-.gh-sep { color: var(--ink3); opacity: .6; }
+.gh-sep { color: var(--ink3); }
 /* Touch: an invisible tap area of 44 px height without making the line taller */
 @media (pointer: coarse) { .gh-link::after { content: ""; position: absolute; inset: -14px -6px; } }
 @media (prefers-reduced-motion: reduce) { .gh-link { transition: none; } }

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import type { Bank, Question } from '../types/api.ts';
-import { type FakeEl, fire, installFakeDom, page } from '../utils/fake-dom.ts';
+import { FakeEl, fire, installFakeDom, page } from '../utils/fake-dom.ts';
 
 registerHooks({
   load: (url, ctx, next) => (url.endsWith('.css') ? { format: 'module', source: '', shortCircuit: true } : next(url, ctx)),
@@ -21,6 +21,11 @@ Object.assign(globalThis, {
 const { S } = await import('../state/store.ts');
 const A = await import('../state/actions.ts');
 const { renderQuiz, installQuizKeys } = await import('./quiz.ts');
+const { installArt, loadArt } = await import('../art/index.ts');
+const { applyHandMode } = await import('../components/hand-mode.ts');
+const { h } = await import('../utils/dom.ts');
+installArt(async () => ({ pack: { verdict: (_ok, text) => h('p', { class: 'a-verdict' }, text) } }), () => {});
+await loadArt();
 installQuizKeys();
 
 const question = (id: string, kind: Question['kind'] = 'single'): Question => ({
@@ -77,4 +82,22 @@ test('a letter that takes an answer back leaves the focus on one that is still c
   assert.equal(page.activeElement.dataset.focus, 'opt-A');
   key('Enter');
   assert.deepEqual([S.session!.answers.q3, [...S.session!.checked]], [['A'], ['q3']]);
+});
+
+test('v3.9: from the verdict the arrow key leads to the text of the next question, in both looks', async () => {
+  // (the last thing pressed was a key: the focus shows)
+  const matches = FakeEl.prototype.matches;
+  FakeEl.prototype.matches = function (this: FakeEl, sel: string): boolean { return sel === ':focus-visible' ? page.activeElement === this : matches.call(this, sel); };
+  for (const hand of [true, false]) {
+    applyHandMode(hand);
+    await start('practice');
+    key('b');
+    key('Enter');
+    await draw();
+    assert.deepEqual([page.activeElement.dataset.focus, page.activeElement.classList.contains('a-verdict')], ['q-verdict', hand]);
+    key('ArrowRight');
+    await draw();
+    assert.ok(page.activeElement.classList.contains('stem'), hand ? 'hand-written' : 'system');
+  }
+  FakeEl.prototype.matches = matches;
 });

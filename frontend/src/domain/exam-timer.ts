@@ -159,6 +159,19 @@ export function markUnanswered<T extends { ans: unknown; correct: boolean }>(
   return rows.map((r) => (!r.correct && isEmptyAnswer(r.ans) ? { ...r, unanswered: true } : r));
 }
 
+/**
+ * v3.9: a finished practice as it is shown: a question that was not checked has no answer, so it is neither right nor wrong. It counts
+ * like a not-completed question of an exam (`unanswered`), with a name of its own (`unchecked`). Only for the page: what is sent and
+ * saved stays as markUnanswered() leaves it.
+ */
+export function markUnchecked<T extends { ans: unknown; correct: boolean; unanswered?: boolean }>(
+  rows: readonly T[],
+  kind: 'exam' | 'practice',
+): Array<T & { unanswered?: boolean; unchecked?: boolean }> {
+  if (kind === 'exam') return rows.slice();
+  return rows.map((r) => (!r.correct && isEmptyAnswer(r.ans) ? { ...r, unanswered: true, unchecked: true } : r));
+}
+
 /** The answer an exam's submit sends: null for a not-answered question, the answer as given otherwise. */
 export function examAnswer(ans: unknown, correct: boolean): unknown {
   return !correct && isEmptyAnswer(ans) ? null : ans;

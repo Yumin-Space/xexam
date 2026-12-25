@@ -211,6 +211,7 @@ async fn the_auth_state_carries_the_push_block_after_log_visits() {
             "logVisits",
             "push",
             "version",
+            "now",
             "aiService"
         ]
     );
@@ -227,7 +228,8 @@ async fn the_auth_state_carries_the_push_block_after_log_visits() {
             "session",
             "logVisits",
             "push",
-            "version"
+            "version",
+            "now"
         ]
     );
     assert_eq!(a["push"], json!({"enabled": true, "required": false}));

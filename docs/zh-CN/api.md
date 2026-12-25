@@ -22,7 +22,7 @@
 | 方法 | 路径 | 访问级别 | 作用 | 写库？ |
 |---|---|---|---|---|
 | GET | `/api/info` | 公开 | 版本、CPU 架构、能否关闭程序 | 否 |
-| GET | `/api/auth/state` | 公开 | 谁登录着，以及几个印记，让开着的页面知道什么变了 *(v0.6；v3.8)* | 否 |
+| GET | `/api/auth/state` | 公开 | 谁登录着，以及几个印记，让开着的页面知道什么变了 *(v0.6；v3.8；v3.9)* | 否 |
 | POST | `/api/auth/login` | 公开 | 登录 *(v0.6)* | 是（新会话） |
 | POST | `/api/auth/logout` | 登录 | 退出登录 *(v0.6)* | 是（删除会话） |
 | POST | `/api/auth/password` | 登录 | 修改自己的密码 *(v0.6)*；*(v2.6)* 还没有用户名时一起设置用户名 | 是 |
@@ -85,7 +85,7 @@
 
 *(v0.8)* `/api/ai/` 下面的一切（AI 对话、记忆、AI 设置）都由 ai-service 响应，在那之前 Nginx 先让后端检查这个请求：见第 5 节。它的回答是带固定 `code` 的 JSON；会写出回答的路由（`send`、`retry`、`regenerate`、`edit` 和三个 `ask` 路由）回的是 server-sent events 流。`/internal/*` 经过 Nginx 访问不到（第 6 节）。
 
-*(v0.9)* `/api/ai/` 下面还有四个路由，为练习中、结果页上和学习记录里的 AI+ 功能服务（第 5.5 节）。`POST /api/attempt` 接受两个可选的键，说明一条记录属于哪一场练习或考试，并在回答里给出新记录的 id；`GET /api/record` 会再把它们返回。*(v3.8)* 主数据库是 **schema 15**，AI 数据库是 **schema 12**；两者升级前都会先写一份备份（见 [database.md](database.md)）。
+*(v0.9)* `/api/ai/` 下面还有四个路由，为练习中、结果页上和学习记录里的 AI+ 功能服务（第 5.5 节）。`POST /api/attempt` 接受两个可选的键，说明一条记录属于哪一场练习或考试，并在回答里给出新记录的 id；`GET /api/record` 会再把它们返回。主数据库是 **schema 16** *(v3.9)*，AI 数据库是 **schema 12** *(v3.8)*；两者升级前都会先写一份备份（见 [database.md](database.md)）。
 
 ## 2. 所有响应的共同点
 
@@ -195,16 +195,17 @@ flowchart LR
 已经登录时（账户需要设置新密码时也一样）：
 
 ```json
-{"user": {"id": 1, "username": "admin", "displayName": "Ann", "needsName": false, "role": "admin", "mustChangePassword": false, "canManageBanks": true, "canDownloadBanks": true, "aiAllowed": true}, "library": "3f0c9a7d5e21b4c88a9d0e6f17b2c453", "categories": "9b1e7c3a4d5f60821c7e0a4b3d9f5e12", "saved": "", "study": "5a0f3b1c9d7e42688b6c1d0e9f3a7b24", "prefs": "c17d2e8f40b95a3661d8e2f7a90b4c35", "aiAvailable": true, "session": {"rule": "admin", "idleSecs": 86400, "hardEndsAt": "2026-11-21 07:20:00", "hardEndsIn": 604800}, "logVisits": true, "push": {"enabled": true, "required": false}, "version": "3.8", "aiService": {"connected": true, "stopped": false, "lastSeen": 1789900000, "version": "3.8", "enabled": true, "link": true}}
+{"user": {"id": 1, "username": "admin", "displayName": "Ann", "needsName": false, "role": "admin", "mustChangePassword": false, "canManageBanks": true, "canDownloadBanks": true, "aiAllowed": true}, "library": "3f0c9a7d5e21b4c88a9d0e6f17b2c453", "categories": "9b1e7c3a4d5f60821c7e0a4b3d9f5e12", "saved": "", "study": "5a0f3b1c9d7e42688b6c1d0e9f3a7b24", "prefs": "c17d2e8f40b95a3661d8e2f7a90b4c35", "aiAvailable": true, "session": {"rule": "admin", "idleSecs": 86400, "hardEndsAt": "2026-11-21 07:20:00", "hardEndsIn": 604800}, "logVisits": true, "push": {"enabled": true, "required": false}, "version": "3.9", "now": "2026-11-14 07:20", "aiService": {"connected": true, "stopped": false, "lastSeen": 1789900000, "version": "3.9", "enabled": true, "link": true}}
 ```
 
 - *(v2.6)* `username` 是**登录名**（从 v2.6 起，界面创建的每个账户都是邮箱地址；`admin` 这样的旧登录名仍然有效）。`displayName` 是用户自己的**用户名**，也就是界面上给所有人看的名字（学习排行、问候、顶栏、菜单），还没设置时是 `null`；正好在这时 `needsName` 是 `true`。带 `needsName`（或 `mustChangePassword`）的会话会被留在设置页面：见第 3 节的「会话和访问级别」。
 - `role` 是 `admin` 或 `user`。`canManageBanks` *(v0.7)* 对所有管理员都是 `true`，对有 **可管理题库** 权限的普通用户也是 `true`。`canDownloadBanks` *(v1.6)* 同理：对所有管理员都是 `true`，对有 **下载题库** 权限的普通用户也是 `true`。`aiAllowed` *(v0.8)* 对所有管理员都是 `true`，对开通了 **AI+** 的普通用户也是 `true`；AI 到底开没开，看 `GET /api/ai/status`。登录和修改密码的回答里也是同样的 `user` 对象。
 - `library` 是用户能看到的题库的一个不透明印记：32 位十六进制数字，是一个摘要，不公开构成它的任何数字。只要其中某个题库被导入、替换或删除（也包括别的进程里的 `import` 命令），它就会变；*(v0.7)* 用户能看到或管理的题库变了（管理员分配了题库或改了权限，某个题库换了所有者），它也会变。打开着的页面会比较它，变了就重新读取题库。对于只能看到部分题库的用户，印记只由这些题库构成：它既不透露、也不跟随他看不到的题库的大小、题数或更新时间。
 - `categories` *(v3.1)*，紧跟在 `library` 之后，只在登录时有：一个不透明的戳（32 位十六进制），由分类和用户能看到的题库在其中的位置算出。管理员新建、改名、删除、调整分类顺序或移动题库时它会变，用户能看到的题库集合变化时也会变。已打开的页面比较它，变化时重新读取 `GET /api/banks`；`library` 不受分类编辑影响。
-- `saved`、`study` 和 `prefs` *(v3.8)*，只在登录时有：另外三个不透明的印记，让开着的页面发现同一账户的另一台设备改了什么。`saved` 代表没做完的练习和考试（`GET /api/study/saved`，在那里叫 `stamp`），一场都没有时是 `""`；`study` 代表学习记录和错题统计（`GET /api/records`、`GET /api/progress`；它跟着记录的条数、最新的 id、有统计的题数和这些题的作答次数而变）；`prefs` 代表保存的设置（`GET /api/settings`）。页面先读印记，再读它代表的数据，数据到了才把印记记下来。三个印记算起来都很省，因为开着的页面会定时来问。
+- `saved`、`study` 和 `prefs` *(v3.8)*，只在登录时有：另外三个不透明的印记，让开着的页面发现同一账户的另一台设备改了什么。`saved` 代表没做完的练习和考试（`GET /api/study/saved`，在那里叫 `stamp`），一场都没有时是 `""`；`study` 代表学习记录和错题统计（`GET /api/records`、`GET /api/progress`；它跟着记录的条数、最新的 id、有统计的题数和这些题的作答次数而变，从 v3.9 起还跟着学习日）；`prefs` 代表保存的设置（`GET /api/settings`）。页面先读印记，再读它代表的数据，数据到了才把印记记下来。三个印记算起来都很省，因为开着的页面会定时来问。
 - `session` 和 `logVisits` *(v1.3)* 以及 `push` *(v3.1)*，见下面的「公开路由在 v1.3 的新增」。
 - `version` *(v3.8)*：正在运行的版本，和 `GET /api/info` 里的一样，这样开着的页面能发现程序升级了。
+- `now` *(v3.9)*，只在登录时有：服务器的本地时间，格式 `YYYY-MM-DD HH:MM`，学习记录的 `at` 用的就是这个时钟。页面从它得出“今天”，所以浏览器在别的时区时，主页也按对的日期统计。
 - `aiAvailable` *(v0.8，第二轮)* 在 AI+ 可用时是 `true`：ai-service 不到 60 秒前向后端报告过（并且没有说它正在停止），**并且** AI 设置里它的 **AI+ 功能** 开关是开着的。对所有登录的用户都一样。用户管理页面用它决定要不要显示 AI+ 开关，后端用它拒绝这些开关（下面的 `POST /api/users/update` 和 `create`）。
 - `aiService` *(v0.8，第二轮)* 只出现在**管理员**的回答里（普通用户的回答里没有这个键）。它是后端从 ai-service 最近一次报告里知道的情况（后端从不调用 ai-service；ai-service 每 25 秒报告一次，变化后立刻报告，停止时再报告一次：第 6 节，`POST /internal/ai/heartbeat`）。报告只保存在内存里，所以后端重启后，在下一次报告到达之前 `lastSeen` 是 `null`（v3.8 起通常 5 秒之内，最多 25 秒）。
 
@@ -288,7 +289,7 @@ flowchart LR
 | `otherUntil` / `otherRetryAfter` | 只有另一类浏览器同时也被锁定、账户在所有浏览器上都被锁定时才有值：那第二个锁定的结束时间和秒数（否则是 `null` / `0`） |
 
 ### `GET /api/users/records?user=<int>` *(v2.7)*
-管理员，只读。用户 `user` 的学习记录，给用户管理打开的 **学习记录** 页面用。返回内容和该用户的 `GET /api/records` 一样（`{"records": [RecordSummary, …], "retention": 500}`，最后做完的在前，保留的每一条记录），多一个键 `user`：`{"id": <int>, "username": "<登录名>", "displayName": "<用户名>" | null}`。对每个账户都有效，包括其他管理员和调用者自己。`user` 必须是恰好一个查询参数，1–18 位 ASCII 数字（百分号编码会被解码）→ 否则 **400** `请求的格式不对。`；用户不存在 → **404** `这个用户不存在（可能已被删除），请刷新页面后再试。`。普通用户得到 **403** `只有管理员可以进行这个操作。`。
+管理员，只读。用户 `user` 的学习记录，给用户管理打开的 **学习记录** 页面用。返回内容和该用户的 `GET /api/records` 一样（`{"records": [RecordSummary, …], "retention": 500, "days": [...]}`，最后做完的在前，保留的每一条记录；`days` 从 v3.9 起），多一个键 `user`：`{"id": <int>, "username": "<登录名>", "displayName": "<用户名>" | null}`。对每个账户都有效，包括其他管理员和调用者自己。`user` 必须是恰好一个查询参数，1–18 位 ASCII 数字（百分号编码会被解码）→ 否则 **400** `请求的格式不对。`；用户不存在 → **404** `这个用户不存在（可能已被删除），请刷新页面后再试。`。普通用户得到 **403** `只有管理员可以进行这个操作。`。
 
 读取列表会写一条活动记录 `users.viewRecords`（对象：该用户的登录名，没有详情）；`HEAD` 不写，用 `offset` 大于 0 或 `page` 大于 1 要的后面几页也不写（页面本身两者都不发）。没有任何路由能删除、重考或复习另一个用户的记录，`GET /api/records`、`GET /api/record` 和 `POST /api/records/delete` 仍然只针对调用者自己。
 
@@ -500,7 +501,7 @@ flowchart LR
 `percent` 用**四舍六入五成双**（Python 的 `round`）：8 题对 1 题是 12，不是 13。
 
 ### `GET /api/records` *(v0.5)*
-登录。`{"records": [RecordSummary, …], "retention": 500}`，这个用户的记录，最后做完的在前（*v3.8*：先按 `at`，再按 `id`；以前只按 `id`，所以晚发来的成绩看起来像是最新的）。RecordSummary 是：
+登录。`{"records": [RecordSummary, …], "retention": 500, "days": [["2025-12-31", 2, 3, 2], ["2026-01-01", 1, 0, 0]]}`，这个用户的记录，最后做完的在前（*v3.8*：先按 `at`，再按 `id`；以前只按 `id`，所以晚发来的成绩看起来像是最新的）。RecordSummary 是：
 
 ```json
 {"id": 7, "at": "2026-11-10 15:10", "banks": [{"id": 1, "name": "Kitchen basics", "deleted": false}], "sheets": ["Cooking"], "mode": "all", "total": 5, "correct": 4, "percent": 80, "seconds": 130, "answered": 5, "detail": true, "kind": "exam"}
@@ -508,23 +509,25 @@ flowchart LR
 
 `banks` 是保存记录时的快照，题库还在时显示它现在的名字（题库没了就是 `deleted: true`）。`detail` 表示有没有每道题的详情（v0.5 之前保存的考试没有）；`answered` 是有答案的详情行数，没有详情时是 `null`。`kind` *(v0.7)* 是 `exam` 或 `practice`（v0.7 之前的记录都是考试）。*(v1.1)* 考试在 `kind` 之后还有 `ended`（`submit` 或 `timeUp`）和 `unanswered`（没有作答的题数），限时的考试在它们之前还有 `limit`（秒）；v1.1 之前保存的考试和练习没有这三个键。500 条的上限按保存的先后（`id`）计算。
 
+`days` *(v3.9)*：学习日 `[[日期, 记录数, 答过的题数, 答对的题数], ...]`，最早的在前，一天都没有时是 `[]`：最近 53 周（371 天，服务器时间）；目前连续学习的日子开始得更早时，一直到它开始的那一天，每天都有。不再保留的记录也算在内。
+
 ### `GET /api/record?id=<int>` *(v0.5)*
 登录。`{"record": RecordSummary, "items": [{"seq": 0, "questionId": "…", "answer": ["C"], "correct": true, "question": {…}}]}`。`answer` 是保存的数组或 `null`；`question` 和 `GET /api/bank` 里的题完全一样，最后再加一个 `"active": <bool>`（包括已下架的题）；题目已经不存在，或者 *(v0.7)* 属于用户不能看到的题库时是 `null`（不发送它的文字）。*(v1.1)* 考试里没有作答的题，在 `question` 之前有 `"unanswered": true`。
 *(v0.9)* 这个路由的 `record`，而且只有这个路由的（`GET /api/records` 和其他列出记录的回答不变），以 `"sessionKey"`（保存的场次键，或 `null`）和 `"startedAt"`（Unix 秒，或 `null`）结尾：学习记录页面用它们找到这条记录的 AI 对话。
 `id` 必须正好是一个查询参数，1–18 位 ASCII 数字（会解码百分号编码），否则 → **400** `请求的格式不对。`；id 不存在，或是别的用户的记录 → **404** `这条考试记录不存在（可能已被删除），请刷新页面后再试。`。
 
 ### `POST /api/records/delete` *(v0.5)*
-登录。请求体二选一：`{"id": <int>}`（删除这条记录和它的详情；每道题的统计，也就是错题本，**不**变）或 `{"all": true, "withStats": <bool，默认 false>, "upTo"?: <记录 id>}`（删除这个用户的所有记录和详情；`withStats: true` 时还清空他的统计，等于 `POST /api/reset`）。*(v3.8)* 带了 `upTo`（整数，至少 1）时，只删除 `id` 不大于它的记录，所以另一台设备在这期间保存的记录会留下；`withStats` 仍然清空全部统计。只会删除调用者自己的记录。
-响应：`{"records": [...], "retention": 500, "progress": <GET /api/progress>}`。其他任何请求体（既没有 `id` 也没有 `all`、两者都有、`all` 不是 `true`、`withStats` 或 `upTo` 和 `id` 一起出现、类型不对） → **400** `请求的格式不对。`；id 不存在 → **404** `这条考试记录不存在（可能已被删除），请刷新页面后再试。`。
+登录。请求体二选一：`{"id": <int>}`（删除这条记录和它的详情；每道题的统计，也就是错题本，以及学习日都**不**变）或 `{"all": true, "withStats": <bool，默认 false>, "upTo"?: <记录 id>}`（删除这个用户的所有记录和详情；`withStats: true` 时还清空他的统计和学习日，等于 `POST /api/reset`）。*(v3.8)* 带了 `upTo`（整数，至少 1）时，只删除 `id` 不大于它的记录，所以另一台设备在这期间保存的记录会留下；`withStats` 仍然清空全部统计，学习日则根据留下的记录重新算起。只会删除调用者自己的记录。
+响应：`{"records": [...], "retention": 500, "days": [...], "progress": <GET /api/progress>}`（`days` 从 v3.9 起，和 `GET /api/records` 里的一样）。其他任何请求体（既没有 `id` 也没有 `all`、两者都有、`all` 不是 `true`、`withStats` 或 `upTo` 和 `id` 一起出现、类型不对） → **400** `请求的格式不对。`；id 不存在 → **404** `这条考试记录不存在（可能已被删除），请刷新页面后再试。`。
 
 ### `POST /api/reset`
-登录。清空调用者的学习记录（含每道题的详情）和每道题的统计；题库和其他用户都不受影响。回答：他（现在已经空了的）`GET /api/progress`。
+登录。清空调用者的学习记录（含每道题的详情）、每道题的统计和学习日 *(v3.9)*；题库和其他用户都不受影响。回答：他（现在已经空了的）`GET /api/progress`。
 
 ### `GET /api/settings` / `POST /api/settings` / `POST /api/settings/reset` *(v0.5)*
 登录。设置按用户保存在数据库里（重启和更新容器、清除浏览器缓存、换浏览器之后都还在）：
 
 ```json
-{"theme": "system", "uiLang": "en", "autoAdvance": false, "questionLang": "en", "answerFx": true, "push": true, "tz": "auto", "uiLangSet": false}
+{"theme": "system", "uiLang": "en", "autoAdvance": false, "questionLang": "en", "answerFx": true, "push": true, "tz": "auto", "handMode": true, "uiLangSet": false, "stored": []}
 ```
 
 | 键 | 取值 | 默认 |
@@ -536,14 +539,20 @@ flowchart LR
 | `answerFx` | `true` · `false` | `true`（*v3.0*） |
 | `push` | `true` · `false` | `true`（*v3.1*）：这个账号的通知，所有设备同步 |
 | `tz` | `auto` 或 IANA 时区名（1–64 个字符，由 `A–Z a–z 0–9 _ + - /` 组成，并且服务器认识） | `auto`（*v3.1*）：通知发送时间段所用的时区；`auto` = 设备上报的时区 |
+| `handMode` | `true` · `false` | `true`（*v3.9*）：手写风格，`false` = 普通文字（**Aa** 按钮；设置 → **文字**） |
 
 *(v2.6)* `questionLang` 是**题目默认语言**：每次考试或练习都从它开始，答题页上的语言切换只改变那一次（和保存在浏览器里的这次答题一起保存，从不发到这里）。从没保存过 `questionLang` 的用户得到新的默认值 `en`；已保存的值保持不变。
 
-*(v3.1)* `push` 是账号的通知开关（没有这一行表示开启；设置 → **通知**），`tz` 是计算各类通知发送时间段所用的时区（个人资料 → **时区**）。`POST /api/settings/reset` 对两者都不改动。回答按表里的顺序列出七个键。
+*(v3.1)* `push` 是账号的通知开关（没有这一行表示开启；设置 → **通知**），`tz` 是计算各类通知发送时间段所用的时区（个人资料 → **时区**）。`POST /api/settings/reset` 对两者都不改动。回答按表里的顺序列出这些键。
 
-*(v3.8)* `uiLangSet` 在三个回答里都排在最后，它不是设置：它说明这个用户有没有保存过界面语言。它是 `false` 时，页面可以继续用访客登录前选的语言。
+*(v3.9)* `handMode` 属于账户；v3.8 及以前，每个浏览器各记各的。
 
-`GET` 返回默认值合并上保存的值（保存的值无效时忽略它）。`POST /api/settings` 接受这些键的任意子集，返回完整的设置；未知的键忽略；已知的键取值无效 → **400** `设置的值不对。`，什么都不写入。`POST /api/settings/reset`（请求体 `{}` 或空）把 `theme`、`uiLang`、`autoAdvance` 和 `answerFx` 恢复成默认值，保留 `questionLang`、`push` 和 `tz`，返回完整的设置。*(v3.8)* 它把默认语言 `en` 存成用户的选择，所以之后 `uiLangSet` 是 `true`。
+三个回答的末尾有两个键，它们不是设置，也不能写入：
+
+- *(v3.8)* `uiLangSet` 说明这个用户有没有保存过界面语言。它是 `false` 时，页面可以继续用访客登录前选的语言。
+- *(v3.9)* `stored` 列出这个用户保存过值的键，按表里的顺序；从没改过任何设置的账户是 `[]`。选过的值就算等于默认值，也会列出。访客在登录页上选的主题和风格，页面只对不在这份列表里的键沿用，而且只有一次。
+
+`GET` 返回默认值合并上保存的值（保存的值无效时忽略它）。`POST /api/settings` 接受这些键的任意子集，返回完整的设置；未知的键忽略；已知的键取值无效 → **400** `设置的值不对。`，什么都不写入。`POST /api/settings/reset`（请求体 `{}` 或空）把 `theme`、`uiLang`、`autoAdvance`、`answerFx` 和 `handMode` *(v3.9)* 恢复成默认值，保留 `questionLang`、`push` 和 `tz`，返回完整的设置。它把 `uiLang` *(v3.8)*、`theme` 和 `handMode` *(v3.9)* 的默认值存成用户的选择，所以之后 `uiLangSet` 是 `true`，`stored` 里有这三个键；`autoAdvance` 和 `answerFx` 不再保存。
 
 ### `GET /api/logs` *(v0.7)*
 管理员。**系统日志** 页面显示的日志：后端启动以来记录的最近 2000 行，只保存在内存里（重启后又是空的；什么都不写进数据库）。它们就是 `docker compose logs backend` 显示的那些行（经过同样的 `XEXAM_LOG` 过滤），再加上启动和关闭时的状态行，*(v0.8)* 再加上 ai-service 发来的行（`target` 是 `xexam_ai_service`，消息以 `AI: ` 开头；它们不在 `docker compose logs backend` 里）。日志行用用户名指代用户（`user "admin" updated user "alex"`），从不用 id，也从不写没有账户的、输入的名字；日志行从不包含密码、令牌、Cookie 的值或题目文字。
@@ -620,7 +629,7 @@ flowchart LR
 - `stamp`：`GET /api/auth/state` 里 `saved` 的值；一场没做完的都没有时是 `""`。
 - `sessions`：没做完的练习和考试，最后保存的在前，最多 5 场。`here`：最后写入的是这台设备；`ua` 和 `app` 是最后写入的那台设备的 User-Agent，以及它用的是不是已安装的应用（那台设备已经查不到时是 `null` / `false`）。`savedAt` 是 Unix 秒，`timeLeft` 是限时考试还剩的秒数。
 - `ended`：只在带了 `have`，而且那一场已经结束时才有：`how` 是 `finished`（做完）或 `discarded`（放弃），`recordId` 是做完的那一场的记录（记录还在时）。
-- `state`：`ids`（按顺序的题目）、`answers`（题目 id → 选项字母的列表，或者选项序号和 `null` 的列表）、`flags`、`idx`（正在看的题）、`elapsed`（秒）、`mode`、`sheets`、`kind`、`checked`（练习：已经核对过的题）、`key`、`startedAt`；需要时还有 `lang`、`strikes`（题目 id → 划掉的选项字母），限时考试还有 `limit`、`warned`、`timeUp`。
+- `state`：`ids`（按顺序的题目）、`answers`（题目 id → 选项字母的列表，或者选项序号和 `null` 的列表）、`flags`、`idx`（正在看的题）、`elapsed`（秒）、`mode`、`sheets`（工作表名；从 v3.9 起，页面把每个勾选的工作表写成题库 id、字符 U+0001 和名字；服务器原样保存这些字符串）、`kind`、`checked`（练习：已经核对过的题）、`key`、`startedAt`；需要时还有 `lang`、`strikes`（题目 id → 划掉的选项字母），限时考试还有 `limit`、`warned`、`timeUp`。
 
 **`POST /api/study/saved`**（登录）：
 
@@ -872,7 +881,7 @@ flowchart LR
 | GET | `/api/ai/admin/geo` | Admin | | 外部所在地查询的设置（*v1.4*，5.9 节） |
 | POST | `/api/ai/admin/geo/test` · `/save` · `/enable` · `/delete` | Admin | 草稿，或 `{}` | 5.9 节 |
 
-ai-service的 `GET /healthz`（`{"ok":true,"version":"3.8","arch":"x86_64"}`，不需要身份）用于它的容器健康检查；Nginx 没有为它设置 location，所以从外面访问不到。
+ai-service的 `GET /healthz`（`{"ok":true,"version":"3.9","arch":"x86_64"}`，不需要身份）用于它的容器健康检查；Nginx 没有为它设置 location，所以从外面访问不到。
 
 **结构**（键按这个顺序）：
 
@@ -1726,8 +1735,15 @@ Web 推送由 ai-service 投递。和位置查询一样，是 ai-service **来�
 - **上限的变化**：普通路由的请求体，Nginx 最多接受 64 KiB（以前 20 MiB；第 3 节）；`POST /api/attempt` 接受 10,000 道题的结果（以前 2000，多出的被丢掉）和 1000 个工作表名（以前 50）；所在地查询的测试有自己的每分钟 5 次。
 - **行为的变化**：练习里从没核对过的题不再影响统计。`GET /api/records` 按做完的时间排序。删除工作表时不带 `withRecords` 会保留统计；带上时，留下的记录会重新计算（删除题库之后也一样）。`POST /api/settings/reset` 会保存默认语言。自己修改密码会解除登录锁定。题库的工作表按工作簿里的顺序排列。
 - **AI 的变化**：记忆建议有自己的名额；失败而且没有文字的回答，只有在分支末尾才在原位置重写；被重启打断的回答以 `ai.interrupted` 结束；连续三次 HTTP 401（不再包括 403）才把连接标为有问题；被停止的和不完整的调用有估算的 Token 数；提前结束的出题，写好至少一半时保留题库。
-- **不变**：其他所有路由、字段和提示。主数据库是 schema 15，AI 数据库是 schema 12（[database.md](database.md)）；旧版本打不开它们。
+- **不变**：其他所有路由、字段和提示。主数据库是 schema 15，AI 数据库是 schema 12（[database.md](database.md)）。v3.7 可以原样打开主数据库；旧版的 ai-service 打不开 AI 数据库。
 - **版本**：`GET /api/info` 返回 `"version": "3.8"`，AI 服务的 `/healthz` 也一样。
+
+### v3.9 的变化（相对 v3.8）
+
+- **新增**：设置 `handMode`，在 `GET` 和 `POST /api/settings` 里，也在 `POST /api/settings/reset` 的回答里（它会把这一项恢复成默认值）；这三个回答末尾的键 `stored`；`GET /api/auth/state` 的 `now`（登录时）；`GET /api/records`、`GET /api/users/records` 和 `POST /api/records/delete` 的回答里的 `days`，即学习日。
+- **有变化**：`POST /api/settings/reset` 也会存入默认的主题和风格，就像 v3.8 起对语言做的那样。`POST /api/reset`，以及带 `withStats` 的 `POST /api/records/delete`，也会清空学习日。
+- **不变**：其他所有路由、字段和提示；AI 路由，以及后端和 ai-service 之间的接口。主数据库是 schema 16（[database.md](database.md) 第 6.27 节）；AI 数据库仍是 schema 12。
+- **版本**：`GET /api/info` 返回 `"version": "3.9"`，AI 服务的 `/healthz` 也一样。
 
 ## 8. 调用示例
 

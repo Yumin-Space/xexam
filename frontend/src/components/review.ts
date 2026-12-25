@@ -9,6 +9,7 @@
 //     of review items (review-list.ts draws a long one step by step), and `jump(i)` (scrolls card i below the pinned top bar).
 //   · answerReview() / explainBlocks(): the answer part and the explanation part of a card, for the practice page.
 // Question content is shown with the lang attribute of the language it is in; every label goes through the "result.*" catalog.
+import { emptyArt } from '../art/index.ts';
 import '../styles/review.css';
 import '../styles/records.css';
 import { aiControls } from '../domain/ai-plus.ts';
@@ -36,6 +37,8 @@ export interface ReviewEntry {
   correct: boolean;
   /** v1.1 (TL-7): an exam question that was not completed: not wrong, shown with its own neutral verdict */
   unanswered?: boolean;
+  /** v3.9 (with `unanswered`): a practice question that was not checked: the same, in neutral grey and by its own name */
+  unchecked?: boolean;
 }
 
 export interface ReviewOptions {
@@ -70,6 +73,8 @@ export interface ReviewRow {
   correct: boolean;
   /** v1.1: not completed (never true for a correct row) */
   unanswered?: boolean;
+  /** v3.9 (with `unanswered`): a practice question that was not checked */
+  unchecked?: boolean;
   render: () => HTMLElement;
 }
 
@@ -134,17 +139,17 @@ function choiceBody(q: Question, view: Shown, mine: string[] | null, who?: strin
   }));
 }
 
-function choiceVerdict(q: Question, mine: string[] | null, correct: boolean, who?: string): HTMLElement {
+function choiceVerdict(q: Question, mine: string[] | null, correct: boolean, who?: string, notJudged = false): HTMLElement {
   const sep = t('common.listSep');
   const right = (q.answer as string[]).join(sep);
   const key = h('span', { class: 'vp' }, withEl(t('result.q.key'), 'a', h('b', { class: 'r' }, right)));
   if (!mine) return h('p', { class: 'verdict' }, key);
   // Each chosen letter follows its option (v0.7.5): green when it is one of the correct answers, orange when it is not, so a
-  // partly right multiple choice shows both colours. "Not answered" is one orange word.
+  // partly right multiple choice shows both colours. "Not answered" is one word: orange, or (v3.9) plain where nothing is judged.
   const rightKeys = q.answer as string[];
   const mineEl = mine.length
     ? h('span', null, mine.flatMap((k, i) => [i ? sep : null, h('b', { class: rightKeys.includes(k) ? 'r' : 'w' }, k)]))
-    : h('b', { class: correct ? 'r' : 'w' }, t('result.q.unanswered'));
+    : h('b', { class: notJudged ? 'none' : correct ? 'r' : 'w' }, t('result.q.unanswered'));
   return h('p', { class: 'verdict' },
     h('span', { class: 'vp' }, withEl(who ? t('result.q.mineOf', { name: who }) : t('result.q.mine'), 'a', mineEl)),
     key);
@@ -200,7 +205,7 @@ export function answerReview(q: Question, view: Shown, ans: Answer, correct: boo
     return { body: hs.body, verdict };
   }
   const mine = showMine ? letters(ans) : null;
-  return { body: choiceBody(q, view, mine, who), verdict: choiceVerdict(q, mine, correct, who) };
+  return { body: choiceBody(q, view, mine, who), verdict: choiceVerdict(q, mine, correct, who, notJudged) };
 }
 
 /**
@@ -230,7 +235,7 @@ export function reviewItem(e: ReviewEntry, opts: ReviewOptions): HTMLElement {
   const status = !showMine ? null : e.correct
     ? h('span', { class: 'badge ok' }, t('result.q.correct'))
     : e.unanswered
-      ? h('span', { class: 'badge open' }, t('result.q.notCompleted'))
+      ? h('span', { class: 'badge ' + (e.unchecked ? 'unchecked' : 'open') }, t(e.unchecked ? 'result.q.unchecked' : 'result.q.notCompleted'))
       : h('span', { class: 'badge ng' }, unanswered ? t('result.q.unanswered') : t('result.q.wrong'));
   const source = S.banks.length > 1 ? t('result.q.source', { bank: bankName(q.bank), sheet: q.sheet }) : q.sheet;
   const stats = opts.stats !== undefined ? opts.stats : opts.who ? null : statsLine(q);
@@ -285,7 +290,7 @@ export function reviewItem(e: ReviewEntry, opts: ReviewOptions): HTMLElement {
   };
   draw(cardLang.get(q.id) ?? S.settings.questionLang, false);
 
-  return h('article', { class: 'rv' + (showMine && e.correct ? ' good' : ''), tabindex: '-1', 'aria-label': t('result.q.no', { n: opts.no }) }, paper);
+  return h('article', { class: 'rv' + (showMine && e.correct ? ' good' : showMine && e.unchecked ? ' unchecked' : ''), tabindex: '-1', 'aria-label': t('result.q.no', { n: opts.no }) }, paper);
 }
 
 /** What reviewParts() returns: the three elements in display order, the strip alone, and the jump to one card. */
@@ -360,12 +365,12 @@ const JUMP_GAP = 12;
 
 /**
  * One key of the strip (also used by the records page's jump sheet): right, wrong or (v1.1) not completed - a dash in the
- * neutral orange, never a red cross. The verdict is in the accessible name.
+ * neutral orange, never a red cross; (v3.9) in grey for a practice question that was not checked. The verdict is in the accessible name.
  */
-export function stripKey(r: { correct: boolean; unanswered?: boolean }, i: number, onClick: () => void): HTMLElement {
+export function stripKey(r: { correct: boolean; unanswered?: boolean; unchecked?: boolean }, i: number, onClick: () => void): HTMLElement {
   const open = !r.correct && !!r.unanswered;
-  const verdict = r.correct ? t('result.q.correct') : open ? t('result.q.notCompleted') : t('result.q.wrong');
-  return h('button', { class: r.correct ? 'ok' : open ? 'open' : 'ng', type: 'button', 'aria-label': t('result.strip.item', { n: i + 1, verdict }), onclick: onClick },
+  const verdict = r.correct ? t('result.q.correct') : open ? t(r.unchecked ? 'result.q.unchecked' : 'result.q.notCompleted') : t('result.q.wrong');
+  return h('button', { class: r.correct ? 'ok' : open ? (r.unchecked ? 'open unchecked' : 'open') : 'ng', type: 'button', 'aria-label': t('result.strip.item', { n: i + 1, verdict }), onclick: onClick },
     h('span', { class: 'n' }, i + 1), open ? h('span', { class: 'dash', 'aria-hidden': 'true' }, '–') : svgMark(r.correct));
 }
 
@@ -380,12 +385,14 @@ export function reviewParts(scope: string, rows: readonly ReviewRow[], filter: {
   const total = rows.length;
   const open = rows.filter((r) => !r.correct && r.unanswered).length;
   const wrong = rows.filter((r) => !r.correct && !r.unanswered).length;
+  // v3.9: in a practice the open questions are the ones that were not checked
+  const unchecked = rows.some((r) => r.unchecked);
   const matchesFilter = (r: ReviewRow, f: ReviewFilter): boolean =>
     f === 'all' || (f === 'open' ? !r.correct && !!r.unanswered : !r.correct && !r.unanswered);
   const cards = rows.map((r, i): ListCard => ({ key: String(i), id: 'rv-' + i, render: r.render }));
   const list = reviewList(scope, reanchorAiPanel);
   const segW = h('button', { type: 'button' }, segLabel('result.review.onlyWrong', 'result.review.onlyWrongShort', wrong));
-  const segO = open > 0 ? h('button', { type: 'button' }, segLabel('result.review.onlyOpen', 'result.review.onlyOpenShort', open)) : null;
+  const segO = open > 0 ? h('button', { type: 'button' }, segLabel(unchecked ? 'result.review.onlyUnchecked' : 'result.review.onlyOpen', unchecked ? 'result.review.onlyUncheckedShort' : 'result.review.onlyOpenShort', open)) : null;
   const segA = h('button', { type: 'button' }, segLabel('result.review.all', 'result.review.allShort', total));
   const fill = (): void => {
     // A filter that is not offered (no not-completed questions) falls back to the one that is
@@ -393,7 +400,7 @@ export function reviewParts(scope: string, rows: readonly ReviewRow[], filter: {
     segW.setAttribute('aria-pressed', String(f === 'wrong'));
     segO?.setAttribute('aria-pressed', String(f === 'open'));
     segA.setAttribute('aria-pressed', String(f === 'all'));
-    list.show(cards.filter((_, i) => matchesFilter(rows[i]!, f)), () => h('div', { class: 'allgood' }, t('result.review.allGood')));
+    list.show(cards.filter((_, i) => matchesFilter(rows[i]!, f)), () => h('div', { class: 'allgood' }, open > 0 ? null : emptyArt('allright'), t(open > 0 ? 'result.review.noWrong' : 'result.review.allGood')));
   };
   const setFilter = (f: ReviewFilter): void => {
     if (filter.get() === f) return;
@@ -417,7 +424,7 @@ export function reviewParts(scope: string, rows: readonly ReviewRow[], filter: {
   const unfolded = stripOpen === scope;
   const toggle = h('button', { class: 'strip-toggle', type: 'button', 'aria-expanded': String(unfolded), 'aria-controls': 'rv-strip' },
     h('span', { class: 'strip-sum' }, open > 0
-      ? t('result.strip.summaryOpen', { wrong, open, good: total - wrong - open })
+      ? t(unchecked ? 'result.strip.summaryUnchecked' : 'result.strip.summaryOpen', { wrong, open, good: total - wrong - open })
       : t('result.strip.summary', { wrong, good: total - wrong })),
     miniIcon('chevDown', 'strip-chev'));
   const strip = h('div', { class: 'strip-wrap' + (unfolded ? ' open' : '') }, toggle, keys);

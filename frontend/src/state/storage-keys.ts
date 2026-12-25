@@ -15,6 +15,11 @@ export const paths = {
    * someone else's sign-out (read and removed once at startup)
    */
   pendingLang: 'xexam.pendingLang.v1',
+  /** v3.9, sessionStorage: what was chosen with the keys of the sign-in page (JSON `{theme?, uiLang?, handMode?}`), until somebody signs in in
+   *  this tab (boot.js reads it too) */
+  pendingLook: 'xexam.pendingLook.v1',
+  /** Until v3.9 the hand-written look belonged to the browser ('1' / '0'). Everybody who used it takes it into their account once; then it is removed */
+  legacyHand: 'xexam.handMode',
   /** The sign-in page's "Keep me signed in" tick, per browser ('1' / '0'; ticked when missing) */
   remember: 'xexam.remember',
   /** v3.1: the phone setup guide of this browser: JSON `{dismissed?, skippedInstall?}` (closed card, skipped install step) */
@@ -25,6 +30,8 @@ export const paths = {
 export const sessionKey = (userId: number): string => `xexam.u${userId}.session.v1`;
 /** v3.8: what the server still has to hear about other unfinished sessions of one user (session-storage.ts `SyncExtras`) */
 export const syncKey = (userId: number): string => `xexam.u${userId}.sync.v1`;
+/** v3.9: what was chosen for the newest record that this browser saved (state/last-choice.ts) */
+export const choiceKey = (userId: number): string => `xexam.u${userId}.choice.v1`;
 /** v3.5: finished exams / practices of one user that still have to be sent (unsent-results.ts) */
 export const unsentKey = (userId: number): string => `xexam.u${userId}.unsent.v1`;
 /** Whether the answer sheet of the practice / exam page is expanded on phones (QZ-5): per user and browser */

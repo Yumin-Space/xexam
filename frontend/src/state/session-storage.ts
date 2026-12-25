@@ -5,6 +5,7 @@
 // state it holds what state/saved-sync.ts needs to bring the two together (`SavedCopy`); older versions ignore those members.
 import type { AttemptKind, Bank, Mode, Question } from '../types/api.ts';
 import { kindOf } from '../domain/attempt.ts';
+import { isSheetKey, recordSheets, type Choice } from '../domain/choice.ts';
 import { readTimedFields, writeTimedFields, UNTIMED, type TimedFields } from '../domain/exam-timer.ts';
 import { stateOf, type Answer } from '../domain/grading.ts';
 import type { Lang } from '../domain/language.ts';
@@ -28,6 +29,8 @@ export interface SavedSession {
   elapsed: number;
   mode: Mode;
   sheets: string[];
+  /** v3.9: what was chosen for it; null = not known (an older save; earlier questions again that were begun on another device) */
+  choice: Choice | null;
   /** How many of the saved questions are no longer in the question bank */
   dropped: number;
   /** v0.6.5: exam or practice (a save from before v0.6.5 is an exam) */
@@ -53,6 +56,8 @@ export interface SessionToSave {
   elapsedSeconds: number;
   mode: Mode;
   sheets: string[];
+  /** v3.9 */
+  choice?: Choice | null;
   kind: AttemptKind;
   checked: Set<string>;
   key: string;
@@ -82,7 +87,8 @@ export function stateFrom(se: SessionToSave): SavedState {
   for (const [id, a] of Object.entries(se.answers)) if (Array.isArray(a)) answers[id] = a;
   return {
     v: 1, ids: se.qs.map((q) => q.id), answers, flags: [...se.flags],
-    idx: se.idx, elapsed: Math.floor(se.elapsedSeconds), mode: se.mode, sheets: se.sheets,
+    idx: se.idx, elapsed: Math.floor(se.elapsedSeconds), mode: se.mode, sheets: se.choice ? [...se.choice.sheets] : se.sheets,
+    ...(se.choice ? { pick: { n: se.choice.n, weak: se.choice.weak } } : {}),
     // v0.6.5 (a missing kind reads back as an exam)
     kind: se.kind, checked: se.kind === 'practice' ? [...se.checked] : [],
     // v0.9
@@ -286,6 +292,14 @@ export function loadSaved(bank: Bank | null): SavedSession | null {
   }
 }
 
+/** The choice of a saved session. The server does not keep how many were wanted: then as many as it has, except for earlier questions again */
+function choiceIn(d: Record<string, unknown>, keys: string[], mode: Mode, asked: number): Choice | null {
+  if (!keys.length) return null;
+  const p = isObj(d.pick) && typeof d.pick.n === 'number' && d.pick.n >= 1 ? d.pick : null;
+  if (p) return { sheets: keys, n: Math.trunc(p.n as number), weak: p.weak === true };
+  return mode === 'retry' ? null : { sheets: keys, n: asked, weak: mode === 'weak' };
+}
+
 /** The questions of a bank by id (kept while the same list is in memory: several unfinished sessions are read per drawing) */
 const byIdOf = new WeakMap<readonly Question[], Map<string, Question>>();
 
@@ -323,6 +337,11 @@ export function readState(d: unknown, bank: Bank | null): SavedSession | null {
     return !!cq && stateOf(cq, answers[cq.id]) > 0;
   }));
 
+  const mode = typeof d.mode === 'string' && MODES.includes(d.mode) ? (d.mode as Mode) : 'all';
+  const sheets = Array.isArray(d.sheets) ? d.sheets.filter((s): s is string => typeof s === 'string') : [];
+  const chosen = sheets.filter(isSheetKey);
+  const choice = choiceIn(d, chosen, mode, (d.ids as unknown[]).length);
+
   return {
     ...nameOf(d),
     qs, answers, answered,
@@ -330,8 +349,9 @@ export function readState(d: unknown, bank: Bank | null): SavedSession | null {
     // (by question: skipped ones before it do not move the place)
     idx: Math.min((d.ids as unknown[]).slice(0, Math.max(0, num(d.idx))).filter((id) => typeof id === 'string' && all.has(id)).length, qs.length - 1),
     elapsed: Math.max(0, num(d.elapsed)),
-    mode: typeof d.mode === 'string' && MODES.includes(d.mode) ? (d.mode as Mode) : 'all',
-    sheets: Array.isArray(d.sheets) ? d.sheets.filter((s): s is string => typeof s === 'string') : [],
+    mode,
+    sheets: chosen.length ? recordSheets(mode, qs, choice) : sheets,
+    choice,
     dropped: (d.ids as unknown[]).length - qs.length,
     kind,
     checked,

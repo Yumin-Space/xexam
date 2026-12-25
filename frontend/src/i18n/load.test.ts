@@ -159,8 +159,12 @@ test('the pages that can be drawn before the texts are there use start texts onl
   const early = main.slice(main.indexOf('function draw(): void {'), main.indexOf('// v3.1: the notification gate replaces everything'));
   assert.ok(early.length > 1000, 'the part of draw() before the gate');
   const buttons = main.slice(main.indexOf('function againButtons'), main.indexOf('// v3.8: the pages only administrators open'));
+  // the two keys of the top bar are on the sign-in page too
+  const shell = read('components/shell.ts');
+  const keys = shell.slice(shell.indexOf('function themeLabelOf'), shell.indexOf('/** Redraws the top bar'));
+  assert.ok(keys.includes('export function themeButton') && keys.includes('export function handButton'), 'the Aa and the light / dark key');
   const missing: string[] = [];
-  for (const [name, src] of [['main.ts', early + buttons], ['pages/auth.ts', read('pages/auth.ts')], ['components/github-line.ts', read('components/github-line.ts')], ['components/fields.ts', read('components/fields.ts')]] as const) {
+  for (const [name, src] of [['main.ts', early + buttons], ['components/shell.ts', keys], ['pages/auth.ts', read('pages/auth.ts')], ['components/github-line.ts', read('components/github-line.ts')], ['components/fields.ts', read('components/fields.ts')]] as const) {
     for (const [, key] of src.matchAll(/'([a-z]\w*(?:\.\w+)+)'/g)) if (key && key in all.en && !isStartKey(key)) missing.push(`${name}: ${key}`);
   }
   assert.deepEqual(missing, []);

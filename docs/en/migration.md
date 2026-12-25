@@ -4,6 +4,7 @@
 
 > This document covers every upgrade path, newest first. From v0.8 → v0.9 on, each section has the name of its entry (for example **v3.0 → v3.1**); the older ones are numbered:
 >
+> - **v3.8 → v3.9**: `docker compose pull` and `docker compose up -d` for the three images, together. The main database moves to schema 16 on start after the copy `backups/xexam-schema15-<date-time>.db` (one new table for the study days); the AI database stays at schema 12. No new variable, no `docker-compose.yml` or Nginx change. The hand-written or normal text of each browser becomes a setting of the account. Rolling back to v3.8 needs no restore.
 > - **v3.7 → v3.8**: `docker compose pull` and `docker compose up -d` for the three images, together. The main database moves to schema 15 and the AI database to schema 12 on start, each after its own copy (`backups/xexam-schema14-<date-time>.db`, `backups/xexam-ai-schema11-<date-time>.db`). No new variable, no `docker-compose.yml` change. The first start can take minutes with a big database. Rolling back to v3.7: the main database needs no restore, the AI database needs its copy or two lines of SQL.
 > - **v3.6 → v3.7**: `docker compose pull` and `docker compose up -d` for the three images. The main database moves to schema 14 on start after the copy `backups/xexam-schema13-<date-time>.db` (one new table for pictures); the AI database stays at schema 11. No new variable, no `docker-compose.yml` change. A reverse proxy of your own in front of Xexam should allow uploads of 80 MB. Rolling back to v3.6 needs no restore.
 > - **v3.5 → v3.6**: `docker compose pull` and `docker compose up -d` for the three images, nothing else. No schema change (main schema 13, AI schema 11), no new variable, no `docker-compose.yml` or Nginx change. Rolling back to v3.5 needs no restore.
@@ -40,6 +41,28 @@
 > **Going straight to v1.0 from an older version** applies every step of the sections below in one go with the current images: one backup named after the schema the database had, then the migration to the current schema (6 for the main database, 4 for the AI database). The sections below are written for the version they lead to, so where one says schema 5, v1.0 ends at schema 6, the log says `Upgraded the database to schema 6`, `/api/info` shows `1.0` and ai-service creates its database at schema 4.
 >
 > **Every upgrade from v0.6 or older retires all your questions.** Since v0.7 only the six-column Excel layout can be imported, and every start retires the questions that were imported from the three- and four-column layouts of earlier versions; every question of v0.6 and older is in one of those. The banks, the study records and the statistics stay. Prepare a six-column version of each workbook before you upgrade (section 12 of [usage.md](usage.md)), and update each bank with it afterwards (section 2.4).
+
+## v3.8 → v3.9
+
+### What changes
+
+- **The main database** moves from schema 15 to **schema 16** on start, after its own copy (`/data/backups/xexam-schema15-<date-time>.db`): one new table, `study_days`; no existing row changes. **The AI database** stays at schema 12. Details: section 6.27 of [database.md](database.md).
+- **The look belongs to the account**: hand-written or normal text (**Aa**) is now a setting like the theme, the same on every device. What a browser had chosen before moves to the account once, when that person first opens Xexam in it after the upgrade; when several people use one browser, this holds for each of them. If somebody chose differently in two browsers, the first one they open decides. Who never pressed **Aa** keeps the hand-written look.
+- **Home, Study records and the wrong-answer notebook look different**, and the notebook has its own entry in the menu. Nothing has to be set up. The study days of the past are filled from the records that are still kept (the newest 500 per person); older days cannot be brought back.
+- **"Today" on Home is the day of the server.** The study records carry the server's time, so check `TZ` when the server runs in another time zone than the people who use it (section 3.1 of [deployment.md](deployment.md)).
+- **Scripts that call the API** keep working. `GET` and `POST /api/settings` have the new key `handMode` and end with `stored`; `GET /api/auth/state` has `now`; `GET /api/records` has `days` ([api.md](api.md)).
+
+### Upgrade
+
+Keep free disk space of about the size of the main database, for the backup copy. `docker compose pull`, then `docker compose up -d`; upgrade the three images together. `docker-compose.yml`, `.env` and the data volumes stay as they are. The backend log says `Upgraded the database to schema 16. A copy of the previous version was saved first: /data/backups/xexam-schema15-….db …`. A page of v3.8 that is still open says **A new version of Xexam is ready.** with a reload button.
+
+### Check
+
+The app menu shows **Xexam v3.9** and the entry **Wrong answers**. Press **Aa** on one device and open Xexam on another one with the same account: it has the same look.
+
+### Going back to v3.8
+
+Change `:latest` to `:v3.8` for the three images and run `docker compose up -d`. **No restore is needed.** v3.8 opens the main database as it is and ignores the study days; the days of the records it saves are added at the next start of v3.9 (section 6.28 of [database.md](database.md)). It also ignores the look stored in the account: every browser starts hand-written again and keeps its own choice, as before. The stored one counts again after the next upgrade. To go back further, continue with the next section.
 
 ## v3.7 → v3.8
 

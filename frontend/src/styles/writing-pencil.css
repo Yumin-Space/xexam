@@ -1,0 +1,97 @@
+/* What stands where the AI is thinking or writing (v3.9, components/writing-pencil.ts), and the start screen of index.html (plain markup with
+   the same classes; the Content-Security-Policy allows no inline style there). In the hand-written look (html[data-hand], set by src/boot.js
+   before anything is painted) a pencil writes a wavy line, in the ink and the one grey of the other drawings (art/ink.css). The system look
+   keeps its plain signs. Only transform, opacity and the dash offset move. */
+
+/* ---------- One row: the pencil and its line, then what is going on ---------- */
+.wp { display: inline-flex; align-items: center; gap: 8px; min-height: 26px; max-width: 100%; vertical-align: top; }
+html[data-hand] .wp { color: var(--ink2); font-size: 14.5px; line-height: 1.4; }
+.wp-text { min-width: 0; }
+.wp-draw { position: relative; flex: none; width: 122px; height: 26px; }
+.wp-wave { position: absolute; left: 0; bottom: 1px; width: 96px; height: 8px; overflow: visible; }
+.wp-wave path {
+  fill: none; stroke: var(--a-ink); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round;
+  stroke-dasharray: 100 100; animation: wp-line 1.6s linear var(--wp-at, 0s) infinite;
+}
+/* The pencil's tip (3, 21 of its 32 x 24 box) stands on the line */
+.wp-pen { position: absolute; left: -2px; bottom: 2px; width: 28px; height: 21px; overflow: visible; animation: wp-write 1.6s linear var(--wp-at, 0s) infinite; }
+.wp-pen path { fill: none; stroke: var(--a-ink); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.wp-pen .wp-shade { fill: var(--a-wash); stroke: none; }
+
+/* The line is written, stays while the pencil goes back, and clears from its start */
+@keyframes wp-line { 0% { stroke-dashoffset: 100; } 62%, 72% { stroke-dashoffset: 0; } 100% { stroke-dashoffset: -100; } }
+/* Up and down with the waves of the line (one every 24 px), then back through the air */
+@keyframes wp-write {
+  0% { transform: translate(0, 0); }
+  4% { transform: translate(6px, -2px); }
+  12% { transform: translate(18px, 2px); }
+  19% { transform: translate(30px, -2px); }
+  27% { transform: translate(42px, 2px); }
+  35% { transform: translate(54px, -2px); }
+  43% { transform: translate(66px, 2px); }
+  50% { transform: translate(78px, -2px); }
+  58% { transform: translate(90px, 2px); }
+  62% { transform: translate(95px, 0); }
+  80% { transform: translate(48px, -5px); }
+  100% { transform: translate(0, 0); }
+}
+
+/* ---------- The empty page of an answer, as high as three lines of text: the pencil's line and two ruled ones ---------- */
+.wp-page { position: relative; height: 78px; }
+.wp-page .wp-first { margin: 0; height: 26px; }
+.wp-rule { position: absolute; left: 0; width: 100%; height: 4px; }
+.wp-rule path { fill: none; stroke: var(--line); stroke-width: 1.2; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.wp-r2 { top: 50px; }
+.wp-r3 { top: 76px; width: 64%; }
+/* The system look: a turning icon and the words */
+.wp-page .wp-plain { display: flex; align-items: center; gap: 8px; height: auto; color: var(--ink); font-size: 14px; font-weight: 600; }
+.wp-turn { flex: none; width: 14px; height: 14px; animation: wp-turn 1s linear infinite; }
+@keyframes wp-turn { to { transform: rotate(360deg); } }
+
+/* ---------- The hand-written look: a small pencil after the last word while an answer is written (.wp-on), and its end (.wp-off) ---------- */
+:root {
+  --wp-tail: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.6 14.4 3 10.2 11.2 2q.8-.7 1.6 0l1.2 1.2q.7.8 0 1.6L5.8 13ZM3 10.2 5.8 13M9.6 3.6l2.8 2.8'/%3E%3C/svg%3E");
+}
+html[data-hand] .ai-md:is(.wp-on, .wp-off) > p:last-child::after,
+html[data-hand] .ai-md:is(.wp-on, .wp-off) > :is(ul, ol):last-child > li:last-child:not(:has(> :is(ul, ol, p, pre, blockquote)))::after,
+html[data-hand] .ai-md:is(.wp-on, .wp-off) > :is(ul, ol):last-child > li:last-child > :is(ul, ol):last-child > li:last-child:not(:has(> :is(ul, ol, p, pre, blockquote)))::after,
+html[data-hand] .ai-md:is(.wp-on, .wp-off):has(> :is(pre, blockquote, .ai-tbl):last-child)::after {
+  content: ""; display: inline-block; width: 16px; height: 16px; margin: 0 0 -1px 5px; background: var(--a-ink); pointer-events: none;
+  -webkit-mask: var(--wp-tail) center / contain no-repeat; mask: var(--wp-tail) center / contain no-repeat;
+  transform-origin: 10% 90%; animation: wp-scribble .7s ease-in-out infinite alternate;
+}
+html[data-hand] .ai-md.wp-off > p:last-child::after,
+html[data-hand] .ai-md.wp-off > :is(ul, ol):last-child > li:last-child:not(:has(> :is(ul, ol, p, pre, blockquote)))::after,
+html[data-hand] .ai-md.wp-off > :is(ul, ol):last-child > li:last-child > :is(ul, ol):last-child > li:last-child:not(:has(> :is(ul, ol, p, pre, blockquote)))::after,
+html[data-hand] .ai-md.wp-off:has(> :is(pre, blockquote, .ai-tbl):last-child)::after { animation: wp-out .2s ease both; }
+/* AI Chat: the line under the answer says "Writing…" in the system look; here the pencil says it, the line keeps its room and is only read aloud */
+html[data-hand] .ai-foot.wp-said { opacity: 0; font-family: system-ui, sans-serif; user-select: none; }
+/* The dot of a closed panel on the smallest phones (ai-panel.css) */
+html[data-hand] .aip-dot { background: var(--a-ink); }
+/* A model that thinks aloud (the live reasoning block of AI Chat): the same small pencil before its words */
+html[data-hand] .ai-rs[data-live="true"] .ai-rs-label::before {
+  content: ""; display: inline-block; width: 14px; height: 14px; margin: 0 6px -2px 2px; background: var(--a-ink);
+  -webkit-mask: var(--wp-tail) center / contain no-repeat; mask: var(--wp-tail) center / contain no-repeat;
+  transform-origin: 10% 90%; animation: wp-scribble .7s ease-in-out infinite alternate;
+}
+@keyframes wp-scribble { from { transform: translate(0, 0) rotate(-5deg); } to { transform: translate(2px, -1px) rotate(7deg); } }
+@keyframes wp-out { from { opacity: 1; } to { opacity: 0; } }
+
+/* ---------- The start screen (index.html): only when the script takes a moment ---------- */
+/* .boot-bar is the thin moving bar of the system look (main.css). In the hand-written look the pencil stands there, in the middle under the
+   name: in the middle of the room the atom of the waiting page fills afterwards (art/ink.css, .solo-art), so nothing jumps */
+.boot-bar > svg { display: none; }
+html[data-hand] .solo > .boot-bar { width: 122px; max-width: none; height: 26px; margin: 53px auto 0; overflow: visible; border-radius: 0; background: none; }
+html[data-hand] .solo > .boot-bar::before { content: none; }
+html[data-hand] .boot-bar > svg { display: block; }
+
+@media (prefers-reduced-motion: reduce) {
+  .wp-wave path, .wp-pen, .wp-turn { animation: none; }
+  .wp-pen { transform: translate(95px, 0); }
+  .ai-md.wp-on::after, .ai-md.wp-on *::after, .ai-rs[data-live="true"] .ai-rs-label::before { animation: none !important; }
+  .ai-md.wp-off::after, .ai-md.wp-off *::after { animation-duration: 1ms !important; }
+}
+@media (forced-colors: active) {
+  .wp-wave path, .wp-pen path:not(.wp-shade) { stroke: CanvasText; }
+  .ai-md:is(.wp-on, .wp-off)::after, .ai-md:is(.wp-on, .wp-off) *::after { forced-color-adjust: none; background: CanvasText; }
+}

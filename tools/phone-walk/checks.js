@@ -83,9 +83,11 @@
       const k = sticksOut(e);
       if (k && !k.closest('table')) out.offenders.push('scrolls sideways: ' + sel(e) + ' ' + e.scrollWidth + '>' + e.clientWidth + ' (' + sel(k) + ')');
     }
-    // anything that sticks out of the right edge of the viewport (and is not inside a scroller)
+    // anything that sticks out of the right edge of the viewport (and is not inside a scroller). The strokes of a decorative drawing may
+    // run over the edge of the screen (v3.9: the stars round the sign-in card); its own box is measured like every other
     for (const e of document.querySelectorAll('body *')) {
       if (out.offenders.length > 8) break;
+      if (e.ownerSVGElement && e.ownerSVGElement.getAttribute('aria-hidden') === 'true') continue;
       const r = e.getBoundingClientRect();
       if (r.width === 0 || r.right <= out.vw + 1) continue;
       let scroller = false;
@@ -212,7 +214,9 @@
       }
       // v3.1 (owner): the icons of a User management row stay on one line on phones and share it evenly (44 px tall, at
       // least 34 px wide; a locked user's nine icons with the notification plane are 34.5 px wide at 360 px; narrower, two even lines)
-      const minW = e.closest('.us-icons') ? 33.5 : 43.5;
+      // v3.9: the points of the trend chart in Study records share its whole width: a strip of at least 24 px per result, as high as the
+      // chart (a tap beside one picks the result next to it, and every result is a full row in the list below)
+      const minW = e.closest('.us-icons') ? 33.5 : e.closest('.tr-pts') ? 23.5 : 43.5;
       if (touch && hs && (hs.w < minW || hs.h < 43.5)) {
         res.small.push(sel(e) + ' "' + label(e) + '" hit ' + Math.round(hs.w) + 'x' + Math.round(hs.h) + ' box ' + Math.round(r.width) + 'x' + Math.round(r.height) + ' [' + hs.by + ']');
       }

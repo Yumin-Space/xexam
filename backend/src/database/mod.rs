@@ -10,7 +10,7 @@
 //!
 //! File layout:
 //! - `journal`          journal mode (WAL by default, the DELETE opt-out) and the checkpoint run at shutdown
-//! - `schema`           table schema text (the v1 text as history, the v2 .. v10 additions, the v11 rebuilds)
+//! - `schema`           table schema text (the v1 text as history, the v2 .. v10 additions, the v11 rebuilds, the later additions)
 //! - `store`            the `Store` itself: open (+ schema v2 migration), question banks, import, study records, settings
 //! - `legacy_progress`  reading and item-by-item conversion of the old progress.json (Python `int()` / truthiness semantics)
 //! - `timefmt`          local time `%Y-%m-%d %H:%M` and a replaceable `Clock`

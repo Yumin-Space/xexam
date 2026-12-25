@@ -1,12 +1,14 @@
 /* Settings page: theme cards with previews, the interface language as a segmented control, the auto-advance switch
    row, reset. Colour tokens only (see main.css), so the page looks right in the light and the dark theme. */
 
-.page-settings { max-width: var(--page-narrow, 880px); margin-inline: auto; }
+.page-settings { max-width: var(--page-narrow, 1080px); margin-inline: auto; }
 .page-settings .page-acts { min-height: 1.7em; align-items: center; }
 .set-status { font-size: 13.5px; color: var(--ink3); }
 
 .set-sec h2 { margin-bottom: 4px; }
+html[data-hand] .page-settings h2 { font-family: var(--hand); }
 .set-sechead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; }
+.set-sechead .saved-note:empty { align-self: start; } /* v3.9: an empty note has no baseline and made the row 1 to 3 px higher, by the face of the title */
 :is(.set-sechead, .set-themeseg, .set-themeseg-def) + .set-cards, .set-sechead + :is(.set-themeseg, .set-switch, .set-reset) { margin-top: 12px; }
 .set-desc { margin-bottom: 16px; max-width: 46em; font-size: 14px; color: var(--ink3); }
 .set-note + .set-switch { margin-top: 8px; }
@@ -149,12 +151,6 @@
 /* ---------- v2.6: the language section holds two groups (interface language, default question language) ---------- */
 .set-sub { margin: 16px 0 8px; font-size: 14.5px; font-weight: 600; color: var(--ink); }
 .set-sechead + .set-desc + .set-sub { margin-top: 4px; }
-
-/* v2.6 preview: Settings › Text — each card names itself in its own face */
-.set-text-normal { font-family: inherit; }
-.set-text-hand { font-family: 'Xexam Hand Latin', var(--en); font-size: 1.08em; }
-html:lang(zh-CN) .set-text-hand { font-family: 'Xexam Hand', var(--zh); }
-html:lang(ja) .set-text-hand { font-family: 'Xexam Hand', var(--jp); }
 
 /* ---------- v3.1: Notifications, Install as an app, Signed-in devices ---------- */
 .set-dev-state { margin: 12px 0 0; font-size: 14px; line-height: 1.6; color: var(--ink2); overflow-wrap: anywhere; }

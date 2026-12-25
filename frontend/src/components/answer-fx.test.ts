@@ -37,7 +37,16 @@ test('ending an effect early cancels its timers, sounds and buzz', () => {
   // the claw timeline uses the layer's timers only
   const claws = fx.slice(fx.indexOf('function claws('), fx.indexOf('export function answerFx'));
   assert.doesNotMatch(claws, /window\.setTimeout/);
-  assert.match(claws, /layer\(3000\)/);
+  assert.match(claws, /layer\(CLAW_MS, CLAW_FADE_MS\)/);
+});
+
+test('the claw marks leave the explanation soon, but not before their last sound is over (v3.9)', () => {
+  const fx = src('./answer-fx.ts');
+  const num = (name: string): number => Number(new RegExp(`const ${name} = (\\d+);`).exec(fx)?.[1]);
+  assert.ok(num('CLAW_MS') <= 2000);
+  // the buzzer starts at T2 + 0.18 s and lasts 0.63 s
+  const t2 = Number(/T2 = ([\d.]+);/.exec(fx)?.[1]);
+  assert.ok(num('CLAW_MS') - num('CLAW_FADE_MS') >= (t2 + 0.18 + 0.63) * 1000);
 });
 
 test('the effects work under the CSP: a stylesheet file, data: images, no CSS filter on the moving layer', () => {

@@ -955,7 +955,7 @@ fn records_list_detail_and_deletes() {
         "no statistics for it"
     );
     let recs = s.records(ADMIN).expect("records");
-    assert_eq!(keys(&recs), ["records", "retention"]);
+    assert_eq!(keys(&recs), ["records", "retention", "days"]);
     assert_eq!(recs["retention"], 500);
     let r = &recs["records"][0];
     assert_eq!(
@@ -1176,6 +1176,37 @@ fn settings_answer_fx_default_set_reset_and_validation() {
 }
 
 #[test]
+fn settings_hand_mode_is_kept_per_account() {
+    let dir = tmp();
+    let s = open_fixed(&dir.path().join("x.db"));
+    let got = s.settings(ADMIN).expect("s");
+    assert_eq!(
+        (got["handMode"].clone(), got["stored"].clone()),
+        (json!(true), json!([]))
+    );
+    // a value that is the default is stored too: the person chose it
+    for on in [true, false] {
+        let got = s
+            .update_settings(ADMIN, &[("handMode".into(), json!(on))])
+            .expect("update");
+        assert_eq!(
+            (got["handMode"].clone(), got["stored"].clone()),
+            (json!(on), json!(["handMode"]))
+        );
+    }
+    assert!(s
+        .update_settings(ADMIN, &[("handMode".into(), json!("off"))])
+        .is_err());
+    assert_eq!(s.settings(ADMIN).expect("s")["handMode"], false);
+    // the default is stored after a reset too, so nothing chosen before a sign-in takes its place
+    let got = s.reset_settings(ADMIN).expect("reset");
+    assert_eq!(
+        (got["handMode"].clone(), got["stored"].clone()),
+        (json!(true), json!(["theme", "uiLang", "handMode"]))
+    );
+}
+
+#[test]
 fn settings_push_and_tz_defaults_validation_and_reset() {
     let dir = tmp();
     let db = dir.path().join("x.db");
@@ -1236,7 +1267,7 @@ fn settings_defaults_update_invalid_and_reset() {
     let dir = tmp();
     let db = dir.path().join("x.db");
     let s = open_fixed(&db);
-    let defaults = json!({"theme": "system", "uiLang": "en", "autoAdvance": false, "questionLang": "en", "answerFx": true, "push": true, "tz": "auto", "uiLangSet": false});
+    let defaults = json!({"theme": "system", "uiLang": "en", "autoAdvance": false, "questionLang": "en", "answerFx": true, "push": true, "tz": "auto", "handMode": true, "uiLangSet": false, "stored": []});
     let got = s.settings(ADMIN).expect("settings");
     assert_eq!(got, defaults);
     assert_eq!(
@@ -1249,7 +1280,9 @@ fn settings_defaults_update_invalid_and_reset() {
             "answerFx",
             "push",
             "tz",
-            "uiLangSet"
+            "handMode",
+            "uiLangSet",
+            "stored"
         ]
     );
     let got = s
@@ -1273,12 +1306,14 @@ fn settings_defaults_update_invalid_and_reset() {
             "answerFx",
             "push",
             "tz",
-            "uiLangSet"
+            "handMode",
+            "uiLangSet",
+            "stored"
         ]
     );
     assert_eq!(
         got,
-        json!({"theme": "dark", "uiLang": "ja", "autoAdvance": true, "questionLang": "zh", "answerFx": true, "push": true, "tz": "auto", "uiLangSet": true})
+        json!({"theme": "dark", "uiLang": "ja", "autoAdvance": true, "questionLang": "zh", "answerFx": true, "push": true, "tz": "auto", "handMode": true, "uiLangSet": true, "stored": ["theme", "uiLang", "autoAdvance", "questionLang"]})
     );
     // one invalid pair: nothing written (v0.6: settings are per user, in user_settings)
     let before = rows(&raw(&db), "SELECT * FROM user_settings ORDER BY key");
@@ -1305,14 +1340,19 @@ fn settings_defaults_update_invalid_and_reset() {
     assert_eq!(s.settings(ADMIN).expect("s")["theme"], "system");
     assert_eq!(s.settings(ADMIN).expect("s")["uiLang"], "en");
     assert_eq!(s.settings(ADMIN).expect("s")["uiLangSet"], false);
+    assert_eq!(
+        s.settings(ADMIN).expect("s")["stored"],
+        json!(["autoAdvance", "questionLang"]),
+        "a value that is not valid is none"
+    );
     // survives a restart
     drop(s);
     let s = open_fixed(&db);
     assert_eq!(s.settings(ADMIN).expect("s")["autoAdvance"], true);
-    // reset keeps questionLang, and stores the default language: the person chose it
+    // reset keeps questionLang, and stores the default theme, language and look: the person chose them
     assert_eq!(
         s.reset_settings(ADMIN).expect("reset"),
-        json!({"theme": "system", "uiLang": "en", "autoAdvance": false, "questionLang": "zh", "answerFx": true, "push": true, "tz": "auto", "uiLangSet": true})
+        json!({"theme": "system", "uiLang": "en", "autoAdvance": false, "questionLang": "zh", "answerFx": true, "push": true, "tz": "auto", "handMode": true, "uiLangSet": true, "stored": ["theme", "uiLang", "questionLang", "handMode"]})
     );
     assert_eq!(
         rows(
@@ -1320,7 +1360,9 @@ fn settings_defaults_update_invalid_and_reset() {
             "SELECT key, value FROM user_settings ORDER BY key"
         ),
         vec![
+            vec![Sql::Text("handMode".into()), Sql::Text("true".into())],
             vec![Sql::Text("questionLang".into()), Sql::Text("\"zh\"".into())],
+            vec![Sql::Text("theme".into()), Sql::Text("\"system\"".into())],
             vec![Sql::Text("uiLang".into()), Sql::Text("\"en\"".into())]
         ]
     );
@@ -1742,7 +1784,7 @@ async fn api_records_attempt_answers_and_query_parsing() {
     let r = get(&a.app, "/api/records").await;
     assert_eq!(r.status, 200);
     let j = r.json();
-    assert_eq!(keys(&j), ["records", "retention"]);
+    assert_eq!(keys(&j), ["records", "retention", "days"]);
     assert_eq!(j["retention"], 500);
     assert_eq!(
         j["records"][0],
@@ -1901,7 +1943,7 @@ async fn api_records_attempt_answers_and_query_parsing() {
     let r = post_json(&a.app, "/api/records/delete", r#"{"id": 1}"#).await;
     assert_eq!(r.status, 200, "{}", r.text());
     let j = r.json();
-    assert_eq!(keys(&j), ["records", "retention", "progress"]);
+    assert_eq!(keys(&j), ["records", "retention", "days", "progress"]);
     assert_eq!(j["records"].as_array().map(Vec::len), Some(1));
     assert_eq!(j["records"][0]["id"], 2);
     assert_eq!(j["retention"], 500);
@@ -1929,13 +1971,13 @@ async fn api_settings_roundtrip_validation_reset_and_restart() {
     let dir = tmp();
     let db = dir.path().join("xexam.db");
     let a = real_app_at(&db);
-    let defaults = r#"{"theme": "system", "uiLang": "en", "autoAdvance": false, "questionLang": "en", "answerFx": true, "push": true, "tz": "auto", "uiLangSet": false}"#;
+    let defaults = r#"{"theme": "system", "uiLang": "en", "autoAdvance": false, "questionLang": "en", "answerFx": true, "push": true, "tz": "auto", "handMode": true, "uiLangSet": false, "stored": []}"#;
     let r = get(&a.app, "/api/settings").await;
     assert_eq!((r.status, r.text().as_str()), (StatusCode::OK, defaults));
     let r = post_json(&a.app, "/api/settings", r#"{"theme": "dark"}"#).await;
     assert_eq!(
         r.text(),
-        r#"{"theme": "dark", "uiLang": "en", "autoAdvance": false, "questionLang": "en", "answerFx": true, "push": true, "tz": "auto", "uiLangSet": false}"#
+        r#"{"theme": "dark", "uiLang": "en", "autoAdvance": false, "questionLang": "en", "answerFx": true, "push": true, "tz": "auto", "handMode": true, "uiLangSet": false, "stored": ["theme"]}"#
     );
     let r = post_json(
         &a.app,
@@ -1945,7 +1987,7 @@ async fn api_settings_roundtrip_validation_reset_and_restart() {
     .await;
     assert_eq!(
         r.text(),
-        r#"{"theme": "dark", "uiLang": "zh", "autoAdvance": true, "questionLang": "en", "answerFx": true, "push": true, "tz": "auto", "uiLangSet": true}"#
+        r#"{"theme": "dark", "uiLang": "zh", "autoAdvance": true, "questionLang": "en", "answerFx": true, "push": true, "tz": "auto", "handMode": true, "uiLangSet": true, "stored": ["theme", "uiLang", "autoAdvance", "questionLang"]}"#
     );
     let r = post_json(&a.app, "/api/settings", "{}").await;
     assert_eq!(r.status, 200, "an empty update just answers the settings");
@@ -1965,6 +2007,8 @@ async fn api_settings_roundtrip_validation_reset_and_restart() {
         r#"{"theme": "light", "uiLang": "xx"}"#,
         r#"{"push": "true"}"#,
         r#"{"push": null}"#,
+        r#"{"handMode": "true"}"#,
+        r#"{"handMode": 1}"#,
         r#"{"tz": "Mars/Phobos"}"#,
         r#"{"tz": "../x"}"#,
         r#"{"tz": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#,
@@ -1982,7 +2026,7 @@ async fn api_settings_roundtrip_validation_reset_and_restart() {
     let a = real_app_at(&db);
     assert_eq!(
         get(&a.app, "/api/settings").await.text(),
-        r#"{"theme": "dark", "uiLang": "zh", "autoAdvance": true, "questionLang": "en", "answerFx": true, "push": true, "tz": "auto", "uiLangSet": true}"#
+        r#"{"theme": "dark", "uiLang": "zh", "autoAdvance": true, "questionLang": "en", "answerFx": true, "push": true, "tz": "auto", "handMode": true, "uiLangSet": true, "stored": ["theme", "uiLang", "autoAdvance", "questionLang"]}"#
     );
     let r = post_raw(
         &a.app,
@@ -1995,7 +2039,7 @@ async fn api_settings_roundtrip_validation_reset_and_restart() {
         (r.status, r.text().as_str()),
         (
             StatusCode::OK,
-            r#"{"theme": "system", "uiLang": "en", "autoAdvance": false, "questionLang": "en", "answerFx": true, "push": true, "tz": "auto", "uiLangSet": true}"#
+            r#"{"theme": "system", "uiLang": "en", "autoAdvance": false, "questionLang": "en", "answerFx": true, "push": true, "tz": "auto", "handMode": true, "uiLangSet": true, "stored": ["theme", "uiLang", "questionLang", "handMode"]}"#
         )
     );
     let r = post_json(&a.app, "/api/settings/reset", "{}").await;

@@ -5,12 +5,14 @@
   W-V35-GAP-1  records, ai-settings, profile, logs, banks, home (admin)
                                 the space under the page head with a button (Study records) and under the connection line of AI
                                 settings is at least 8 px; the time zone list, the log filters and the category name field
-                                have at least 6 px inner padding; Home's paper plane is not drawn or at least 50 px wide
+                                have at least 6 px inner padding; the drawing on Home's big tile is not drawn or at least 50 px wide
   W-V35-QZ-1   quiz (riley)     a practice of 51 questions, jumped to a late one. Phones: the closed answer-sheet drawer is not
                                 laid out; on opening, its body shows at once and the current tile is inside it. From 768 px on:
                                 the progress line ends with the answer-sheet card
-  W-V35-LAND-1 study (lee)      844x390: the line that says why a start button is grey (nothing ticked: both buttons; two banks
-                                ticked: Start exam) is not cut, has its own line above the buttons and lies inside the bar
+  W-V35-LAND-1 study            844x390: why a start button is grey. Nothing ticked, v3.9: somebody with a record (lee) has "Same as last
+                                time" there, whole and beside the two grey buttons, the reason stays for screen readers; somebody without
+                                one reads the reason beside the buttons, not cut. Two banks ticked (Start exam is grey): the reason has its
+                                own line above the buttons, is not cut and lies inside the bar
   W-V35-ACT-1  banks (admin)    360x740, in English also 393x852 (fixed sizes): Download, Update and Delete of
                                 every bank share one row, inside the card; the tap areas do not overlap
   W-V35-SAVE-1 quiz (riley)     exam and practice, the last question, the save held back by the check: every visible finish button
@@ -19,7 +21,10 @@
   W-V35-MISS-1 home (riley)     Most missed, 393x852 and 1440x900: the bank practised last is on the board (made with fewer open
                                 questions than another, a minute later); choosing another bank changes only the card, with and
                                 without a very long question opened: page height, scroll position, the card's box and every other
-                                block stay, the focus is on the box; the menu is inside the screen and lists every practised bank
+                                block stay, the focus is on the box (v3.9: the question missed most often stands under the board from the
+                                start; on a touch screen, where no room is kept for the longest one, a longer question makes the card longer:
+                                then its upper edge, the scroll position and all above it stay, and what lies under it moves down by just
+                                that; it never gets shorter); the menu is inside the screen and lists every practised bank
                                 (phones: 44 px rows; once it is scrolled off the screen the next tap is not lost); a question is
                                 gone after two right answers in a row, not after one
 
@@ -144,8 +149,8 @@ def gap_case(rc, lang, theme, size):
     if not plane:
         p.append('no .dash-doodle on Home')
     elif 0 < plane['w'] < 50:
-        p.append('the paper plane is drawn only %d px wide' % plane['w'])
-    verdict(rc, 'W-V35-GAP-1', 'records', 'spaces', 'admin', lang, theme, size, d, p, 'spaces, field padding and the paper plane are as set')
+        p.append('the drawing on the big tile is only %d px wide' % plane['w'])
+    verdict(rc, 'W-V35-GAP-1', 'records', 'spaces', 'admin', lang, theme, size, d, p, 'spaces, field padding and the drawing on the big tile are as set')
 
 
 def quiz_case(rc, lang, theme, size):
@@ -180,44 +185,59 @@ def quiz_case(rc, lang, theme, size):
 
 # ------------------------------------------------------------------------------------------------ W-V35-LAND-1
 SCOPE_JS = """
-const e = document.querySelector('.home-scope'), g = document.querySelector('.home-go'), b = document.querySelector('.home-go-btns');
+const e = document.querySelector('.home-scope'), g = document.querySelector('.home-go'), b = document.querySelector('.home-go-btns'), again = document.getElementById('home-again');
 if (!e || !g || !b) return null;
 const r = e.getBoundingClientRect(), bar = g.getBoundingClientRect(), btns = b.getBoundingClientRect();
 const range = document.createRange(); range.selectNodeContents(e); const t = range.getBoundingClientRect();
 const off = (x) => x.disabled || x.getAttribute('aria-disabled') === 'true';
-return {text: e.textContent, cut: e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1 || t.right > r.right + 1,
-  above: r.bottom <= btns.top + 0.5, inBar: t.width > 0 && t.left >= bar.left - 0.5 && t.right <= Math.min(bar.right, innerWidth) + 0.5 && t.top >= bar.top - 0.5 && t.bottom <= innerHeight + 0.5,
+const inBar = (t) => t.width > 0 && t.left >= bar.left - 0.5 && t.right <= Math.min(bar.right, innerWidth) + 0.5 && t.top >= bar.top - 0.5 && t.bottom <= innerHeight + 0.5;
+const beside = (x) => x.right <= btns.left + 0.5 && x.top < btns.bottom && x.bottom > btns.top;
+const key = again && again.getClientRects().length ? again.getBoundingClientRect() : null;
+return {text: e.textContent, onlyRead: e.classList.contains('sr-only'), cut: e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1 || t.right > r.right + 1,
+  above: r.bottom <= btns.top + 0.5, beside: beside(r), inBar: inBar(t),
+  // the key itself: its title and its number are whole (the names of the banks may end in dots), it stands beside the buttons
+  key: key && {beside: beside(key), inBar: inBar(key), h: key.height, cut: ['.home-again-t b', '.home-again-n'].some((s) => { const x = again.querySelector(s); return x.scrollWidth > x.clientWidth + 1; })},
   exam: off(document.querySelector('.home-go-exam')), practice: off(document.querySelector('.home-go-practice'))};"""
 
 
 def land_case(rc, lang, theme, size):
-    d = rc.dev('lee', lang, theme, size)
-    goto(d, SETUP)
-    until(d, "document.querySelector('.home-scope') && document.querySelector('.home-picklist input[type=checkbox]')", 10.0)
     p = []
 
-    def look(what, key, practice_off):
+    def look(d, what, key, practice_off):
         s = js(d, SCOPE_JS)
         if not s:
             p.append('%s: no start bar' % what)
-            return
+            return None
         want = cat(lang, key).split('{')[0]
         if not want or not s['text'].startswith(want):
             p.append('%s: the line reads "%s", expected "%s"' % (what, s['text'], cat(lang, key)))
         if not s['exam'] or s['practice'] != practice_off:
             p.append('%s: Start exam grey %s, Start practice grey %s' % (what, s['exam'], s['practice']))
-        if s['cut']:
-            p.append('%s: the text is cut' % what)
-        if not s['above']:
-            p.append('%s: no line of its own above the buttons' % what)
-        if not s['inBar']:
-            p.append('%s: the text leaves the bar or the screen' % what)
+        if not s['onlyRead'] and (s['cut'] or not s['inBar']):
+            p.append('%s: the text is cut %s, inside the bar and the screen %s' % (what, s['cut'], s['inBar']))
+        return s
 
-    look('nothing ticked', 'home.scopeNoSheet', True)
+    def study(user):
+        d = rc.dev(user, lang, theme, size)
+        goto(d, SETUP)
+        until(d, "document.querySelector('.home-scope') && document.querySelector('.home-picklist input[type=checkbox]')", 10.0)
+        return d
+
+    s = look(study(rc.made_user('no-record')), 'no record, nothing ticked', 'home.scopeNoSheet', True)
+    if s and (s['onlyRead'] or s['key'] or not s['beside']):
+        p.append('no record, nothing ticked: the reason is shown %s and beside the buttons %s, "Same as last time" is there %s' % (not s['onlyRead'], s['beside'], bool(s['key'])))
+    d = study('lee')
+    s = look(d, 'nothing ticked', 'home.scopeNoSheet', True)
+    if s and (not s['onlyRead'] or not s['key'] or s['key']['cut'] or not s['key']['beside'] or not s['key']['inBar'] or s['key']['h'] < 43.5):
+        p.append('nothing ticked: "Same as last time" is %s, the reason only for screen readers %s' % (s['key'], s['onlyRead']))
     d.js(TICK_ALL_JS)
     until(d, "document.querySelector('.home-scope.home-scope-warn')", 5.0)
-    look('two banks ticked', 'home.examOneBank', False)
-    verdict(rc, 'W-V35-LAND-1', 'study', 'grey-reason', 'lee', lang, theme, size, d, p, 'the reason is shown in full on its own line')
+    time.sleep(0.5)                          # with the first tick the options come in softly
+    s = look(d, 'two banks ticked', 'home.examOneBank', False)
+    if s and (s['onlyRead'] or not s['above']):
+        p.append('two banks ticked: no line of its own above the buttons')
+    verdict(rc, 'W-V35-LAND-1', 'study', 'grey-reason', 'lee', lang, theme, size, d, p,
+            'nothing ticked: "Same as last time", or the reason, beside the buttons; two banks: the reason in full on its own line')
 
 
 # ------------------------------------------------------------------------------------------------ W-V35-ACT-1
@@ -392,6 +412,9 @@ def miss_case(rc, lang, theme, size):
         r = d.rect(sel, 0, scroll=False)
         return r['cx'], r['cy']
 
+    def near(x, y):
+        return len(x) == len(y) and all(near(u, v) for u, v in zip(x, y)) if isinstance(x, list) else abs(x - y) <= 1
+
     def choose(key, what):
         """Opens the menu where the page is now and chooses a bank; only the card may change."""
         a = js(d, MISS_JS)
@@ -411,12 +434,18 @@ def miss_case(rc, lang, theme, size):
         b = js(d, MISS_JS)
         if b['name'] != banks[key]['name'] or js(d, MENU_JS) or not b['focus']:
             p.append('%s: shows "%s", menu closed %s, focus on the box %s' % (what, b['name'], not js(d, MENU_JS), b['focus']))
-        for k, label in (('y', 'the scroll position'), ('h', 'the page height'), ('card', 'the card (top, height)'), ('rest', 'the rest of the page')):
-            if a[k] != b[k]:
-                p.append('%s: %s changed, %s -> %s' % (what, label, a[k], b[k]))
+        # with a mouse the room of the longest question is kept, so nothing moves; else a longer one makes the card longer
+        more = b['card'][1] - a['card'][1] if not mouse and b['card'][1] > a['card'][1] else 0
+        rest = [[t + (more if t > a['card'][0] else 0), h] for t, h in a['rest']]
+        for x, y, label in ((a['y'], b['y'], 'the scroll position'), (a['h'] + more, b['h'], 'the page height'), (a['card'][0], b['card'][0], 'the upper edge of the card'),
+                            (a['card'][1] + more, b['card'][1], 'the height of the card'), (rest, b['rest'], 'the rest of the page')):
+            if not near(x, y):
+                p.append('%s: %s is %s, expected %s' % (what, label, y, x))
         return b
 
     first = home()
+    # headless Chrome on Linux reports no mouse; the 320 px limit of the question is a rule for a mouse too
+    mouse = d.js("matchMedia('(hover: hover) and (pointer: fine)').matches")
     if not first or first['name'] != banks['last']['name'] or first['points'] != 2:
         p.append('Home shows %s, expected the bank practised last with 2 questions' % (first and (first['name'], first['points'])))
     d.js("window.scrollTo(0, document.querySelector('.dash-wrong').getBoundingClientRect().top + scrollY - 90); 1")
@@ -424,8 +453,6 @@ def miss_case(rc, lang, theme, size):
     five = choose('big', 'nothing opened')
     if five['points'] != 5:
         p.append('the biggest bank shows %d places' % five['points'])
-    # the 320 px limit is a rule for a mouse; headless Chrome on Linux reports none, so there the question has its full height
-    mouse = d.js("matchMedia('(hover: hover) and (pointer: fine)').matches")
     # its first question is the very long one: opened, and the page scrolled as far down as the box stays in view
     d.tap_sel('.dash-wrong .dash-pt-1')
     d.js("window.scrollTo(0, document.querySelector('.dash-wrong').getBoundingClientRect().top + scrollY - 90); 1")
@@ -465,7 +492,7 @@ def g_v35(rc):
     cases(rc, 'W-V35-REC-1', 'records', rec_case, [SMALL, LAND, DESKTOP])
     cases(rc, 'W-V35-GAP-1', 'records', gap_case, [SMALL, PHONE, LAND])
     cases(rc, 'W-V35-QZ-1', 'quiz', quiz_case, [PHONE, TABLET, DESKTOP])
-    cases(rc, 'W-V35-LAND-1', 'study', land_case, [LAND])
+    cases(rc, 'W-V35-LAND-1', 'study', land_case, [LAND], ok=lambda s: s[0] > s[1] and phone(s))
     if rc.want('W-V35-ACT-1') and rc.walk.wants_page('banks'):
         for lang in rc.langs(LANGS):
             for size in [SMALL] + [PHONE] * (lang == 'en'):

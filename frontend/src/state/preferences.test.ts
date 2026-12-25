@@ -10,7 +10,13 @@ const mem = new Map<string, string>();
 Object.defineProperty(globalThis, 'localStorage', {
   configurable: true, value: { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v), removeItem: (k: string) => void mem.delete(k) },
 });
+const tab = new Map<string, string>();
+Object.defineProperty(globalThis, 'sessionStorage', {
+  configurable: true, value: { getItem: (k: string) => tab.get(k) ?? null, setItem: (k: string, v: string) => void tab.set(k, v), removeItem: (k: string) => void tab.delete(k) },
+});
 G.window = globalThis;
+let systemDark = false;
+G.matchMedia = () => ({ matches: systemDark, addEventListener: () => {} });
 G.document = { documentElement: { dataset: {}, lang: '' }, querySelectorAll: () => [] };
 
 /** The server: every POST waits until the test answers it */
@@ -35,10 +41,11 @@ G.fetch = (path: string, init?: { method?: string; body?: string }): Promise<Res
   });
 };
 
-const { DEFAULT_SETTINGS, cachedSettingsOf } = await import('./settings-cache.ts');
+const { DEFAULT_SETTINGS, cachedSettingsOf, pickedLook, rememberUser } = await import('./settings-cache.ts');
 const { setStorageOwner } = await import('./storage-keys.ts');
 const { S } = await import('./store.ts');
-const { loadSettings, migrateBrowserQuestionLang, refreshSettings, resetSettings, uiLangStored, updateSettings } = await import('./preferences.ts');
+const { loadSettings, migrateBrowserQuestionLang, pickLook, refreshSettings, resetSettings, uiLangStored, updateSettings } = await import('./preferences.ts');
+const { handMode } = await import('../components/hand-mode.ts');
 
 /** What the page showed at every redraw */
 let shown: Settings[] = [];
@@ -186,4 +193,42 @@ test('the browser copy of the question language from before v0.5: says whether s
   await settle();
   await sent[0]!.ok();
   assert.deepEqual([await run, S.settings.questionLang, mem.has('xexam.lang.v1')], [true, 'zh', false]);
+});
+
+test('v3.9: the keys of the sign-in page change this page, never an account', async () => {
+  rememberUser(7);
+  const c = change({ theme: 'system', uiLang: 'zh' });
+  await settle();
+  await sent[0]!.ok();
+  assert.equal(c.error, null);
+  setStorageOwner(null); // signed out
+  sent = [];
+  systemDark = true;
+  pickLook({ theme: 'light' });
+  assert.deepEqual([S.settings.theme, S.settings.uiLang, pickedLook()], ['light', 'zh', { theme: 'light' }]);
+  pickLook({ handMode: false });
+  assert.deepEqual([handMode(), S.settings.theme, pickedLook()], [false, 'light', { theme: 'light', handMode: false }]);
+  // back at the look it was: the theme follows the system again, and nothing is left of the choice
+  pickLook({ theme: 'dark' });
+  assert.deepEqual([S.settings.theme, pickedLook()], ['system', { handMode: false }]);
+  pickLook({ handMode: true });
+  pickLook({ uiLang: 'ja' });
+  assert.deepEqual([handMode(), S.settings.uiLang, pickedLook()], [true, 'ja', { uiLang: 'ja' }]);
+  pickLook({ uiLang: 'zh' });
+  assert.deepEqual([pickedLook(), tab.size], [{}, 0]);
+  assert.equal(sent.length, 0, 'nothing went to the server');
+  assert.deepEqual([cachedSettingsOf(7)?.theme, cachedSettingsOf(7)?.uiLang, cachedSettingsOf(7)?.handMode], ['system', 'zh', true]);
+  systemDark = false;
+});
+
+test('v3.9: the look comes with the settings of the account, and the page follows it', async () => {
+  stored = { ...DEFAULT_SETTINGS, handMode: false };
+  await loadSettings();
+  assert.equal(handMode(), false);
+  const c = change({ handMode: true });
+  assert.equal(handMode(), true, 'shown at once');
+  await settle();
+  await sent[0]!.fail();
+  assert.ok(c.error);
+  assert.equal(handMode(), false, 'and taken back when it could not be saved');
 });

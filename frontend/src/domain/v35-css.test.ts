@@ -1,5 +1,5 @@
 // v3.5 style fixes that no other test pins: spaces between blocks, field padding, the note row of a record, the keyboard ring
-// on the category bar, the paper plane by the room left. Run with `node --experimental-strip-types --test` (npm test).
+// on the category bar, the drawing on Home's big tile by the room left. Run with `node --experimental-strip-types --test` (npm test).
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -53,11 +53,11 @@ test('the focus ring of a tick box on the blue category bar takes the bar text c
   assert.match(css('main'), /\.home-cathead \.home-catbox:focus-visible, \.us-cat-row \.us-cat-box:focus-visible \{ outline-color: var\(--cat-ink\); \}/);
 });
 
-test('the paper plane of the Home tile is drawn only when at least 60 px are left for it', () => {
+test('the drawing on the big tile of Home (v3.9: a comet, in the hand-written look only) is left out when less than 60 px are left for it', () => {
   const c = css('dashboard');
-  assert.match(c, /\.dash-doodle-box \{[^}]*flex: 1 1 0;[^}]*container-type: inline-size;/);
+  assert.match(c, /\.dash-doodle-box \{ display: none;[^}]*flex: 1 1 0;[^}]*container-type: inline-size;/);
   assert.match(c, /@container \(max-width: 60px\) \{ html\[data-hand\] \.dash-doodle \{ display: none; \} \}/);
-  assert.match(readFileSync(new URL('../pages/dashboard.ts', import.meta.url), 'utf8'), /h\('span', \{ class: 'dash-doodle-box' \}, planeDoodle\(\)\)/);
+  assert.match(readFileSync(new URL('../pages/dashboard.ts', import.meta.url), 'utf8'), /h\('span', \{ class: 'dash-doodle-box' \}, art\(\)\.heroArt\?\.\(\) \?\? null\)/);
 });
 
 test('v3.8: the cover of the quiz: both buttons at least 44 px high, one under the other when they do not fit', () => {

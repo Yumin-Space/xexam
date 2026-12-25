@@ -15,7 +15,7 @@
 //! after `"correct"`. Nothing is stored for them: they are derived. A record with `ended` NULL (a practice, or anything
 //! written before v1.1) is byte-identical to v1.0 and is never re-derived.
 use super::super::{pyjson, RECORD_RETENTION};
-use super::{load_questions, question_object, run_tx, Store, QUESTION_COLUMNS};
+use super::{days, load_questions, question_object, run_tx, Store, QUESTION_COLUMNS};
 use crate::error::DbError;
 use crate::models::{AttemptResult, BankScope};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -162,7 +162,7 @@ pub(super) fn recount_attempt(
     Ok(())
 }
 
-/// Deletes every exam record of `user` with its detail; `with_stats` also empties their per-question stats.
+/// Deletes every exam record of `user` with its detail; `with_stats` also empties their per-question stats and study days.
 pub(super) fn delete_user_records(
     c: &Connection,
     user: i64,
@@ -175,6 +175,7 @@ pub(super) fn delete_user_records(
     c.execute("DELETE FROM attempts WHERE user_id=?1", params![user])?;
     if with_stats {
         c.execute("DELETE FROM user_stats WHERE user_id=?1", params![user])?;
+        days::clear(c, user)?;
     }
     Ok(())
 }
@@ -275,11 +276,12 @@ fn summaries(c: &Connection, user: i64, only: Option<i64>) -> Result<Vec<Value>,
     Ok(out)
 }
 
-/// `{"records": [...], "retention": 500}` of `user`
-fn records_json(c: &Connection, user: i64) -> Result<Value, DbError> {
+/// `{"records": [...], "retention": 500, "days": [...]}` of `user`; `now`: the store's clock (which days: [`days::days_json`])
+fn records_json(c: &Connection, user: i64, now: &str) -> Result<Value, DbError> {
     Ok(json!({
         "records": summaries(c, user, None)?,
         "retention": RECORD_RETENTION,
+        "days": days::days_json(c, user, now)?,
     }))
 }
 
@@ -351,9 +353,11 @@ fn record_exists(c: &Connection, user: i64, id: i64) -> Result<bool, DbError> {
 }
 
 impl Store {
-    /// `GET /api/records`: every kept exam record of `user`, the last finished first, and the retention limit (per user).
+    /// `GET /api/records`: every kept exam record of `user`, the last finished first, the retention limit (per user)
+    /// and (v3.9) the study days, which also count records that are no longer kept.
     pub fn records(&self, user: i64) -> Result<Value, DbError> {
-        self.read(|c| records_json(c, user))
+        let now = self.clock.now();
+        self.read(|c| records_json(c, user, &now))
     }
 
     /// `GET /api/record?id=` of a user who sees every bank (see [`Store::record_as`]).
@@ -373,8 +377,8 @@ impl Store {
         self.read(|c| record_json(c, user, scope, id))
     }
 
-    /// Deletes one exam record of `user` and its detail (the per-question stats are not changed). `false` = no such record of
-    /// theirs (nothing written).
+    /// Deletes one exam record of `user` and its detail (the per-question stats and the study days are not changed). `false` =
+    /// no such record of theirs (nothing written).
     pub fn delete_record(&self, user: i64, id: i64) -> Result<bool, DbError> {
         let g = self.lock();
         run_tx(&g, |c| {
@@ -388,7 +392,7 @@ impl Store {
     }
 
     /// Deletes every exam record of `user` and its detail; `with_stats` also empties their per-question stats (the wrong
-    /// notebook).
+    /// notebook) and their study days.
     pub fn delete_all_records(&self, user: i64, with_stats: bool) -> Result<(), DbError> {
         self.delete_records_up_to(user, None, with_stats)
             .map(|_| ())
@@ -396,7 +400,7 @@ impl Store {
 
     /// [`Store::delete_all_records`], but only the records with an id of at most `up_to` (v3.8: the newest one the user saw, so
     /// a record another device saved since stays). `with_stats` empties the statistics as a whole: they are not kept per
-    /// record. Returns how many records were deleted.
+    /// record. The study days start again from the records that stay. Returns how many records were deleted.
     pub fn delete_records_up_to(
         &self,
         user: i64,
@@ -417,6 +421,12 @@ impl Store {
             )?;
             if with_stats {
                 c.execute("DELETE FROM user_stats WHERE user_id=?1", params![user])?;
+                days::clear(c, user)?;
+                let mut st = c.prepare("SELECT id FROM attempts WHERE user_id=?1")?;
+                let left = st.query_map(params![user], |r| r.get(0))?;
+                for id in left.collect::<Result<Vec<i64>, _>>()? {
+                    days::add(c, id)?;
+                }
             }
             Ok(n)
         })

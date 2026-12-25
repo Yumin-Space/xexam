@@ -26,6 +26,9 @@
 //     works read only. In free mode administrators get a model menu in the composer (stored per chat) and see the API and
 //     model of each answer; a normal user in free mode sees the model name and has no menu (v3.6); without free mode an answer
 //     is just "AI" and the time.
+//   · v3.9: under the box of an empty chat hang three opening notes (components/chat-starters.ts): a tap writes a question into the
+//     box, nothing is sent. Until the first word of an answer a pencil writes under it, then a small one follows the text.
+import { emptyArt } from '../art/index.ts';
 import { aiWelcomeDoodle } from '../components/doodle.ts';
 import { githubLine } from '../components/github-line.ts';
 import '../styles/ai.css';
@@ -37,6 +40,8 @@ import { fetchAiSettings, fetchModels } from '../api/ai-admin.ts';
 import { modelRefText, parseModelRef } from '../api/model-ref.ts';
 import { ApiError, isAbortError, type StreamEvent, type StreamOptions } from '../api/client.ts';
 import { badgeReasonText } from '../components/ai-badge.ts';
+import { chatStarters, type ChatStarters } from '../components/chat-starters.ts';
+import { pencilTail, setPencilText, writingPencil } from '../components/writing-pencil.ts';
 import { fillMarkdown, markdownEl } from '../components/ai-render.ts';
 import { iconButton } from '../components/icon-button.ts';
 import { miniIcon, type MiniIcon } from '../components/mini-icons.ts';
@@ -79,7 +84,8 @@ import { liftToastAbove, toast } from '../utils/toast.ts';
 // picture blink; it comes back only after the focus stayed out of the composer for a moment (the keyboard has closed).
 if (typeof document !== 'undefined') {
   let typingOff = 0;
-  const inComposer = (el: Element | null): boolean => !!el?.closest('.ai-form');
+  // Only its text field: a tap on one of its buttons opens no keyboard
+  const inComposer = (el: Element | null): boolean => !!el?.matches('.ai-form textarea');
   document.addEventListener('focusin', (e) => {
     if (!inComposer(e.target as Element)) return;
     window.clearTimeout(typingOff);
@@ -219,6 +225,8 @@ interface Composer {
   /** The fixed footer (CH-13): the form, and the administrator notice line under it */
   dock: HTMLElement;
   notice: HTMLElement;
+  /** v3.9: the opening notes that hang under the box while the chat is empty */
+  starters: ChatStarters;
 }
 /** Kept across renders of the page, so its text, caret, undo history and composition survive */
 let composer: Composer | null = null;
@@ -1339,6 +1347,7 @@ function onStreamEvent(ev: StreamEvent): void {
       if (!isTerminal(ev.event)) return;
   }
   const done = before.streamingId;
+  written = done != null ? { id: done, at: Date.now() } : null;
   paint();
   const msg = done != null ? view.messages.find((m) => m.id === done) : undefined;
   announceEnd(msg);
@@ -2123,10 +2132,8 @@ function paintStreaming(): void {
     }
   }
   fillMarkdown(md, m.content);
-  // "Thinking…" turns into "Writing…" with the first text
-  const text = footerText(m);
-  if (text != null && foot.textContent !== text) foot.textContent = text;
-  if (foot.hidden !== (text == null)) foot.hidden = text == null;
+  pencilTail(md, m.content.trim() !== '');
+  fillFoot(foot, m);
   paintListRunning();
   if (follow) followEnd();
 }
@@ -2256,7 +2263,7 @@ function listRows(): Child[] {
     return out;
   }
   if (!chats.length) {
-    out.push(h('p', { class: 'ai-list-note' }, t('ai.empty')));
+    out.push(h('p', { class: 'ai-list-note' }, t('ai.empty')), emptyArt('chats'));
     return out;
   }
   const shown = filterChats(chats, searchQ, chatTitleText);
@@ -2394,7 +2401,8 @@ function convHead(): Child[] {
   // A read-only user cannot start a chat: with none open the title is the page's, not "New chat"
   const title = view.chatId == null ? t(full() ? 'ai.new' : 'ai.title') : chatTitleText(view);
   const c = view.chatId != null ? { id: view.chatId, title: view.title, kind: view.kind } : null;
-  const heading = h('h2', { class: 'ai-conv-t', id: 'ai-conv-t', tabindex: '-1', title }, title);
+  // v3.9: "New chat" is the page's own word and hand-written; the title of a chat is the user's text
+  const heading = h('h2', { class: 'ai-conv-t' + (c ? '' : ' ai-conv-new'), id: 'ai-conv-t', tabindex: '-1', title }, title);
   if (!onePane()) {
     // Tablet / desktop: [title] [red trash icon]; the sidebar beside it has the list. The page title row above carries the
     // free-mode tag; a phone held sideways hides that row, so the tag stands here then (.ai-land-tag)
@@ -2464,6 +2472,25 @@ function footerText(m: ViewMessage): string | null {
       return t('ai.status.noAnswer', { reason: reasonText(f.code) });
     default:
       return t('ai.status.truncated');
+  }
+}
+
+/**
+ * The line under an answer. Before its first word it says that the AI is thinking (v3.9, hand-written look: beside the writing pencil). After it the
+ * system look says "Writing…"; in the hand-written look the small pencil at the end of the text says it, and the words are only read aloud (.wp-said).
+ */
+function fillFoot(foot: HTMLElement, m: ViewMessage): void {
+  const text = footerText(m);
+  const writing = m.status === 'streaming';
+  const awaited = writing && m.content.trim() === '';
+  foot.hidden = text == null;
+  foot.classList.toggle('wp-said', writing && !awaited);
+  if (text == null) foot.replaceChildren();
+  else if (!awaited) {
+    if (foot.textContent !== text || foot.firstElementChild) foot.textContent = text;
+  } else {
+    const say = t('ai.thinking');
+    if (!setPencilText(foot, say)) foot.replaceChildren(writingPencil(say));
   }
 }
 
@@ -2597,11 +2624,25 @@ function actsRow(buttons: Child[]): HTMLElement | null {
   return buttons.some((b) => b != null && b !== false) ? h('div', { class: 'ai-meta' }, buttons) : null;
 }
 
+/** The answer that ended last, and when: its pencil fades out (the list is drawn anew at that moment) */
+let written: { id: number; at: number } | null = null;
+const justWritten = (id: number): boolean => written?.id === id && Date.now() - written.at < 150;
+
 function messageEl(m: ViewMessage, pos: number): HTMLElement {
   const user = m.role === 'user';
   const busy = m.status === 'streaming';
-  const foot = user ? null : footerText(m);
   const bad = m.status === 'error';
+  // A streaming answer always has its foot (empty and hidden while there is no text), so paintStreaming need not repaint the list
+  let foot: HTMLElement | null = null;
+  if (!user && (busy || footerText(m) != null)) {
+    foot = h('p', { class: 'ai-foot' + (bad ? ' bad' : ''), id: `ai-foot-${m.id}` });
+    fillFoot(foot, m);
+  }
+  const md = user ? null : markdownEl(m.content, `ai-md-${m.id}`);
+  if (md) {
+    if (m.content.trim() !== '' && (busy || justWritten(m.id))) pencilTail(md, true);
+    if (!busy) pencilTail(md, false);
+  }
   // The suggestion sits under the answer to the question it is for (or under the question while there is no answer yet)
   const next = view.messages[view.messages.indexOf(m) + 1];
   const showSuggest = suggestion != null && (
@@ -2619,9 +2660,8 @@ function messageEl(m: ViewMessage, pos: number): HTMLElement {
   return h('li', { class: 'ai-msg ' + (user ? 'user' : 'assistant') + (editing ? ' editing' : ''), id: `ai-m-${m.id}`, 'aria-busy': busy ? 'true' : null },
     whoLine(m, chatNames(isAdmin(), aiFreeMode())),
     user ? null : reasoningEl(m, reasoningOpts(m)),
-    ...(user ? userBody(m) : [markdownEl(m.content, `ai-md-${m.id}`)]),
-    // A streaming answer always has its foot (empty and hidden while there is no text), so paintStreaming need not repaint the list
-    foot || (!user && busy) ? h('p', { class: 'ai-foot' + (bad ? ' bad' : ''), id: `ai-foot-${m.id}`, hidden: !foot }, foot ?? '') : null,
+    ...(user ? userBody(m) : [md]),
+    foot,
     actsRow(buttons),
     showSuggest ? suggestionBar() : null);
 }
@@ -2777,6 +2817,7 @@ function makeComposer(): Composer {
     oninput: () => {
       autoGrow(input);
       syncCount();
+      syncStarters();
       queueDraft();
     },
     // CH-13: iOS pans the page to the focused field; put it back (while the field has the focus and once after it)
@@ -2905,7 +2946,14 @@ function makeComposer(): Composer {
   }, latest, status, banner, label, box);
   // The fixed footer of CH-13: the form (full mode only) and the administrator notice line under it (CH-3)
   const notice = noticeButton('ai-notice-dock');
-  const dock = h('div', { class: 'ai-composer', id: 'ai-composer' }, form, notice);
+  const starters = chatStarters((text) => {
+    input.value = text;
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(text.length, text.length);
+    // like typed text: the box grows, the counter and the draft follow
+    input.dispatchEvent(new Event('input'));
+  });
+  const dock = h('div', { class: 'ai-composer', id: 'ai-composer' }, form, starters.el, notice);
   dockObserver?.disconnect();
   dockObserver = null;
   if (typeof ResizeObserver !== 'undefined') {
@@ -2913,7 +2961,7 @@ function makeComposer(): Composer {
     // The border box: html.kb-open changes only the footer's bottom padding (safe area -> 8 px), which the content box misses
     dockObserver.observe(dock, { box: 'border-box' });
   }
-  return { form, input, label, count, btn, status, banner, box, models, modelBtn, modelDot, effortBtn, effortLbl, effortHost, latest, latestText, dock, notice };
+  return { form, input, label, count, btn, status, banner, box, models, modelBtn, modelDot, effortBtn, effortLbl, effortHost, latest, latestText, dock, notice, starters };
 }
 
 /** The administrator notice: one muted line with the info icon that wraps to show the whole text (owner, v2.2: never cut
@@ -2968,6 +3016,11 @@ function syncCount(): void {
   composer.count.hidden = !show;
   composer.count.textContent = show ? t('ai.input.count', { n: n.toLocaleString(localeTag()), max: max.toLocaleString(localeTag()) }) : '';
   composer.count.classList.toggle('over', n > max);
+}
+
+/** The opening notes: only while the chat is empty and can be asked something; they step aside for a text in the box */
+function syncStarters(): void {
+  composer?.starters.sync(full() && showsEmptyHint(view) && !opening && openError == null && chatCallBlock() == null, composer.input.value !== '', S.records);
 }
 
 /** An answer is being written in another chat (CH-7): the status slot says so and offers Stop it */
@@ -3430,6 +3483,7 @@ function syncComposer(): void {
   if (noticeText) noticeText.textContent = t('ai.adminNotice');
   (c.notice as NoticeLine).refit?.();
   syncCount();
+  syncStarters();
   syncLatest();
 }
 
@@ -3576,7 +3630,7 @@ function memoryView(): HTMLElement {
       : h('p', { class: 'dim', role: 'status' }, t('common.loading'));
   } else {
     body = [
-      list.length ? h('ul', { class: 'ai-mems' }, list.map(memoryRow)) : h('p', { class: 'ai-list-note' }, t('ai.mem.empty')),
+      list.length ? h('ul', { class: 'ai-mems' }, list.map(memoryRow)) : [h('p', { class: 'ai-list-note' }, t('ai.mem.empty')), emptyArt('memory')],
       list.length
         ? h('button', { class: 'btn danger ai-delall', id: 'ai-mdelall', type: 'button', disabled: memBusy, onclick: () => void removeAllMem() }, t('ai.mem.deleteAll'))
         : null,
@@ -3637,7 +3691,7 @@ function chatsView(): HTMLElement {
   if (!composer) composer = makeComposer();
   syncComposer();
   listSig = listSignature();
-  composer.dock.replaceChildren(...(full() ? [composer.form] : [readOnlyLine()]), composer.notice);
+  composer.dock.replaceChildren(...(full() ? [composer.form, composer.starters.el] : [readOnlyLine()]), composer.notice);
   touching = false;
   paintedDay = localDayKey(new Date());
   const list = h('div', {

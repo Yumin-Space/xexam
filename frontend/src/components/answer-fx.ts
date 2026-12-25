@@ -3,11 +3,18 @@
 //   · wrong: two dry-brush claw swipes crossing (an X), each with a tear and a thud, a red flash, a jolt and a buzz, then a low buzzer.
 // The heavy pictures (the claws) are drawn once in idle time and only moved while playing. Nothing blocks the page
 // (pointer-events: none: like a filter over the screen, taps go through and do not end it). It ends by itself (confetti
-// ~7 s, claws ~3 s) or when the practice moves to another question. Nothing at all when the device asks for reduced motion.
+// ~7 s, claws 1.9 s: they cover the explanation, see CLAW_MS) or when the practice moves to another question. Nothing at all when the device asks for reduced motion.
 
 import '../styles/answer-fx.css';
 
 let current: (() => void) | null = null;
+
+/**
+ * v3.9 (was 3000 / 350): how long the claw marks are on the screen in all, and how much of it is the fade at the end. They stand on the
+ * very answer the user wants to read now. The last hit is at 0.52 s and the buzzer ends at 1.23 s: CLAW_MS - CLAW_FADE_MS stays above it
+ */
+const CLAW_MS = 1900;
+const CLAW_FADE_MS = 500;
 
 const reduced = (): boolean => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -132,11 +139,13 @@ type Layer = {
   onEnd: (f: () => void) => void;
 };
 
-function layer(duration: number): Layer {
+/** `duration`: ms on the screen, the last `fade` ms of it going away */
+function layer(duration: number, fade = 350): Layer {
   stopAnswerFx();
   const el = document.createElement('div');
   el.className = 'fx-layer';
   el.setAttribute('aria-hidden', 'true');
+  el.style.setProperty('--fx-fade', `${fade}ms`);
   document.body.append(el);
   const ctx = audio();
   let bus: GainNode | null = null;
@@ -159,6 +168,7 @@ function layer(duration: number): Layer {
       bus.gain.setTargetAtTime(0, ctx.currentTime, 0.015);
     }
     stops.forEach((f) => f());
+    if (fast) el.style.setProperty('--fx-fade', '180ms');
     el.classList.add('fx-out');
     window.setTimeout(() => {
       el.remove();
@@ -166,10 +176,10 @@ function layer(duration: number): Layer {
       cleanups.forEach((f) => f());
       // no effect playing: let the audio thread sleep (audio() wakes it for the next one)
       if (!current && ac && ac.state === 'running') void ac.suspend();
-    }, fast ? 200 : 380);
+    }, fast ? 200 : fade + 30);
   };
   const later = (f: () => void, ms: number): void => { timers.push(window.setTimeout(f, ms)); };
-  later(() => end(), duration - 350);
+  later(() => end(), duration - fade);
   current = () => end(true);
   return { el, out: bus, later, onStop: (f) => stops.push(f), onEnd: (f) => cleanups.push(f) };
 }
@@ -543,9 +553,9 @@ function confetti(): void {
 
 /** Wrong answer: a claw swipes across the whole screen (four gashes, top right to bottom left), then a second one the other way
  *  (an X), each landing like a hit (tear and thud with a low growl, red flash, jolt), then a low buzzer and a shake of the card.
- *  ~3 s; ending it early also cancels its sounds, buzzes and shakes still to come. */
+ *  1.9 s (CLAW_MS); ending it early also cancels its sounds, buzzes and shakes still to come. */
 function claws(card?: HTMLElement | null): void {
-  const { el, out, later, onStop } = layer(3000);
+  const { el, out, later, onStop } = layer(CLAW_MS, CLAW_FADE_MS);
   const T1 = 0.04, T2 = 0.42;
   // each claw appears with its hit, 0.1 s after its swipe sound starts
   el.append(clawSwipe('A', T1 + 0.1), clawSwipe('B', T2 + 0.1));

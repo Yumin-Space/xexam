@@ -10,13 +10,32 @@
 /* ---------- Results ---------- */
 /* v3.5: the "not saved" banner stood right on the score */
 .res-unsaved { margin-bottom: 16px; }
-.score { display: grid; grid-template-columns: auto 1fr; grid-template-areas: "big says" "big acts"; gap: 8px 40px; align-items: end; margin-bottom: 24px; }
-.score .big { grid-area: big; align-self: end; font: 700 clamp(76px, 11vw, 120px)/.9 var(--num); letter-spacing: -.03em; }
+/* v3.9: the score stands on a card of its own: the number (or the picture of the art direction) at the left, the words and the way on
+   beside it. The number is at the top, however long the facts are */
+.score {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-areas: "big says" "big acts"; gap: 10px 32px; align-items: start; margin-bottom: 24px;
+  padding: 24px 28px; border: 1px solid var(--line-soft); border-radius: 12px; background: var(--card); box-shadow: var(--shadow-xs);
+}
+.score > :first-child { grid-area: big; }
+.score .big { font: 700 clamp(76px, 11vw, 120px)/.9 var(--num); letter-spacing: -.03em; }
 .score .big small { font-size: .36em; color: var(--print); margin-left: 4px; letter-spacing: 0; }
 .score .says { grid-area: says; padding-bottom: 0; }
 .score .says p { font-size: 17px; }
 .score .says .dim { font-size: 14px; margin-top: 4px; }
-.score .acts { grid-area: acts; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 6px; }
+.score .acts { grid-area: acts; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 0; }
+/* The result page (v3.9): the sentence, the facts, how it compares; under them what needs the whole width; the main steps side by
+   side, one under the other where the labels do not fit */
+.page-result .score { grid-template-areas: "big says" "big more" "big acts"; }
+.score .res-more { grid-area: more; min-width: 0; }
+.score .res-more .dim { margin: 0; font-size: 14px; }
+.score .res-more .dim + .dim { margin-top: 4px; }
+.score .res-more .callout { margin-top: 10px; max-width: 60ch; }
+.score .says .res-say { font-size: 21px; font-weight: 600; line-height: 1.4; text-wrap: balance; }
+.score .says .res-facts { margin-top: 4px; font-size: 16px; text-wrap: balance; }
+.score .says .res-prev { display: inline-block; margin: 8px 6px 0 0; padding: 1px 10px; border-radius: 12px; background: var(--fill); color: var(--ink2); font-size: 13px; line-height: 1.7; }
+.score .says .res-prev.up { background: var(--answer-right-soft); color: var(--answer-right); }
+.score .res-main { display: flex; flex: 1 0 100%; flex-wrap: wrap; gap: 8px; }
+.score .res-main .btn { flex: 0 1 auto; justify-content: center; min-width: max-content; min-height: 44px; padding-inline: 22px; white-space: nowrap; }
 /* Icon actions with a text label beside the icon (phones: below) */
 .score .acts .res-act { width: auto; padding-inline: 10px 14px; gap: 6px; }
 .score .acts .res-act .lbl { font-size: 14.5px; font-weight: 400; white-space: nowrap; }
@@ -43,6 +62,11 @@
 /* v1.1 (TL-7): a not-completed question: a neutral orange outline and a dash, never the red of a wrong answer */
 .strip .open { background: var(--card); border-color: var(--warn); }
 .strip .open .n { color: var(--warn); }
+/* v3.9: a practice question that was not checked: the same in plain grey */
+.strip .unchecked { border-color: var(--line); }
+.strip .unchecked .n, .strip .unchecked .dash { color: var(--ink3); }
+.badge.unchecked { color: var(--ink2); background: var(--fill); }
+.verdict b.none { font-family: inherit; font-weight: 600; color: var(--ink2); }
 .strip .dash { height: 20px; line-height: 20px; font-size: 18px; font-weight: 600; color: var(--warn); }
 .badge.open { color: var(--warn); background: transparent; box-shadow: inset 0 0 0 1px var(--warn); }
 
@@ -71,6 +95,7 @@
 .rv .paper::before { content: ""; position: absolute; left: -1px; top: 28px; width: 3px; height: 22px; border-radius: 0 3px 3px 0; background: var(--answer-wrong); }
 .rv.rv-gone .paper::before { top: 16px; }
 .rv.good .paper::before { background: var(--answer-right); }
+.rv.unchecked .paper::before { background: var(--field-line, var(--line)); }
 .allgood { padding: 28px; text-align: center; font-size: 17px; border: 0; background: var(--answer-right-soft); border-radius: 10px; }
 /* Motion (the .strip part of main.css's reduced-motion rule) */
 @media (prefers-reduced-motion: reduce) {
@@ -78,7 +103,7 @@
 }
 /* Small screens and touch (the review parts of main.css's blocks) */
 @media (max-width: 880px) {
-  .score { grid-template-columns: minmax(0, 1fr); grid-template-areas: "big" "says" "acts"; }
+  .score { gap: 10px 24px; padding: 20px 16px; }
   .rv .paper::before { top: 20px; }
 }
 @media (pointer: coarse) {
@@ -90,8 +115,7 @@
 
 /* ---------- Card parts (from records.css) ---------- */
 /* Result page: questions deleted during the exam were not counted (v0.6.5) */
-.score .says .res-gone { margin-top: 12px; max-width: 60ch; }
-.score .says .res-gone p { font-size: 14px; }
+.score .res-gone p { font-size: 14px; }
 .rv-src { min-width: 0; margin: 0 0 12px; font-size: 12.5px; color: var(--ink3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rv-retired { margin: -8px 0 16px; font-size: 13.5px; color: var(--ink3); }
 .rv:focus { outline: none; }
@@ -111,13 +135,19 @@
 /* ---------- Phones (PHONE, spec 4.6) ---------- */
 @media (max-width: 600px), (orientation: landscape) and (max-height: 500px) { /* PHONE */
   /* RS-1: the score at the left, the summary and the meta line at the right; the actions in a row below */
-  .score { grid-template-columns: auto minmax(0, 1fr); grid-template-areas: "big says" "acts acts"; gap: 8px 16px; align-items: center; margin-bottom: 16px; }
-  .score .big { font-size: 56px; align-self: center; }
+  .score { grid-template-areas: "big says" "acts acts"; gap: 10px 14px; align-items: center; margin-bottom: 16px; padding: 14px 12px; }
+  .page-result .score { grid-template-areas: "big says" "more more" "acts acts"; }
+  .score .big { font-size: 56px; }
+  .score .says .res-say { font-size: 18px; line-height: 1.35; }
+  .score .says .res-facts { font-size: 14px; }
+  .score .says .res-prev { margin-top: 6px; font-size: 12.5px; }
+  .score .res-more .dim { font-size: 13px; }
   .score .says p { font-size: 15px; }
   .score .says .dim { font-size: 13px; margin-top: 2px; }
   .score .acts { flex-wrap: nowrap; margin: 4px 0 0; }
   /* (a phone turned sideways) One row: the three icons keep their size, a long "retry wrong answers" label wraps inside its button instead */
   .score .acts > .btn.primary { flex: 0 1 auto; min-width: 0; white-space: normal; line-height: 1.25; text-align: center; }
+  .score .res-main { flex: 0 1 auto; }
   .score .acts .res-act { width: 44px; padding: 0; }   /* 44 px touch target */
   .score .acts .res-act .lbl { display: none; }
   /* RS-2: the keys fold behind one summary row */
@@ -148,10 +178,11 @@
    review filter on one line, with its short names */
 @media (max-width: 600px) {
   .page-result .score .acts { flex-wrap: wrap; align-items: stretch; }
-  .page-result .score .acts > .btn.primary { flex: 1 0 100%; }
+  .score .res-main { flex: 1 0 100%; }
+  .score .res-main .btn { flex: 1 1 0; min-height: 48px; padding-inline: 12px; font-size: 16px; }
   .score .acts .res-act {
     flex: 1 1 0; min-width: 0; width: auto; height: auto; min-height: 56px; flex-direction: column; justify-content: flex-start; gap: 4px; padding: 7px 4px;
-    border: 1px solid var(--line-soft); border-radius: 8px; background: var(--card);
+    border: 0; border-radius: 8px; background: var(--fill);
   }
   .score .acts .res-act .lbl { display: block; font-size: 12.5px; line-height: 1.25; white-space: normal; text-align: center; text-wrap: balance; }
   .rvhead .seg .l-short { display: inline; }
@@ -175,3 +206,10 @@ html[data-hand] .page-result .rv-src { font-family: var(--en); }
 html[data-hand]:lang(zh-CN) .page-result .rv-src { font-family: var(--zh); }
 html[data-hand]:lang(ja) .page-result .rv-src { font-family: var(--jp); }
 html[data-hand] .page-result .ico { filter: url(#xexam-hand) drop-shadow(.6px -.5px 0 currentColor); }
+
+/* v3.9: from 1600 px the questions are read from further away: the same sizes as on the quiz page (quiz.css) */
+@media (min-width: 1600px) and (min-height: 501px) {
+  .rv .stem p { font-size: 20px; }
+  .rv .opt .t, .rv .hs-item p { font-size: 17.5px; }
+  .rv .explain .pre, .rv .mnemo p { font-size: 17px; }
+}

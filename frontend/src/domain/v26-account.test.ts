@@ -48,11 +48,11 @@ describe('page sources', () => {
     const s = src('../components/shell.ts');
     assert.match(s, /class: 'nav-link nav-who'/);
     assert.match(s, /href: HREF\.profile/);
-    assert.match(s, /navigate\(\{ name: 'profile' \}\)/);
+    assert.match(s, /follow\(\{ name: 'profile' \}\)/);
     assert.match(s, /shownName\(user\)/);
   });
-  it('the profile page is centred and main.ts routes to it', () => {
-    assert.match(src('../styles/profile.css'), /\.page-profile \{[^}]*margin-inline: auto/);
+  it('the profile page starts at the line of the other pages (v3.9) and main.ts routes to it', () => {
+    assert.match(src('../styles/profile.css'), /\.page-profile \{ max-width: var\(--page-narrow, 1080px\); margin-inline: auto; \}/);
     assert.match(src('../main.ts'), /case 'profile':/);
     assert.match(src('../main.ts'), /authView === 'name'/);
   });

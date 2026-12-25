@@ -1,10 +1,11 @@
 // Application state: one typed module-level object. Page-local UI state (filters, open panels, a pending upload preview)
 // lives in module-level variables of the page file itself; only state shared between pages lives here.
 import type {
-  AiService, AttemptKind, AttemptRequest, AuthUser, Bank, BankCategory, BanksResponse, BankSummary, HistoryEntry, Info, Mode, Progress, Question, RecordDetail, RecordSummary, SavedRow, Settings,
+  AiService, AttemptKind, AttemptRequest, AuthUser, Bank, BankCategory, BanksResponse, BankSummary, HistoryEntry, Info, Mode, Progress, Question, RecordDetail, RecordsResponse, RecordSummary, SavedRow, Settings, StudyDay,
 } from '../types/api.ts';
 import type { Away } from './saved-sync.ts';
 import type { UnsavedState } from './unsaved.ts';
+import { sheetKey, type Choice } from '../domain/choice.ts';
 import { poolOf, type Answer } from '../domain/grading.ts';
 import type { Lang } from '../domain/language.ts';
 import type { Strikes } from '../domain/strike.ts';
@@ -36,6 +37,8 @@ export interface Session {
   t0: number;
   mode: Mode;
   sheets: string[];
+  /** v3.9: what was chosen for it: the next set comes from the same choice (a set of earlier questions has the one of the set before) */
+  choice?: Choice | null;
   /** v0.6.5: an exam (feedback after submitting) or a practice (each question checked right away) */
   kind: AttemptKind;
   /** Practice: ids of the questions already checked (locked, feedback shown). Always empty in an exam. */
@@ -69,6 +72,8 @@ export interface ResultState {
   results: ResultRow[];
   seconds: number;
   mode: Mode;
+  /** v3.9: the choice of its session */
+  choice?: Choice | null;
   prev: HistoryEntry | null;
   /** Id of the saved exam record (null if saving failed or it could not be identified) */
   recordId: number | null;
@@ -134,6 +139,8 @@ export interface AppState {
   /** Exam records, newest first (null until loaded) */
   records: RecordSummary[] | null;
   recordsRetention: number;
+  /** v3.9: the study days as the server counts them; null: an older server, they are counted from the records (domain/week.ts) */
+  days: StudyDay[] | null;
   /** Exam detail already fetched, by record id */
   recordCache: Map<number, RecordDetail>;
   cfg: SetupConfig;
@@ -169,6 +176,7 @@ export const S: AppState = {
   progress: null,
   records: null,
   recordsRetention: 500,
+  days: null,
   recordCache: new Map(),
   cfg: { mode: 'all', selected: null, known: [], count: null, shuffle: false },
   session: null,
@@ -180,10 +188,7 @@ export const S: AppState = {
   aiService: null,
 };
 
-/** Selection key of one sheet of one bank (sheet names repeat across banks) */
-export function sheetKey(bankId: number, sheet: string): string {
-  return `${bankId}\u0001${sheet}`;
-}
+export { sheetKey };
 
 export const questionSheetKey = (q: Pick<Question, 'bank' | 'sheet'>): string => sheetKey(q.bank, q.sheet);
 
@@ -276,6 +281,13 @@ export function canOpenBanks(): boolean {
   return mayOpenBanks(S.user);
 }
 
+/** What GET /api/records, or a delete, has answered: the records and the study days always come and go together */
+export function setRecords(r: RecordsResponse): void {
+  S.records = r.records;
+  S.recordsRetention = r.retention;
+  S.days = r.days ?? null;
+}
+
 const clearHooks: Array<() => void> = [];
 
 /**
@@ -296,6 +308,7 @@ export function clearUserData(): void {
   S.banks = [];
   S.progress = null;
   S.records = null;
+  S.days = null;
   S.recordCache.clear();
   S.cfg = { mode: 'all', selected: null, known: [], count: null, shuffle: false };
   S.session = null;

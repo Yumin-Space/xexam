@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use xexam_backend::database::schema::V15_INDEX_NAMES;
 use xexam_backend::database::store::{
-    ATTEMPT_STAMP_USER_SQL, SAVED_STAMP_SQL, STATS_STAMP_USER_SQL,
+    ATTEMPT_STAMP_USER_SQL, DAYS_STAMP_USER_SQL, SAVED_STAMP_SQL, STATS_STAMP_USER_SQL,
 };
 use xexam_backend::database::{backup_now, is_complete_copy, Store};
 use xexam_backend::error::DbError;
@@ -79,7 +79,7 @@ fn schema_14_13_and_12_files_become_what_a_fresh_file_is() {
         );
     }
     let c = Connection::open(&fresh).expect("open");
-    assert_eq!(text(&c, "SELECT value FROM meta WHERE key='schema'"), "15");
+    assert_eq!(text(&c, "SELECT value FROM meta WHERE key='schema'"), "16");
     let columns: Vec<(String, String, i64, Option<String>)> = c
         .prepare("SELECT name, type, \"notnull\", dflt_value FROM pragma_table_info('saved_sessions') WHERE cid >= 11 ORDER BY cid")
         .expect("prepare")
@@ -126,7 +126,7 @@ fn a_file_with_data_gets_one_backup_and_keeps_its_markers() {
                 &c,
                 "SELECT group_concat(detail) FROM activity_log WHERE action='system.migrate'"
             ),
-            format!(r#"{{"from":{n},"to":15}}"#)
+            format!(r#"{{"from":{n},"to":16}}"#)
         );
         // The marker is one of a v3.7 page: no state yet, not ended, the reminder still set
         assert_eq!(
@@ -334,6 +334,8 @@ fn the_polled_digests_read_indexes_only() {
     );
     let p = plan(ATTEMPT_STAMP_USER_SQL);
     assert!(p.contains("COVERING INDEX idx_attempts_user"), "{p}");
+    let p = plan(DAYS_STAMP_USER_SQL);
+    assert!(p.contains("SEARCH study_days USING PRIMARY KEY"), "{p}");
     let p = plan(STATS_STAMP_USER_SQL);
     assert!(p.contains("COVERING INDEX idx_user_stats_totals"), "{p}");
 }
@@ -376,7 +378,13 @@ fn a_schema_15_file_without_the_new_indexes_gets_them() {
     let dir = tmp();
     let db = dir.path().join("x.db");
     drop(open_fixed(&db));
-    let whole = master(&db);
+    // (an index that is built again comes after the objects of later schemas)
+    let sorted = |db: &Path| {
+        let mut all = master(db);
+        all.sort();
+        all
+    };
+    let whole = sorted(&db);
     let mut damage: Vec<String> = V15_INDEX_NAMES
         .iter()
         .map(|name| format!("DROP INDEX {name}"))
@@ -389,9 +397,9 @@ fn a_schema_15_file_without_the_new_indexes_gets_them() {
             .expect("open")
             .execute_batch(broken)
             .expect(broken);
-        assert_ne!(master(&db), whole, "{broken}");
+        assert_ne!(sorted(&db), whole, "{broken}");
         drop(open_fixed(&db));
-        assert_eq!(master(&db), whole, "{broken}");
+        assert_eq!(sorted(&db), whole, "{broken}");
     }
 }
 
@@ -473,6 +481,10 @@ fn a_copy_that_was_cut_off_is_cleaned_up_and_foreign_files_stay() {
 fn the_log_names_the_copy_before_it_starts() {
     use tracing_subscriber::layer::SubscriberExt;
     let lines_of = |db: &Path| -> Vec<String> {
+        // While there is only one subscriber, tracing asks the thread that comes to a log line first whether anybody wants
+        // it, and remembers the answer: another test's thread, which has none, would switch the line off for this one too.
+        // With a second one alive it asks all of them
+        let _second = tracing::Dispatch::new(tracing_subscriber::registry());
         let lines = Arc::new(LogBuffer::new(20));
         let subscriber = tracing_subscriber::registry().with(BufferLayer::new(lines.clone()));
         tracing::subscriber::with_default(subscriber, || {
@@ -493,7 +505,7 @@ fn the_log_names_the_copy_before_it_starts() {
     std::fs::remove_file(dir.path().join("a/backups")).expect("remove");
     let said = lines_of(&db);
     assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].contains("from schema 14 to 15"), "{said:?}");
+    assert!(said[0].contains("from schema 14 to 16"), "{said:?}");
     assert!(lines_of(&db).is_empty(), "already upgraded");
     let empty = dir.path().join("b/xexam.db");
     historic(&empty, 14);

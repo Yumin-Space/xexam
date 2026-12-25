@@ -19,12 +19,13 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
 <title>Xexam</title>
-<!-- The chosen theme before anything is painted (a file of its own: the Content-Security-Policy allows no inline script) -->
+<!-- The chosen theme and look before anything is painted (a file of its own: the Content-Security-Policy allows no inline script) -->
 <script vite-ignore src="/src/boot.js"></script>
 </head>
 <body>
-<!-- Seen while the script loads: the same markup as the app's own loading page, which replaces it in place -->
-<div id="app"><div class="solo" aria-hidden="true"><div class="solo-brand"><div class="brand"><img class="logo" src="/icon.svg" alt="" width="28" height="28"><span class="brand-name">Xexam</span></div></div><div class="boot-bar"></div></div></div>
+<!-- Seen while the script loads: the name stands where the app's own loading page has it, which takes its place. Under it a thin moving bar, or the
+     writing pencil of the hand-written look (styles/writing-pencil.css) -->
+<div id="app"><div class="solo" aria-hidden="true"><div class="solo-brand"><div class="brand"><img class="logo" src="/icon.svg" alt="" width="28" height="28"><span class="brand-name">Xexam</span></div></div><div class="boot-bar"><svg class="wp-wave" viewBox="0 0 96 8" width="96" height="8" fill="none"><path pathLength="100" d="M1 4.3C3.4 1.7 8.7 1.4 12.2 4.1S21.3 6.9 24.4 3.8 33 1.5 36.3 4.2 45 6.6 48.2 3.9 57 1.2 60.4 4 69 6.8 72.1 4.1 81 1.6 84.2 4 92 6.2 95 3.9"/></svg><svg class="wp-pen" viewBox="0 0 32 24" width="28" height="21" fill="none"><path class="wp-shade" d="M9 13L25 2 29 7 12 17Z"/><path d="M9 13L25 2 29 7 12 17 3 21ZM9 13 12 17M22 5 26 10M3 21 5.3 17.6 6.9 19.4"/></svg></div></div></div>
 <div id="toast" role="status" aria-live="polite"></div>
 <div id="sr-live" class="sr-only" aria-live="polite"></div>
 <script type="module" src="/src/main.ts"></script>

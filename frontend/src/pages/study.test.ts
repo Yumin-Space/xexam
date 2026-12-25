@@ -6,13 +6,13 @@ import { beforeEach, test } from 'node:test';
 import type { Question } from '../types/api.ts';
 import { type FakeEl, fire, installFakeDom, page } from '../utils/fake-dom.ts';
 
-const fake = { render: (): void => {}, started: [] as Array<{ n: number; mode: string; kind: string }>, unfinished: [] as unknown[], unsent: [] as unknown[], busy: false, sent: 0 };
+const fake = { render: (): void => {}, started: [] as Array<{ n: number; mode: string; kind: string }>, unfinished: [] as unknown[], unsent: [] as unknown[], busy: false, sent: 0, choice: null as unknown };
 (globalThis as Record<string, unknown>).__fake = fake;
 const STUBS: Record<string, string> = {
   '/state/actions.ts': `export const render = () => __fake.render(); export const navigate = () => {}; export const onRouteChange = () => {};
     export const resumeSession = () => {}; export const resumeAndSubmit = () => {};
     export const isSendingUnsent = () => __fake.busy; export const sendUnsentNow = () => { __fake.sent += 1; };
-    export const startExam = async (qs, mode, kind) => { __fake.started.push({ n: qs.length, mode, kind }); };`,
+    export const startExam = async (qs, mode, kind, opts) => { __fake.choice = opts?.choice; __fake.started.push({ n: qs.length, mode, kind }); };`,
   '/state/saved-sync.ts': 'export const noteDiscarded = () => {};',
   '/state/unfinished.ts': 'export const drawUnfinished = () => __fake.unfinished;',
   '/state/unsent-results.ts': 'export const unsentResults = () => __fake.unsent;',
@@ -35,8 +35,7 @@ registerHooks({
   },
 });
 installFakeDom();
-let phone = false;
-(globalThis as Record<string, unknown>).matchMedia = () => ({ matches: phone });
+(globalThis as Record<string, unknown>).matchMedia = () => ({ matches: false });
 const { S, sheetKey } = await import('../state/store.ts');
 const { keepFocus } = await import('../utils/dom.ts');
 const { renderStudy } = await import('./study.ts');
@@ -59,7 +58,6 @@ const tick = (id: string, on = true): void => { el(id).checked = on; fire(el(id)
 const type = (id: string, text: string): void => { el(id).value = text; fire(el(id), 'input'); };
 
 beforeEach(() => {
-  phone = false;
   fake.started = [];
   fake.unfinished = [];
   fake.unsent = [];
@@ -75,7 +73,7 @@ test('every control of the start panel has its own id, so a redraw gives it the 
   assert.equal(new Set(ids).size, ids.length, 'no id twice');
   for (const tag of ['input', 'button']) for (const e of page.querySelectorAll(tag)) assert.ok(e.id, `<${tag}> ${e.className} ${e.textContent}`);
   tick('home-bank-1');
-  for (const id of ['home-count', 'home-limit-min', 'home-sheet-1-1', 'home-expand-2', 'home-start-practice']) {
+  for (const id of ['home-count', 'home-limit-min', 'home-limit-more', 'home-sheet-1-1', 'home-expand-2', 'home-start-practice']) {
     el(id).focus();
     fake.render();
     assert.equal(page.activeElement.id, id);
@@ -108,11 +106,10 @@ test('a count of 20 is still 20 after a start from a scope of 6', () => {
   assert.equal(el('home-count').value, '20');
 });
 
-test('a refused time limit says why until the field changes, also over a redraw; on a phone the tick leads to the field', () => {
+test('a refused time limit says why until the field changes, also over a redraw', () => {
   tick('home-bank-2');
-  phone = true;
   tick('home-limit-on');
-  assert.equal(page.activeElement.id, 'home-limit-min');
+  type('home-limit-min', '');
   fire(el('home-start-exam'), 'click');
   assert.equal(fake.started.length, 0);
   const err = (): FakeEl => page.querySelector('.home-limit-err') as FakeEl;
@@ -141,6 +138,132 @@ test('"Same as last time" ticks the sheets and the count of the newest record, a
   assert.equal(el('home-again').hidden, false);
 });
 
+const go = (): FakeEl => page.querySelector('.home-go') as FakeEl;
+const opts = (): FakeEl => page.querySelector('.home-go-opts') as FakeEl;
+
+test('the bar with nothing ticked: "Same as last time" with its count, or the way to the list; the options come with the first tick', () => {
+  assert.equal(opts().hidden, true);
+  assert.equal(page.querySelector('.home-scope')?.classList.contains('sr-only'), false, 'no record: the line is the way in');
+  S.records = [record({ total: 20 })] as never;
+  fake.render();
+  assert.match(el('home-again').textContent, /Demo sums.*20/);
+  assert.equal(page.querySelector('.home-scope')?.classList.contains('sr-only'), true);
+  let draws = 0;
+  const { render } = fake;
+  fake.render = () => { draws++; render(); };
+  fire(el('home-again'), 'click');
+  fake.render = render;
+  assert.equal(draws, 0, 'the page is not drawn anew');
+  assert.equal(opts().hidden, false);
+  assert.equal(el('home-sheets-1').hidden, false, 'one of two sheets: the bank shows which');
+  assert.ok(go().classList.contains('home-go-woke'));
+  assert.ok(el('home-start-practice').classList.contains('home-alive'));
+  fake.render();
+  assert.ok(!go().classList.contains('home-go-woke') && !el('home-start-practice').classList.contains('home-alive'), 'a redraw moves nothing');
+});
+
+test('the notebook works at once: one tap ticks its sheets and asks 20, "All" takes just that back', () => {
+  S.progress = { questions: Object.fromEntries([...Array.from({ length: 24 }, (_, i) => `1-A-${i}`), '2-A-0'].map((id) => [id, { wrong: 1, streak: 0 }])) } as never;
+  fake.render();
+  assert.equal(el('home-mode-weak').disabled, false);
+  assert.match((page.querySelector('.mseg.weak') as FakeEl).textContent, /25/);
+  assert.equal(el('home-mode-hint').hidden, true);
+  assert.equal((S.cfg.selected as Set<string>).size, 0, 'nothing is ticked by itself');
+  tick('home-mode-weak');
+  assert.deepEqual([...(S.cfg.selected as Set<string>)].sort(), [sheetKey(1, 'A'), sheetKey(2, 'A')].sort());
+  assert.equal(S.cfg.mode, 'weak');
+  assert.equal(el('home-count').value, '20');
+  assert.equal(el('home-start-exam').disabled, true, 'two banks: practice only');
+  assert.match((page.querySelector('.home-scope') as FakeEl).textContent, /25.*2/);
+  tick('home-mode-all');
+  assert.equal((S.cfg.selected as Set<string>).size, 0);
+  assert.equal(S.cfg.count, null);
+  // changed since then: the choice is the person's own now and stays
+  tick('home-mode-weak');
+  tick('home-bank-2', false);
+  tick('home-mode-all');
+  assert.deepEqual([...(S.cfg.selected as Set<string>)], [sheetKey(1, 'A')]);
+  // sheets without a wrong answer: greyed, with the reason
+  tick('home-bank-1', false);
+  tick('home-sheet-1-0', false);
+  tick('home-sheet-1-1');
+  assert.equal(el('home-mode-weak').disabled, true);
+  assert.match(el('home-mode-hint').textContent, /25/);
+});
+
+test('the count that came with the notebook goes with it: the one from before comes back', () => {
+  S.progress = { questions: Object.fromEntries(Array.from({ length: 24 }, (_, i) => [`1-A-${i}`, { wrong: 1, streak: 0 }])) } as never;
+  const ways: Array<() => void> = [
+    () => fire(el('home-pick-none'), 'click'),
+    () => { tick('home-bank-1', false); tick('home-sheet-1-0', false); },
+    () => { tick('home-bank-2'); tick('home-mode-all'); fire(el('home-pick-none'), 'click'); },
+    () => { tick('home-mode-all'); },
+  ];
+  for (const [i, leave] of ways.entries()) for (const own of [null, 10]) {
+    S.cfg.count = own;
+    S.cfg.mode = 'all';
+    (S.cfg.selected as Set<string>).clear();
+    fake.render();
+    tick('home-mode-weak');
+    assert.equal(el('home-count').value, own ? '10' : '20');
+    leave();
+    tick('home-bank-1');
+    assert.equal(el('home-count').value, own ? '10' : '300', `way ${i}, own count ${own}`);
+  }
+  // a count typed meanwhile is the person's own
+  fire(el('home-pick-none'), 'click');
+  tick('home-mode-weak');
+  type('home-count', '5');
+  fire(el('home-pick-none'), 'click');
+  tick('home-bank-1');
+  assert.equal(el('home-count').value, '5');
+});
+
+test('a start hands on what was chosen; after it the count of the notebook is over', async () => {
+  S.progress = { questions: Object.fromEntries(Array.from({ length: 24 }, (_, i) => [`1-A-${i}`, { wrong: 1, streak: 0 }])) } as never;
+  fake.render();
+  tick('home-mode-weak');
+  fire(el('home-start-practice'), 'click');
+  S.session = {} as never;
+  await new Promise((r) => setTimeout(r, 0));
+  S.session = null;
+  assert.deepEqual(fake.choice, { sheets: [sheetKey(1, 'A')], n: 20, weak: true });
+  assert.equal(S.cfg.count, null);
+});
+
+test('the latest result: questions of a practice that were not checked are not wrong', () => {
+  const rows = (): string[] => page.querySelectorAll('.home-facts dt').map((d, i) => `${d.textContent} ${page.querySelectorAll('.home-facts dd')[i]!.textContent}`);
+  S.records = [record({ kind: 'practice', total: 20, correct: 3, answered: 5, unanswered: null })] as never;
+  fake.render();
+  assert.ok(rows().includes('Wrong 2 questions') && rows().includes('Not checked 15 questions'), rows().join(' | '));
+  S.records = [record({ kind: 'practice', total: 5, correct: 0, answered: 0 })] as never;
+  fake.render();
+  assert.ok(rows().includes('Wrong 0 questions') && rows().includes('Not checked 5 questions'), rows().join(' | '));
+  S.records = [record({ kind: 'exam', total: 20, correct: 3, answered: 5, unanswered: 15 })] as never;
+  fake.render();
+  assert.ok(rows().includes('Wrong 2 questions') && rows().includes('Not completed 15 questions'), rows().join(' | '));
+});
+
+test('the time limit comes with a proposal that follows the count until somebody changes it', () => {
+  tick('home-bank-1');
+  type('home-count', '20');
+  tick('home-limit-on');
+  assert.equal(el('home-limit-min').value, '30');
+  assert.notEqual(page.activeElement.id, 'home-limit-min', 'no keyboard over the start buttons');
+  type('home-count', '40');
+  assert.equal(el('home-limit-min').value, '60');
+  fake.render();
+  assert.equal(el('home-limit-min').value, '60');
+  fire(el('home-limit-more'), 'click');
+  assert.equal(el('home-limit-min').value, '65');
+  type('home-count', '10');
+  assert.equal(el('home-limit-min').value, '65');
+  tick('home-limit-on', false);
+  tick('home-limit-on');
+  assert.equal(el('home-limit-min').value, '15');
+  tick('home-limit-on', false);
+});
+
 test('after a notebook round "Same as last time" chooses the notebook, and is not offered when nothing is left in it', () => {
   S.records = [record({ mode: 'weak', total: 6 }), record({ total: 20 })] as never;
   fake.render();
@@ -150,6 +273,13 @@ test('after a notebook round "Same as last time" chooses the notebook, and is no
   fire(el('home-again'), 'click');
   assert.equal(S.cfg.mode, 'weak');
   assert.equal(el('home-count').value, '1');
+  // v3.9: a short round is offered again as a short round
+  fire(el('home-pick-none'), 'click');
+  S.progress = { questions: Object.fromEntries(Array.from({ length: 26 }, (_, i) => [`1-A-${i}`, { wrong: 1, streak: 0 }])) } as never;
+  fake.render();
+  assert.match(page.querySelector('.home-again-n')!.textContent, /^6 questions$/);
+  fire(el('home-again'), 'click');
+  assert.equal(el('home-count').value, '6');
   // a wrong question of another bank does not count
   S.cfg.selected = new Set();
   S.progress = { questions: { '2-A-0': { wrong: 1, streak: 0 } } } as never;

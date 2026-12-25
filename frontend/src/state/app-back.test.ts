@@ -65,7 +65,7 @@ class FakeCloseWatcher {
   constructor() {
     FakeCloseWatcher.created++;
     const gs = FakeCloseWatcher.groups;
-    if (gs.length < FakeCloseWatcher.allowed) gs.push([this]); else gs[gs.length - 1].push(this);
+    if (gs.length < FakeCloseWatcher.allowed) gs.push([this]); else gs[gs.length - 1]!.push(this);
     FakeCloseWatcher.nextAllows = true;
   }
   destroy(): void {
@@ -342,16 +342,16 @@ test('a top dialog is closed first (requestClose), a viewer at chat level goes t
   st.route = { name: 'record', id: 1 };
   env.dialogs.push({ cls: 'dlg', closed: 0 });
   assert.equal(backAction(), true);
-  assert.equal(env.dialogs[0].closed, 1);
+  assert.equal(env.dialogs[0]!.closed, 1);
   assert.deepEqual(st.went, []);
   let chat = true;
   registerBackLayer({ id: 'viewerChat', isOpen: () => chat, close: () => { chat = false; } });
   env.dialogs.push({ cls: 'dlg-viewer', closed: 0 });
   backAction();
   assert.equal(chat, false);
-  assert.equal(env.dialogs[1].closed, 0);
+  assert.equal(env.dialogs[1]!.closed, 0);
   backAction();
-  assert.equal(env.dialogs[1].closed, 1);
+  assert.equal(env.dialogs[1]!.closed, 1);
 });
 
 test('foreign popstate / hashchange: the URL is restored, propagation stopped, no render', async () => {

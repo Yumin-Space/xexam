@@ -4,6 +4,7 @@
 
 > 本文覆盖每一条升级路径，最新的在前。从 v0.8 → v0.9 起，每一节的名字就是下面这一条的名字（例如 **v3.0 → v3.1**）；更早的各节用编号：
 >
+> - **v3.8 → v3.9**：三个镜像一起 `docker compose pull` 和 `docker compose up -d`。主库启动时升到 schema 16，先写副本 `backups/xexam-schema15-<日期时间>.db`（多一张保存学习日的新表）；AI 库仍是 schema 12。没有新变量，也不用改 `docker-compose.yml` 或 Nginx。每个浏览器里手写文字或普通文字的选择变成账户的设置。回退到 v3.8 不需要恢复数据。
 > - **v3.7 → v3.8**：三个镜像一起 `docker compose pull` 和 `docker compose up -d`。启动时主数据库升到 schema 15，AI 数据库升到 schema 12，各自先写自己的副本（`backups/xexam-schema14-<日期时间>.db`、`backups/xexam-ai-schema11-<日期时间>.db`）。没有新变量，也不用改 `docker-compose.yml`。数据库很大时，第一次启动可能要几分钟。回退到 v3.7：主数据库不用恢复，AI 数据库需要恢复副本或执行两行 SQL。
 > - **v3.6 → v3.7**：三个镜像 `docker compose pull` 和 `docker compose up -d`。主库启动时先写副本 `backups/xexam-schema13-<日期-时间>.db`，再升到 schema 14（多一张存图片的表）；AI 库仍是 schema 11。没有新变量，也不用改 `docker-compose.yml`。如果你自己在 Xexam 前面放了反向代理，请让它允许 80 MB 的上传。回退到 v3.6 不需要恢复数据。
 > - **v3.5 → v3.6**：三个镜像 `docker compose pull` 和 `docker compose up -d`，不用做别的。schema 没有变化（主库 schema 13，AI 库 schema 11），没有新变量，也不用改 `docker-compose.yml` 或 Nginx。回退到 v3.5 不需要恢复数据。
@@ -40,6 +41,28 @@
 > **从更早的版本直接升级到 v1.0**，用当前的镜像会一次做完下面各节的每一步：写一份以数据库原来的 schema 命名的备份，然后迁移到当前的 schema（主数据库是 6，AI 数据库是 4）。下面各节是为它们升级到的那个版本写的，所以某一节写 schema 5 的地方，v1.0 最后停在 schema 6，日志里会写 `Upgraded the database to schema 6`，`/api/info` 显示 `1.0`，ai-service 创建的数据库是 schema 4。
 >
 > **从 v0.6 或更早的版本升级，都会下架你所有的题。** 从 v0.7 起只能导入六列 Excel 格式，每次启动都会下架从以前版本的三列和四列格式导入的题；v0.6 及更早版本的每道题都是这两种格式之一。题库、学习记录和统计保留。升级之前请为每份工作簿准备好六列格式的版本（见 [usage.md](usage.md) 第 12 节），升级之后用它更新每个题库（第 2.4 节）。
+
+## v3.8 → v3.9
+
+### 有什么变化
+
+- **主数据库** 启动时从 schema 15 升到 **schema 16**，先写它自己的副本（`/data/backups/xexam-schema15-<日期时间>.db`）：多一张新表 `study_days`；已有的行都不变。**AI 数据库** 仍是 schema 12。详情见 [database.md](database.md) 第 6.27 节。
+- **风格属于账户**：手写文字或普通文字（**Aa**）现在和主题一样是一项设置，每台设备上都相同。浏览器里原来的选择，会在升级后这个人第一次用它打开 Xexam 时转存到账户，只转一次；几个人共用一个浏览器时，每个人都是这样。两个浏览器里选得不一样时，以先打开的那个为准。从没按过 **Aa** 的人仍是手写风格。
+- **主页、学习记录和错题本看起来不一样了**，错题本在菜单里有了自己的一项。什么都不用设置。过去的学习日根据还保留着的记录（每人最新的 500 条）填好；更早的日子找不回来。
+- **主页的“今天”是服务器的日期。** 学习记录写的是服务器的时间，所以服务器和使用它的人不在同一个时区时，请检查 `TZ`（[deployment.md](deployment.md) 第 3.1 节）。
+- **调用 API 的脚本** 照常工作。`GET` 和 `POST /api/settings` 多了键 `handMode`，末尾还有 `stored`；`GET /api/auth/state` 多了 `now`；`GET /api/records` 多了 `days`（[api.md](api.md)）。
+
+### 升级
+
+请留出大约和主数据库一样大的可用磁盘空间，用来写备份副本。`docker compose pull`，再 `docker compose up -d`；三个镜像一起升级。`docker-compose.yml`、`.env` 和数据卷都保持原样。后端日志会写 `Upgraded the database to schema 16. A copy of the previous version was saved first: /data/backups/xexam-schema15-….db …`。还开着的 v3.8 页面会提示 **Xexam 有新版本了。**，带刷新按钮。
+
+### 检查
+
+程序菜单里显示 **Xexam v3.9**，并且有 **错题本** 这一项。在一台设备上按一下 **Aa**，再用同一个账户在另一台设备上打开 Xexam：两边的风格一样。
+
+### 回退到 v3.8
+
+把三个镜像的 `:latest` 改成 `:v3.8`，再运行 `docker compose up -d`。**不需要恢复数据。** v3.8 会原样打开主数据库，忽略学习日；它保存的记录所在的日子，在下次启动 v3.9 时补上（[database.md](database.md) 第 6.28 节）。它也会忽略账户里保存的风格：每个浏览器又从手写开始，并像以前一样各记各的选择。下次升级之后，账户里保存的风格重新生效。要回退到更早的版本，接着看下一节。
 
 ## v3.7 → v3.8
 

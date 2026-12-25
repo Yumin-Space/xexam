@@ -279,8 +279,10 @@ class Device:
     def save_settings(self, **kw):
         # v3.0: answerFx off for the walk; only the W-FX checks turn the effects on. Nothing for `push` or `tz` (v3.1): the
         # default (push on, tz auto) is fine, headless Chrome never gets the notification permission and never subscribes.
+        # v3.9: the look (Aa) belongs to the account: every device starts in the hand-written one (the default), whatever a check
+        # before it left behind; a check about the plain look says so itself (`handMode=False`, or a press of #hand-btn).
         body = {'uiLang': self.lang, 'questionLang': self.lang, 'theme': self.theme, 'autoAdvance': False,
-                'answerFx': False}
+                'answerFx': False, 'handMode': True}
         body.update(kw)
         return self.js("(async () => { const r = await fetch('/api/settings', {method: 'POST', headers: "
                        "{'Content-Type': 'application/json'}, body: %s}); localStorage.removeItem('xexam.settings.v1'); "

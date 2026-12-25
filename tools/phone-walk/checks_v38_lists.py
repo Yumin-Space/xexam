@@ -2,13 +2,16 @@
 """v3.8 checks: the first screen of Home without the phone guide, and long review lists. Made-up data only: a user of its own
 (AI+ paused, so its AI controls are greyed and explain themselves in a tip) and a bank of 300 sums; both are deleted at the end.
 
-  W-V38-HOME  home     393x852: the phone guide (dismissed by device.py) is not on the page, and the start tile is on the first screen
+  W-V38-HOME  home     393x852: the phone guide (dismissed by device.py) is not on the page, and the start tile is on the first screen,
+                       right under the greeting and (v3.9) the study days
   W-V38-LONG  records  393x852 and 1280x800, a record of 300 wrong answers ("record") and the wrong-question notebook ("notebook"):
-                       the list is there within BUDGET_MS and all its cards are drawn a little later; the browser skips the cards outside the screen (content-visibility);
+                       the list is there within BUDGET_MS and all its cards are drawn a little later (v3.9: the notebook is a folding list, its
+                       rows are all there at once); the browser skips the cards outside the screen (content-visibility);
                        a jump to card 150 from the question strip, right after opening, puts it right under the top bar, and a jump
                        to a card near it too; a redraw of the page (the theme button) leaves that card where it is: at once, while
-                       cards are still being drawn, and later, with the strip folded and open; the tip of a greyed control in it,
-                       opened with the keyboard, stands right above or below the control
+                       cards are still being drawn, and later, with the strip folded and open (the notebook: with the row folded and open,
+                       and an open row stays open); the tip of a greyed control in it, opened with the keyboard, stands right above or
+                       below the control
 
 Registered in checks.py (GROUPS_V38_LISTS); run alone with --only 'W-V38-HOME,W-V38-LONG'.
 """
@@ -17,7 +20,7 @@ import time
 
 import demo_banks
 import seed
-from checks import goto, until
+from checks import goto, phone, until
 from checks_v13 import verdict
 from checks_v22 import js
 from checks_v33 import cases
@@ -32,26 +35,28 @@ CARD = 150                  # the card the list is read at (counted from 1)
 BUDGET_MS = 6000
 MOVE_OK = 10               # px a card may move in a redraw: the kept heights of the cards above it are whole pixels
 
+# state -> the list, its cards, and what is in a card that is drawn
+PARTS = {'record': ('.rvlist', '.rvlist > .rv', '.paper'), 'notebook': ('.nb-list', '.nb-list > .nb-item', '.nb-row')}
 OPEN_JS = """(async () => { const t0 = performance.now(); location.hash = '%s';
   while (performance.now() - t0 < 60000) {
     await new Promise((r) => requestAnimationFrame(r));
-    if (document.querySelectorAll('.rvlist > .rv').length === %d) break;
+    if (document.querySelectorAll('CARDS').length === %d) break;
   }
   await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
-  return {n: document.querySelectorAll('.rvlist > .rv').length, ms: Math.round(performance.now() - t0)}; })()"""
-CV_JS = """const c = document.querySelector('.rvlist > .rv');
+  return {n: document.querySelectorAll('CARDS').length, ms: Math.round(performance.now() - t0)}; })()"""
+CV_JS = """const c = document.querySelector('CARDS');
 return !CSS.supports('content-visibility', 'auto') || getComputedStyle(c).contentVisibility === 'auto';"""
 # where the card stands, and where a jump has to put it: 12 px under the pinned top bar
-TOP_JS = """const c = document.querySelectorAll('.rvlist > .rv')[%d];
+TOP_JS = """const c = document.querySelectorAll('CARDS')[%d];
 return {top: c.getBoundingClientRect().top, want: (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--top-h')) || 0) + 12};"""
 # a jump (or a scroll) and a redraw a moment later, both timed in the page
-EARLY_JS = """window.__early = async (i) => { const top = () => document.querySelectorAll('.rvlist > .rv')[i].getBoundingClientRect().top;
+EARLY_JS = """window.__early = async (i) => { const top = () => document.querySelectorAll('CARDS')[i].getBoundingClientRect().top;
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-  %s; for (let k = 0; k < 200 && !document.querySelectorAll('.rvlist > .rv')[i].querySelector('.paper'); k++) await wait(20);
+  %s; for (let k = 0; k < 200 && !document.querySelectorAll('CARDS')[i].querySelector('DRAWN'); k++) await wait(20);
   await wait(150);
-  const before = top(), drawn = document.querySelectorAll('.rvlist > .rv .paper').length, old = document.querySelector('.rvlist');
+  const before = top(), drawn = document.querySelectorAll('CARDS DRAWN').length, old = document.querySelector('LIST');
   document.querySelector('.theme-btn').click();
-  for (let k = 0; k < 100 && (document.querySelector('.rvlist') || old) === old; k++) await wait(20);
+  for (let k = 0; k < 100 && (document.querySelector('LIST') || old) === old; k++) await wait(20);
   await wait(300); return {before, after: top(), drawn}; }; 1"""
 # focuses the control before the first one with a tip in the card: one press of Tab then opens the tip
 BEFORE_TIP_JS = """(() => { const c = document.querySelectorAll('.rvlist > .rv')[%d];
@@ -116,7 +121,8 @@ def home_case(rc, lang, theme, size):
     r = js(d, "const h = document.querySelector('.dash-hero'); return {guide: !!document.getElementById('gd-card'), top: h ? h.getBoundingClientRect().top : null};")
     if r['guide']:
         p.append('the phone guide is on the page although it was dismissed')
-    if r['top'] is None or r['top'] > 300:
+    # the bar, the greeting and the study days (150 px high) stand above it
+    if r['top'] is None or r['top'] > 350:
         p.append('the start tile begins at %s px' % r['top'])
     rc.rec('W-V38-HOME', 'home', 'first-screen', USER.split('@')[0], size, lang, theme, not p,
            '; '.join(p) or 'no guide, the start tile begins at %d px' % r['top'], d)
@@ -127,10 +133,16 @@ def long_case(rc, lang, theme, size, state):
     rid = make_record(rc)
     d = rc.dev(USER, lang, theme, size)
     p = []
+
+    def of(code):
+        for name, sel in zip(('LIST', 'CARDS', 'DRAWN'), PARTS[state]):
+            code = code.replace(name, sel)
+        return code
+
     goto(d, '#/records')
     until(d, "document.querySelector('.page-records .page-head')", 10)
     time.sleep(0.5)
-    r = d.js(OPEN_JS % ('#/records/%d' % rid if state == 'record' else '#/records/wrong', COUNT))
+    r = d.js(of(OPEN_JS) % ('#/records/%d' % rid if state == 'record' else '#/records/wrong', COUNT))
     ms = r['ms']
     if r['n'] != COUNT:
         p.append('%d of %d cards' % (r['n'], COUNT))
@@ -139,16 +151,16 @@ def long_case(rc, lang, theme, size, state):
     if p:
         verdict(rc, 'W-V38-LONG', 'records', state, USER.split('@')[0], lang, theme, size, d, p, '')
         return
-    if not js(d, CV_JS):
+    if not js(d, of(CV_JS)):
         p.append('every card is laid out, also those far outside the screen (no content-visibility: auto)')
 
     def top():
-        return js(d, TOP_JS % (CARD - 1))
+        return js(d, of(TOP_JS) % (CARD - 1))
 
     def redraw(what):
         a = top()['top']
-        d.js("window.__oldList = document.querySelector('.rvlist'); document.querySelector('.theme-btn').click(); 1")
-        if not until(d, "document.querySelector('.rvlist') && document.querySelector('.rvlist') !== window.__oldList", 8):
+        d.js(of("window.__oldList = document.querySelector('LIST'); document.querySelector('.theme-btn').click(); 1"))
+        if not until(d, of("document.querySelector('LIST') && document.querySelector('LIST') !== window.__oldList"), 8):
             p.append('the theme button did not redraw the page')
         time.sleep(0.8)
         b = top()['top']
@@ -156,8 +168,8 @@ def long_case(rc, lang, theme, size, state):
             p.append('a redraw (%s) moved the card by %d px' % (what, round(b - a)))
 
     # while most cards are still empty boxes: a redraw right after the jump
-    d.js(EARLY_JS % ("document.querySelectorAll('#rv-strip button')[%d].click()" % (CARD - 1) if state == 'record'
-                     else "document.querySelectorAll('.rvlist > .rv')[%d].scrollIntoView({block: 'start'})" % (CARD - 1)))
+    d.js(of(EARLY_JS) % ("document.querySelectorAll('#rv-strip button')[%d].click()" % (CARD - 1) if state == 'record'
+                         else of("document.querySelectorAll('CARDS')[%d].scrollIntoView({block: 'start'})" % (CARD - 1))))
     r = d.js("window.__early(%d)" % (CARD - 1))
     if abs(r['after'] - r['before']) > MOVE_OK:
         p.append('a redraw right after opening moved the card by %d px (%d cards were drawn)' % (round(r['after'] - r['before']), r['drawn']))
@@ -165,12 +177,12 @@ def long_case(rc, lang, theme, size, state):
         d.js("document.querySelectorAll('#rv-strip button')[%d].click(); 1" % (CARD + 1))
         time.sleep(0.3)
         settle(d)
-        t = js(d, TOP_JS % (CARD + 1))
+        t = js(d, of(TOP_JS) % (CARD + 1))
         if abs(t['top'] - t['want']) > 2:
             p.append('the jump to card %d, near by, ended at %d px, not at %d' % (CARD + 2, round(t['top']), round(t['want'])))
 
-    if not until(d, "document.querySelectorAll('.rvlist > .rv .paper').length === %d" % COUNT, 40):
-        p.append('only %d cards are drawn in the end' % d.js("document.querySelectorAll('.rvlist > .rv .paper').length"))
+    if not until(d, of("document.querySelectorAll('CARDS DRAWN').length === %d" % COUNT), 40):
+        p.append('only %d cards are drawn in the end' % d.js(of("document.querySelectorAll('CARDS DRAWN').length")))
     if state == 'record':
         before = top()['want']
         d.js("document.querySelectorAll('#rv-strip button')[%d].click(); 1" % (CARD - 1))
@@ -180,13 +192,22 @@ def long_case(rc, lang, theme, size, state):
         # the top bar may slide away on the way: the card then stands where the bar still was, or at the top
         if not t['want'] - 2 <= t['top'] <= max(before, t['want']) + 2:
             p.append('the jump to card %d ended at %d px, not at %d' % (CARD, round(t['top']), round(t['want'])))
-    d.js("document.querySelectorAll('.rvlist > .rv')[%d].scrollIntoView({block: 'start'}); 1" % (CARD - 1))
+    d.js(of("document.querySelectorAll('CARDS')[%d].scrollIntoView({block: 'start'}); 1" % (CARD - 1)))
     time.sleep(0.8)
-    redraw('strip folded' if state == 'record' else 'notebook')
+    redraw('strip folded' if state == 'record' else 'row folded')
+    if state == 'notebook':
+        # the row opened with its answer: it stays open over a redraw, and in its place
+        opened = of("[...document.querySelectorAll('CARDS')[%d].querySelectorAll('.nb-row[aria-expanded=true], .nb-body .verdict')].length" % (CARD - 1))
+        for sel in ('.nb-row', '.nb-show'):
+            d.js(of("document.querySelectorAll('CARDS')[%d].querySelector('%s').click(); 1" % (CARD - 1, sel)))
+            time.sleep(0.4)
+        redraw('row open')
+        if d.js(opened) != 2:
+            p.append('the open row is folded, or without its answer, after a redraw')
     if state == 'record':
         d.js("(() => { const b = document.querySelector('.strip-toggle'); if (b.getAttribute('aria-expanded') !== 'true') b.click(); return 1 })()")
         time.sleep(0.4)
-        d.js("document.querySelectorAll('.rvlist > .rv')[%d].scrollIntoView({block: 'center'}); 1" % (CARD - 1))
+        d.js(of("document.querySelectorAll('CARDS')[%d].scrollIntoView({block: 'center'}); 1" % (CARD - 1)))
         time.sleep(0.8)
         redraw('strip open')
         # the control goes to the middle of the screen first: a page that scrolls on the way to the focus closes the tip
@@ -207,7 +228,7 @@ def long_case(rc, lang, theme, size, state):
 
 def g_v38_lists(rc):
     try:
-        cases(rc, 'W-V38-HOME', 'home', home_case, [PHONE])
+        cases(rc, 'W-V38-HOME', 'home', home_case, [PHONE], ok=phone)
         cases(rc, 'W-V38-LONG', 'records', long_case, [PHONE, DESKTOP], extra=['record', 'notebook'])
     finally:
         admin = rc.session('admin')

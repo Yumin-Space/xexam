@@ -1,52 +1,8 @@
-// v2.6 preview (owner): hand-drawn doodles for blackboard mode. A paper plane on a looping flight line for the Home's
-// "Exam & practice" tile, drawn with the same seeded sketch strokes as the boards (two slightly offset strokes per line), in
-// the tile's text colour. Decoration only: aria-hidden, no pointer events, shown by the stylesheet only in blackboard mode.
+// v2.6 (owner): small hand-drawn pictures of the hand-written look, drawn with the same seeded sketch strokes as the boards (two slightly
+// offset strokes per line): the ruler and the pencil on the two start keys, and the picture of AI Chat's first page. Decoration only:
+// aria-hidden, no pointer events, shown by the stylesheets. (The drawings of v3.9 are in art/.)
 import { hachure, rng, sketchCircle, sketchCurve, sketchLine, type Pt } from '../domain/sketch.ts';
-import { strokes, svg } from './chalk-board.ts';
-
-const W = 220;
-const H = 68;
-
-/** The paper plane with its flight line (three loops, then a stroke that meets the plane at its underside) */
-export function planeDoodle(): SVGSVGElement {
-  const box = { w: W, h: H };
-  // The flight line: low at the left, rising steadily and faster towards the plane (the loop centres follow about
-  // y = 58.5 - 25 (x / 188)^1.7, so the whole line climbs with the plane and ends at the plane's own angle), three loops
-  // of growing size on the way
-  const trail: Pt[] = [{ x: 3, y: 66 }];
-  const loops: Array<[number, number, number]> = [[30, 57.4, 9], [74, 53.5, 10], [120, 46.8, 11]];
-  for (const [cx, cy, r] of loops) {
-    trail.push({ x: cx - r * 1.6, y: cy + r * 0.9 }, { x: cx + r * 0.2, y: cy + r }, { x: cx + r, y: cy }, { x: cx, y: cy - r },
-      { x: cx - r, y: cy - r * 0.1 }, { x: cx - r * 0.3, y: cy + r * 0.8 }, { x: cx + r * 1.4, y: cy + r * 0.4 });
-  }
-  // the line climbs all the way: after the last loop it still rises and meets the plane low on its keel, under the far
-  // wing (the plane stands a little above the line, so its folded shape stays clear and it does not read as an arrow)
-  trail.push({ x: 150, y: 41.5 }, { x: 165, y: 38.4 }, { x: 177, y: 35.6 }, { x: 186.4, y: 33.6 });
-  // A folded paper plane seen from the side and a little above, nose top right: the near wing on top (nose, wing tip,
-  // fold), the far wing peeking out behind it, and the keel hanging under the fold; the keel is hatched as the shaded
-  // side, which is what makes it read as folded paper rather than a flat triangle
-  const nose = { x: 216, y: 5 };
-  const wingTip = { x: 166, y: 15 };       // the near wing's back corner
-  const fold = { x: 184, y: 25 };          // where the wings meet the keel
-  const farTip = { x: 176, y: 31 };        // the far wing, behind
-  const keel = { x: 190, y: 47 };          // the keel's lowest corner
-  const paths = [
-    ...strokes(sketchCurve(trail, rng(41), box, { jitter: 2.2 }), 'dash-doodle-line'),
-    // the shaded keel first (under the outlines)
-    svg('path', { d: hachure([nose, fold, keel], 2.6, 62, rng(47), box), class: 'dash-doodle-shade' }),
-    // near wing
-    ...strokes(sketchLine(wingTip, nose, rng(42), box), 'dash-doodle-line'),
-    ...strokes(sketchLine(wingTip, fold, rng(43), box), 'dash-doodle-line'),
-    ...strokes(sketchLine(fold, nose, rng(44), box), 'dash-doodle-line'),
-    // far wing
-    ...strokes(sketchLine(fold, farTip, rng(48), box), 'dash-doodle-line'),
-    ...strokes(sketchLine(farTip, { x: 199, y: 20 }, rng(49), box), 'dash-doodle-line'),
-    // keel
-    ...strokes(sketchLine(fold, keel, rng(45), box), 'dash-doodle-line'),
-    ...strokes(sketchLine(keel, nose, rng(46), box), 'dash-doodle-line'),
-  ];
-  return svg('svg', { class: 'dash-doodle', viewBox: `0 0 ${W} ${H}`, 'aria-hidden': 'true', focusable: 'false' }, ...paths);
-}
+import { strokes, svg } from '../utils/svg.ts';
 
 const ICON = { w: 32, h: 24 };
 

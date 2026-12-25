@@ -41,3 +41,16 @@ dialog.dlg-viewer.is-swiping::backdrop { opacity: var(--swipe-bd, 1); }
 :root .vw-panes.vw-swiping .vw-chat.is-swiping { background: var(--card); min-height: 100%; }
 /* The memory card on wide screens is a card (ai.css): it keeps its card colour while it moves */
 :root .ai-memwrap.is-swiping { background: var(--card); }
+
+/* v3.9: another page comes in softly: the head and the first blocks one after the other. Only opacity on the page itself, so what is
+   pinned in it stays where it is; and nothing is left on a block afterwards (a transform would hold every tip and fixed box in it) */
+@media (prefers-reduced-motion: no-preference) {
+  .page-in { animation: page-in .2s ease-out backwards; }
+  .page-in.page-dash > *, .page-in.page-records > *, .page-in.page-result > * { animation: rise-in .28s cubic-bezier(.2, .8, .2, 1) backwards; }
+  .page-in > :nth-child(2) { animation-delay: .03s; }
+  .page-in > :nth-child(3) { animation-delay: .06s; }
+  .page-in > :nth-child(4) { animation-delay: .09s; }
+  .page-in > :nth-child(n+5) { animation-delay: .12s; }
+}
+@keyframes page-in { from { opacity: 0; } }
+@keyframes rise-in { from { opacity: 0; transform: translateY(10px); } }

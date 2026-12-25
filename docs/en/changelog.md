@@ -6,6 +6,36 @@ The changes in each version of Xexam, newest first. The **About Xexam** page of 
 
 <!-- Every update adds one entry at the very top of all three changelogs (docs/en, docs/ja and docs/zh-CN): ### vX.Y — date, with the version equal to CODE_VERSION in VERSION and the same headings in all three (CI checks this). The About page shows the entries and the GitHub Release notes come from the English one, so keep to simple Markdown: paragraphs, "- " bullets, nested "  - " bullets, **bold** and `code`. Links are relative to this folder. -->
 
+### v3.9 — 2026-12-26
+
+**Xexam has two looks now, hand-written with calm ink drawings or plain, and your account keeps the one you choose for all your devices. Main schema 16 (a backup copy is written first), AI schema 12; upgrade the three images together ("v3.8 → v3.9" in [migration.md](migration.md)).**
+
+- **Two looks**
+  - **Aa** switches the look for your whole account, like the theme and the language. What your browser had chosen until now moves over once.
+  - The hand-written look (the default) has new ink drawings: the world from the atom to the galaxy, books and measuring tools. With normal text there are none.
+  - Switching keeps everything on the page in its place, and Xexam opens as fast as before.
+- **Home**
+  - **Your study days**: a green square for each day or, hand-written, a calendar of four weeks with red marks and a picture that changes with the time of day. Tap a day to read what you did. The server counts the days, so they stay when old records are removed or one is deleted.
+  - **Practise again** starts a practice like your last round, **Redo mistakes** one with ten questions of your wrong-answer notebook.
+  - The greeting counts today's questions and your days in a row, and the leaderboard says how many more correct answers you need to pass the next person.
+- **Exams and practice**
+  - **Same as last time** is a large button now, **Time limit** suggests the minutes, and **Notebook** works before you tick a bank.
+  - The progress line shows which questions are answered, right, wrong or marked.
+  - On a phone you can swipe to the next or the previous question. A swipe never submits.
+  - The claw marks of a wrong answer are gone after about two seconds.
+  - Practice questions that you did not check are listed as **Not checked**, no longer as wrong.
+  - The result says how it compares with the last time and how many questions left the wrong-answer notebook. **New questions** starts another set from the same sheets, questions you have never answered first.
+- **Wrong-answer notebook and study records**
+  - The notebook has its own entry in the menu, **Wrong answers**. It is now a list that unfolds: read the question, think, then **Show the answer**. Every question shows how many right answers it still needs.
+  - **Practise 10** takes the questions that are nearest to leaving the notebook first.
+  - On phones and tablets the records stand under their day with the accuracy first, and the line of your latest results is there too.
+- **Sign-in page**: beside the language there are now **Aa** and a light / dark button. All three change only this page; once you are signed in, your own settings count.
+- **AI**
+  - A new AI Chat offers a few questions to start with; a tap only writes one into the message box.
+  - **AI analysis** asks first when you have not checked a practice question yet, because it gives the answer away.
+- **Computers and tablets**: the top bar stays in view while you scroll; on a computer it has links to the main pages. Settings and User management are as wide as the other pages, and very wide screens show larger question text.
+- **API**: `GET` and `POST /api/settings` have the new key `handMode` and end with `stored`; `GET /api/records` has `days`, `GET /api/auth/state` has `now`. All changes are in [api.md](api.md).
+
 ### v3.8 — 2026-12-25
 
 **An unfinished exam or practice now belongs to your account: start on the phone, go on at the computer, and once it is finished it is gone everywhere. There are also many improvements to exams and practice, the import, the AI features, administration and speed. Main schema 15, AI schema 12, each after a backup copy; upgrade the three images together ("v3.7 → v3.8" in [migration.md](migration.md)).**

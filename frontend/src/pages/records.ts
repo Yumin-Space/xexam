@@ -2,15 +2,20 @@
 // (#/records/<id>) and the wrong-answer review (#/records/wrong). Page-local UI state (filters, detail loading, the review
 // filter) lives in this module; the filter rules are in domain/records-filter.ts.
 import '../styles/records.css';
+import { art, emptyArt } from '../art/index.ts';
+import type { ScoreInfo } from '../art/types.ts';
 import { ApiError } from '../api/client.ts';
 import { bankName, modeName, pageHead, recordBankNames } from '../components/common.ts';
 import { aiPlusNow, naTag } from '../components/ai-plus-controls.ts';
 import { openAiSummary } from '../components/ai-summary.ts';
+import { notebookList, notebookMeter, notebookSwitch } from '../components/notebook-list.ts';
+import { dayText, trendChart } from '../components/trend-chart.ts';
 import { iconButton, withReason } from '../components/icon-button.ts';
 import { miniIcon } from '../components/mini-icons.ts';
 import { kindTag } from '../components/kind-tag.ts';
 import { controlState, recordSummaryExtra, unavailableParts, type AiPlusView, type ControlState } from '../domain/ai-plus.ts';
 import { kindOf } from '../domain/attempt.ts';
+import { wholeNotebook } from '../domain/choice.ts';
 import {
   NO_FILTERS, filterCount, focusAfterDelete, isFiltered, isKindFilter, matchesRecord, pageRecords, recordsPageSize, type RecordFilters,
 } from '../domain/records-filter.ts';
@@ -18,18 +23,20 @@ import { pager } from '../components/pager.ts';
 import { matches, PHONE_MQ } from '../utils/media.ts';
 import { UR, cachedUserRecord, clearUserRecords, enterUserRecords, loadUserRecord, loadUserRecords, newListUi, type ListUi } from '../state/user-records.ts';
 import { jumpButton } from '../components/review-jump.ts';
-import { reviewList } from '../components/review-list.ts';
 import { reviewItem, reviewParts, type ReviewFilter, type ReviewRow } from '../components/review.ts';
 import { groupBanks } from '../domain/categories.ts';
-import { defaultFilter, resultCounts } from '../domain/exam-timer.ts';
+import { defaultFilter, isEmptyAnswer, resultCounts } from '../domain/exam-timer.ts';
 import { inNotebook, masterStreakOf, percentOf, shuffle } from '../domain/grading.ts';
+import { groupByDay } from '../domain/trend.ts';
+import { byMisses, leftOf, pickWeak, WEAK_ROUND } from '../domain/weak-pick.ts';
 import { errorText } from '../i18n/errors.ts';
 import { t, tn, type MsgKey } from '../i18n/index.ts';
 import { routeHash, type Route } from '../router.ts';
 import { loadRecord, navigate, onRouteChange, onSignedIn, render, startExam } from '../state/actions.ts';
 import { refreshRecords } from '../state/digests.ts';
+import { choiceOfRecord } from '../state/last-choice.ts';
 import { S, bankIdsOf } from '../state/store.ts';
-import type { Mode, Question, RecordBank, RecordDetail, RecordItem, RecordSummary, UserRecordDetail, UserRef } from '../types/api.ts';
+import type { Mode, Question, QuestionStat, RecordBank, RecordDetail, RecordItem, RecordSummary, UserRecordDetail, UserRef } from '../types/api.ts';
 import { h } from '../utils/dom.ts';
 import { fmtTime } from '../utils/format.ts';
 import { DELETE_ALL_ID, deleteBusy, leaveRecord, removeAll, removeOne } from './records-delete.ts';
@@ -143,29 +150,29 @@ function banksInRecords(records: readonly RecordSummary[]): RecordBank[] {
   return [...seen.values()].sort((a, b) => Number(a.deleted) - Number(b.deleted) || a.id - b.id);
 }
 
-/** The overview follows every filter, the type included: its first number counts exams, practice sessions or both */
-function summaryContent(rows: readonly RecordSummary[], total: number, filters: Readonly<RecordFilters>): HTMLElement[] {
+/** The page of a record: the own one, or (`tg`) the one of the user an administrator is reading */
+const recordHref = (id: number, tg: number | null): string => routeHash(tg == null ? { name: 'record', id } : { name: 'userRecord', user: tg, id });
+
+/** The overview follows every filter, the type included: its first number counts exams, practice sessions or both. v3.9: with the
+ *  line of the latest results, on phones too (it took the place of small bars that only wide screens had) */
+function summaryContent(rows: readonly RecordSummary[], total: number, filters: Readonly<RecordFilters>, tg: number | null): HTMLElement[] {
   const none = t('common.none');
   const kpi = (value: string, label: string): HTMLElement => h('div', { class: 'rec-kpi' }, h('b', { class: 'num' }, value), h('span', null, label));
   const avg = rows.length ? percentOf(rows.reduce((s, r) => s + r.percent, 0), rows.length * 100) : null;
   const best = rows.length ? Math.max(...rows.map((r) => r.percent)) : null;
-  const recent = rows.slice(0, 12).reverse();
   const scope = isFiltered(filters) ? tn('records.summary.scopeFiltered', rows.length) : tn('records.summary.scopeAll', total);
   const countLabel = filters.kind === 'exam' ? 'records.summary.exams' : filters.kind === 'practice' ? 'records.summary.practices' : 'records.summary.records';
-  // Up to 640 px the heading and the scope line are only hidden visually (RC-2): the panel stays named, the row stays short
+  const chart = trendChart(rows, (r) => recordHref(r.id, tg));
+  // The heading and the scope line are only hidden visually (RC-2): the panel stays named, the numbers speak for themselves
   return [
-    h('h2', { id: 'rec-sum-h' }, t('records.summary.heading')),
-    h('p', { class: 'rec-scope' }, scope),
-    h('div', { class: 'rec-sum-grid' },
-      kpi(String(rows.length), t(countLabel)),
-      kpi(avg == null ? none : `${avg}%`, t('records.summary.average')),
-      kpi(best == null ? none : `${best}%`, t('records.summary.best')),
-      recent.length ? h('div', { class: 'rec-chart' },
-        h('div', {
-          class: 'bars', role: 'img',
-          'aria-label': t('records.summary.chart', { list: recent.map((x) => `${x.percent}%`).join(t('common.listSep')) }),
-        }, recent.map((x) => h('i', { style: `height:${Math.max(x.percent, 3)}%`, title: `${x.at} · ${x.percent}%` }))),
-        h('span', null, tn('records.summary.recent', recent.length))) : null),
+    h('h2', { id: 'rec-sum-h', class: 'sr-only' }, t('records.summary.heading')),
+    h('p', { class: 'sr-only' }, scope),
+    h('div', { class: 'rec-sum-grid' + (chart ? ' has-trend' : '') },
+      h('div', { class: 'rec-kpis' },
+        kpi(String(rows.length), t(countLabel)),
+        kpi(avg == null ? none : `${avg}%`, t('records.summary.average')),
+        kpi(best == null ? none : `${best}%`, t('records.summary.best'))),
+      chart),
   ];
 }
 
@@ -221,49 +228,57 @@ function deleteButton(r: RecordSummary, onClick: () => void, label = t('records.
   return btn;
 }
 
-/** `view` / `onDelete` null = the administrator's read-only view of another user (`tg`): no AI 总结, no delete, links go to the target routes */
+/**
+ * One record: a table row, on narrow screens a card of two lines (v3.9): the bank with the accuracy, then the time and the figures
+ * with the two icons. The day stands over the cards of a day; the table (wide screens) shows the date in the row instead.
+ * `view` / `onDelete` null = the administrator's read-only view of another user (`tg`): no AI 总结, no delete, links go to the target routes
+ */
 function recordRow(r: RecordSummary, view: AiPlusView | null, onDelete: ((r: RecordSummary) => void) | null, tg: number | null): HTMLElement {
-  const cell = (label: string, cls: string, ...kids: Array<Node | string | null>): HTMLElement =>
-    h('td', { role: 'cell', class: cls, 'data-label': label }, kids);
-  const mode = modeName(r.mode);
+  const cell = (cls: string, ...kids: Array<Node | string | null>): HTMLElement => h('td', { role: 'cell', class: cls }, kids);
+  // "All questions" goes without saying
+  const mode = r.mode === 'all' ? '' : modeName(r.mode);
   const band = r.percent >= 80 ? ' hi' : r.percent < 60 ? ' lo' : '';
-  // "Answered n of m" is shown on a phone card only when something was left out (RC-3); the table always has the column
-  const full = r.answered == null || r.answered >= r.total;
+  // How many were answered is shown only when something was left out (RC-3)
+  const answered = r.answered != null && r.answered < r.total ? tn('records.row.answered', r.answered) : '';
+  // Nothing was answered wrong, or a record from before v0.5: there is nothing to summarise, so there is no button
+  const ai = view?.show && !recordSummaryExtra(r) ? summaryControl(r, controlState(view, null, 'summary')) : null;
+  const facts = [t('records.row.right', { good: r.correct, total: r.total }), t('records.row.time', { time: fmtTime(r.seconds) }), mode, answered];
   return h('tr', {
-    role: 'row',
-    class: full ? null : 'rec-part',
-    // The whole row opens the detail; the link in the date cell is the keyboard / screen-reader way in
+    role: 'row', class: 'rec-row',
+    // The whole row opens the detail; the link in the time cell is the keyboard / screen-reader way in
     onclick: (e: MouseEvent) => {
       if (e.target instanceof Element && e.target.closest('a, button')) return;
       navigate(tg == null ? { name: 'record', id: r.id } : { name: 'userRecord', user: tg, id: r.id });
     },
   },
-  view?.show ? h('td', { role: 'cell', class: 'rec-ai' }, summaryControl(r, controlState(view, recordSummaryExtra(r), 'summary'))) : null,
-  cell(t('records.col.time'), 'rec-time num', h('a', { href: tg == null ? `#/records/${r.id}` : routeHash({ name: 'userRecord', user: tg, id: r.id }), 'data-rec': r.id }, r.at)),
+  cell('rec-time num',
+    h('a', { href: recordHref(r.id, tg), 'data-rec': r.id }, h('span', { class: 'rec-d' }, r.at.slice(0, 11)), r.at.slice(11)),
+    h('span', { class: 'rec-facts' }, facts.filter(Boolean).map((x) => h('span', null, x)))),
   // The kind tag leads the cell, so exams and practice tell apart in the list and in the phone cards alike
-  h('td', { role: 'cell', class: 'rec-banks', 'data-label': t('records.col.banks') },
-    kindTag(kindOf(r)), r.ended === 'timeUp' ? h('span', { class: 'tag kind-tag k rec-timeup' }, t('records.timeUpTag')) : null,
-    h('span', { class: 'rec-bnames' }, recordBankNames(r.banks)), mode ? h('span', { class: 'rec-mode' }, mode) : null),
-  cell(t('records.col.answered'), 'num rec-st rec-st-ans' + (full ? ' rec-full' : ''), `${r.answered ?? t('common.none')} / ${r.total}`),
-  cell(t('records.col.duration'), 'num rec-st rec-st-dur', fmtTime(r.seconds)),
-  cell(t('records.col.score'), 'num rec-st rec-st-ok', `${r.correct} / ${r.total}`),
-  cell(t('records.col.accuracy'), 'num rec-pct' + band, `${r.percent}%`),
-  onDelete ? h('td', { role: 'cell', class: 'rec-act' }, deleteButton(r, () => onDelete(r))) : null);
+  cell('rec-banks',
+    kindTag(kindOf(r)), h('span', { class: 'rec-bnames' }, recordBankNames(r.banks)),
+    r.ended === 'timeUp' ? h('span', { class: 'tag kind-tag k rec-timeup' }, t('records.timeUpTag')) : null,
+    mode ? h('span', { class: 'rec-mode' }, mode) : null),
+  cell('num rec-st', `${r.correct} / ${r.total}`, answered ? h('span', { class: 'rec-mode' }, answered) : null),
+  cell('num rec-st', fmtTime(r.seconds)),
+  cell('num rec-pct' + band, `${r.percent}%`),
+  view?.show ? cell('rec-ai', ai) : null,
+  onDelete ? cell('rec-act', deleteButton(r, () => onDelete(r))) : null);
 }
 
-function recordTable(rows: readonly RecordSummary[], view: AiPlusView | null, onDelete: ((r: RecordSummary) => void) | null, tg: number | null): { el: HTMLElement; body: HTMLElement } {
+function recordTable(rows: readonly RecordSummary[], view: AiPlusView | null, onDelete: ((r: RecordSummary) => void) | null, tg: number | null): HTMLElement {
+  const heads = [t('records.col.time'), t('records.col.banks'), t('records.col.score'), t('records.col.duration'), t('records.col.accuracy')];
   const th = (label: string, hidden = false): HTMLElement =>
     h('th', { role: 'columnheader', scope: 'col' }, hidden ? h('span', { class: 'sr-only' }, label) : label);
-  const body = h('tbody', { role: 'rowgroup' }, rows.map((r) => recordRow(r, view, onDelete, tg)));
-  const el = h('div', { class: 'rec-scroll' },
-    h('table', { class: 'rec-table' + (view?.show ? ' has-ai' : ''), role: 'table' },
+  const cols = heads.length + (view?.show ? 1 : 0) + (onDelete ? 1 : 0);
+  return h('div', { class: 'rec-scroll' },
+    h('table', { class: 'rec-table', role: 'table' },
       h('caption', { class: 'sr-only' }, t('records.table.caption')),
-      h('thead', { role: 'rowgroup' }, h('tr', { role: 'row' },
-        view?.show ? th(t('aiplus.summary'), true) : null,
-        th(t('records.col.time')), th(t('records.col.banks')), th(t('records.col.answered')), th(t('records.col.duration')),
-        th(t('records.col.score')), th(t('records.col.accuracy')), onDelete ? th(t('records.col.actions'), true) : null)),
-      body));
-  return { el, body };
+      h('thead', { role: 'rowgroup' }, h('tr', { role: 'row' }, heads.map((x) => th(x)),
+        view?.show ? th(t('aiplus.summary'), true) : null, onDelete ? th(t('records.col.actions'), true) : null)),
+      groupByDay(rows).map((g) => h('tbody', { role: 'rowgroup' },
+        h('tr', { role: 'row', class: 'rec-dayrow' }, h('th', { role: 'rowheader', scope: 'rowgroup', colspan: cols }, dayText(g.day))),
+        g.rows.map((r) => recordRow(r, view, onDelete, tg))))));
 }
 
 /** A labelled filter control (explicit for/id, so the accessible name is just the label) */
@@ -285,6 +300,8 @@ function clearFilters(ui: ListUi): void {
   // (a half typed date goes too, else its field would move on, see dateInput)
   document.querySelectorAll<HTMLInputElement>('.rec-field input').forEach((i) => { i.value = ''; });
   render();
+  // The pressed button is gone with the filters
+  document.getElementById('rec-ftoggle')?.focus({ preventScroll: true });
 }
 
 /** The record list is not in the store (should not happen after boot): load it, with an error state and retry */
@@ -367,6 +384,7 @@ function renderList(tg: number | null): HTMLElement {
   if (!all.length) {
     page.append(
       h('section', { class: 'panel rec-empty' },
+        emptyArt('records'),
         h('h2', { tabindex: '-1' }, t(ro ? 'records.target.empty' : 'records.empty.title')),
         ro ? null : h('p', { class: 'empty' }, t('records.empty.body')),
         ro ? null : h('div', { class: 'acts' }, h('button', { class: 'btn primary', type: 'button', onclick: () => navigate({ name: 'study' }) }, t('records.empty.start')))),
@@ -400,16 +418,15 @@ function renderList(tg: number | null): HTMLElement {
   const summary = h('section', { class: 'panel rec-sum', 'aria-labelledby': 'rec-sum-h' });
   const count = h('p', { class: 'rec-count', role: 'status' });
   const badRange = h('p', { class: 'rec-warn' }, t('records.filter.badRange'));
-  // Up to 400 px only the x shows (the text stays as the accessible name)
-  const resetBtn = h('button', { class: 'btn quiet rec-reset', type: 'button', title: t('records.filter.reset'), onclick: () => clearFilters(ui) },
-    miniIcon('x', 'rec-ri'), h('span', { class: 'rec-rtxt' }, t('records.filter.reset')));
-  // Up to 640 px the filters fold behind this button (RC-1): [筛选 (n)] · the count · 清除筛选
+  const resetBtn = h('button', { class: 'btn quiet rec-reset', type: 'button', id: 'rec-reset', onclick: () => clearFilters(ui) },
+    miniIcon('x', 'rec-ri'), t('records.filter.reset'));
+  // v3.9: one button beside the list's heading, at every width; the fields open under it, and the count is only said when some are hidden
   const toggleText = h('span', { class: 'rec-ftxt' });
   const toggle = h('button', {
-    class: 'btn rec-ftoggle', type: 'button', 'aria-expanded': String(ui.filtersOpen), 'aria-controls': 'rec-filters',
+    class: 'btn rec-ftoggle', type: 'button', id: 'rec-ftoggle', 'aria-expanded': String(ui.filtersOpen), 'aria-controls': 'rec-filters',
     onclick: () => {
       ui.filtersOpen = !ui.filtersOpen;
-      filterPanel.classList.toggle('open', ui.filtersOpen);
+      fields.hidden = !ui.filtersOpen;
       toggle.setAttribute('aria-expanded', String(ui.filtersOpen));
     },
   }, miniIcon('filter', 'rec-fi'), toggleText, miniIcon('chevDown', 'rec-fchev'));
@@ -435,12 +452,12 @@ function renderList(tg: number | null): HTMLElement {
     ui.page = pg.page;
     shownIds = pg.items.map((r) => r.id);
     const n = filterCount(filters);
-    summary.replaceChildren(...summaryContent(rows, all.length, filters));
+    summary.replaceChildren(...summaryContent(rows, all.length, filters, tg));
     count.textContent = tn('records.count', all.length, { shown: rows.length });
     range.textContent = rows.length ? t('records.range', { from: pg.from, to: pg.to, total: pg.total }) : '';
     toggleText.textContent = n ? `${t('records.filter.heading')} (${n})` : t('records.filter.heading');
     badRange.hidden = !(filters.from && filters.to && filters.from > filters.to);
-    resetBtn.hidden = !isFiltered(filters);
+    state.hidden = !isFiltered(filters);
     // "Delete all" would also delete what the filters hide: it is offered only on the full list (RC-11)
     if (deleteAllBtn) deleteAllBtn.hidden = isFiltered(filters);
     if (!rows.length) {
@@ -449,8 +466,7 @@ function renderList(tg: number | null): HTMLElement {
         h('button', { class: 'btn', type: 'button', onclick: () => clearFilters(ui) }, t('records.filter.reset'))));
       return;
     }
-    const table = recordTable(pg.items, view, onDelete, tg);
-    listBox.replaceChildren(table.el, pager({
+    listBox.replaceChildren(recordTable(pg.items, view, onDelete, tg), pager({
       id: 'rec', page: pg.page, pages: pg.pages, scrollTarget: listBox, preventScroll: true,
       onGo: (p) => {
         ui.page = p;
@@ -484,20 +500,18 @@ function renderList(tg: number | null): HTMLElement {
     refilter();
   });
 
-  const filterPanel = h('section', { class: 'panel rec-filter' + (ui.filtersOpen ? ' open' : ''), 'aria-labelledby': 'rec-filter-h' },
-    h('h2', { id: 'rec-filter-h' }, t('records.filter.heading')),
-    h('div', { class: 'rec-bar' }, toggle, count, resetBtn),
-    // Type and bank first, so that From and To share a row in the two-column phone layout (accuracy comes last)
-    h('div', { class: 'rec-filters', id: 'rec-filters' },
-      field('rec-f-kind', t('records.filter.kind'), kindSel),
-      field('rec-f-bank', t('records.filter.bank'), bankSel),
-      field('rec-f-from', t('records.filter.from'), fromIn),
-      field('rec-f-to', t('records.filter.to'), toIn),
-      field('rec-f-score', t('records.filter.score'), scoreSel)),
-    badRange);
+  // Type and bank first, so that From and To share a row in the two-column phone layout (accuracy comes last)
+  const fields = h('div', { class: 'rec-filters', id: 'rec-filters', role: 'group', 'aria-label': t('records.filter.heading'), hidden: !ui.filtersOpen },
+    field('rec-f-kind', t('records.filter.kind'), kindSel),
+    field('rec-f-bank', t('records.filter.bank'), bankSel),
+    field('rec-f-from', t('records.filter.from'), fromIn),
+    field('rec-f-to', t('records.filter.to'), toIn),
+    field('rec-f-score', t('records.filter.score'), scoreSel));
+  const state = h('div', { class: 'rec-bar' }, count, resetBtn);
 
-  const listPanel = h('section', { class: 'panel rec-listpanel' + (view?.show ? ' has-ai' : ''), 'aria-labelledby': 'rec-list-h' },
-    h('h2', { id: 'rec-list-h', tabindex: '-1' }, t('records.list.heading')),
+  const listPanel = h('section', { class: 'panel rec-listpanel', 'aria-labelledby': 'rec-list-h' },
+    h('div', { class: 'rec-listhead' }, h('h2', { id: 'rec-list-h', tabindex: '-1' }, t('records.list.heading')), toggle),
+    fields, badRange, state,
     // When AI 总结 is greyed for everyone, one note says why (instead of a tag on every row)
     view?.show ? aiNote(controlState(view, null, 'summary')) : null,
     range,
@@ -505,7 +519,7 @@ function renderList(tg: number | null): HTMLElement {
 
   update();
   // "Delete all" is rarely needed: at the end of the page, away from the study actions in the page head
-  page.append(summary, filterPanel, listPanel, h('div', { class: 'rec-foot' }, retention, deleteAllBtn));
+  page.append(summary, listPanel, h('div', { class: 'rec-foot' }, retention, deleteAllBtn));
   restoreFocusAfterDelete(page);
   return page;
 }
@@ -543,12 +557,12 @@ function detailError(id: number, e: unknown, tg: number | null): HTMLElement {
 }
 
 /** A question that no longer exists (deleted with its bank): a small card that still says whether it was right */
-function goneCard(it: RecordItem, no: number): HTMLElement {
+function goneCard(it: RecordItem & { unchecked?: true }, no: number): HTMLElement {
   const unanswered = !it.answer || it.answer.every((x) => x == null);
   const status = it.correct
     ? h('span', { class: 'badge ok' }, t('result.q.correct'))
     : it.unanswered
-      ? h('span', { class: 'badge open' }, t('result.q.notCompleted'))
+      ? h('span', { class: it.unchecked ? 'badge unchecked' : 'badge open' }, t(it.unchecked ? 'result.q.unchecked' : 'result.q.notCompleted'))
       : h('span', { class: 'badge ng' }, unanswered ? t('result.q.unanswered') : t('result.q.wrong'));
   return h('article', { class: 'rv rv-gone' + (it.correct ? ' good' : ''), tabindex: '-1', 'aria-label': t('result.q.no', { n: no }) },
     h('div', { class: 'paper' },
@@ -561,18 +575,22 @@ function detailView(d: RecordDetail, tg: number | null): HTMLElement {
   const ui = uiOf(tg);
   const rec = d.record;
   const who = ro ? targetName(tg, d as UserRecordDetail) : null;
-  const items = [...d.items].sort((a, b) => a.seq - b.seq);
   const active = activeById();
-  // v1.1 (TL-7): a record saved by v1.1 flags its not-completed items; older records and practice have none
+  const kind = kindOf(rec);
+  // v1.1 (TL-7): a record saved by v1.1 flags its not-completed items; older exams have none. v3.9: a practice question whose answer
+  // was never checked is not a wrong one either (it was saved without an answer)
+  const items = d.items
+    .map((it): RecordItem & { unchecked?: true } => (kind === 'practice' && !it.correct && isEmptyAnswer(it.answer) ? { ...it, unanswered: true, unchecked: true } : it))
+    .sort((a, b) => a.seq - b.seq);
   const wrongItems = items.filter((it) => !it.correct && !it.unanswered);
   const counts = resultCounts(items);
   const wrongIds = uniq(wrongItems.map((it) => it.questionId));
   const allIds = uniq(items.map((it) => it.questionId));
   const retryQs = wrongIds.map((id) => active.get(id)).filter(isQuestion);
+  // v3.9: nothing wrong, but some never finished: those are the next step, as on the result page
+  const openQs = wrongIds.length ? [] : uniq(items.filter((it) => !it.correct).map((it) => it.questionId)).map((id) => active.get(id)).filter(isQuestion);
   const retakeQs = allIds.map((id) => active.get(id)).filter(isQuestion);
   const mode: Mode = isMode(rec.mode) ? rec.mode : 'all';
-  // Retry and retake start the same kind as the record: a practice is practised again
-  const kind = kindOf(rec);
   const hasDetail = rec.detail && items.length > 0;
 
   const pair = (label: string, value: string, cls?: string): HTMLElement[] => [h('dt', null, label), h('dd', cls ? { class: cls } : null, value)];
@@ -588,11 +606,11 @@ function detailView(d: RecordDetail, tg: number | null): HTMLElement {
   const hints: string[] = [];
   let retryBtn: HTMLElement | null = null;
   let retakeBtn: HTMLElement | null = null;
-  /** "Retry wrong answers" (built twice: in the score block and after the review list) */
+  /** "Redo 3 mistakes", as on the result page (built twice: in the score block and after the review list; the same kind as the record) */
   const retryButton = (): HTMLElement => h('button', {
     class: 'btn primary', type: 'button', disabled: !retryQs.length,
-    onclick: () => void startExam(shuffle(retryQs), 'retry', kind),
-  }, t('records.detail.retryWrong'));
+    onclick: () => void startExam(shuffle(retryQs), 'retry', kind, { choice: choiceOfRecord(rec) }),
+  }, tn('result.retryWrong', retryQs.length || wrongIds.length));
   /** An icon button that also shows its text where there is room (the text goes under PHONE, RC-8) */
   const labelled = (btn: HTMLButtonElement, text: string): HTMLButtonElement => {
     btn.classList.add('rec-lblbtn');
@@ -605,23 +623,29 @@ function detailView(d: RecordDetail, tg: number | null): HTMLElement {
       retryBtn = retryButton();
       if (!retryQs.length) hints.push(t('records.detail.retryNone'));
       else if (retryQs.length < wrongIds.length) hints.push(tn('records.detail.retrySkip', wrongIds.length - retryQs.length));
+    } else if (openQs.length) {
+      retryBtn = h('button', { class: 'btn primary', type: 'button', onclick: () => void startExam(openQs, 'retry', kind, { choice: choiceOfRecord(rec) }) }, tn('result.doOpen', openQs.length));
     }
     const retakeText = t(kind === 'practice' ? 'records.detail.retakePractice' : 'records.detail.retake');
     retakeBtn = labelled(iconButton({
-      icon: 'retake', label: retakeText, onClick: () => void startExam(shuffle(retakeQs), mode, kind, { limit: rec.limit ?? null }),
+      icon: 'retake', label: retakeText, onClick: () => void startExam(shuffle(retakeQs), mode, kind, { limit: rec.limit ?? null, choice: choiceOfRecord(rec) }),
     }), retakeText);
     (retakeBtn as HTMLButtonElement).disabled = !retakeQs.length;
     if (!retakeQs.length) hints.push(t('records.detail.retakeNone'));
     else if (retakeQs.length < allIds.length) hints.push(tn('records.detail.retakeSkip', allIds.length - retakeQs.length));
   }
-  // AI 总结: the same control as in the list (AI+ users only; a record without detail has no wrong answers to read)
-  const aiBtn = ro ? null : summaryControl(rec, controlState(aiPlusNow(), recordSummaryExtra(rec), 'summary'));
+  // AI 总结: the same control as in the list (AI+ users only), and like there none (v3.9: not a grey one) where no answer was wrong
+  const aiBtn = ro || recordSummaryExtra(rec) ? null : summaryControl(rec, controlState(aiPlusNow(), null, 'summary'));
   // The red trash button, set apart from the study actions (the dialog still asks before anything is deleted)
   const delBtn = ro ? null : labelled(
     deleteButton(rec, () => void removeOne(rec, () => leaveRecord(rec.id)), t('records.detail.delete')),
     t('records.detail.delete'));
   delBtn?.classList.add('rec-del');
 
+  const info: ScoreInfo = {
+    key: `record:${rec.id}`, pct: rec.percent, good: rec.correct, wrong: rec.total - rec.correct - counts.open,
+    label: t('records.detail.scoreLabel', { pct: rec.percent }),
+  };
   const page = h('div', { class: 'page page-records page-record' },
     pageHead(
       who
@@ -630,12 +654,15 @@ function detailView(d: RecordDetail, tg: number | null): HTMLElement {
       backButton(listBackLabel(who), listRoute(tg))),
     ro ? targetNote() : null,
     h('section', { class: 'score rec-score' },
-      h('div', { class: 'big num', role: 'img', 'aria-label': t('records.detail.scoreLabel', { pct: rec.percent }) }, String(rec.percent), h('small', null, '%')),
+      art().score?.(info) ?? h('div', { class: 'big num', role: 'img', 'aria-label': info.label }, String(rec.percent), h('small', null, '%')),
       h('div', { class: 'says' },
         h('p', null, counts.open > 0
-          ? t('result.summaryOpen', { good: rec.correct, wrong: rec.total - rec.correct - counts.open, open: counts.open })
-          : t('records.detail.summary', { correct: rec.correct, total: rec.total })),
-        counts.open > 0 && rec.ended === 'submit' ? h('p', { class: 'dim rec-opennote' }, t('result.openNote')) : null,
+          ? t(kind === 'practice' ? 'result.summaryUnchecked' : 'result.summaryOpen', { good: rec.correct, wrong: rec.total - rec.correct - counts.open, open: counts.open })
+          // (a record from before v0.5 does not know which of the others were wrong)
+          : !hasDetail ? t('records.detail.summary', { correct: rec.correct, total: rec.total })
+            : counts.wrong === 0 ? tn('result.allCorrect', rec.total) : t('result.summary', { good: rec.correct, wrong: rec.total - rec.correct })),
+        counts.open > 0 && (kind === 'practice' || rec.ended === 'submit')
+          ? h('p', { class: 'dim rec-opennote' }, t(kind === 'practice' ? 'result.uncheckedNote' : 'result.openNote')) : null,
         meta,
         ro ? null : h('div', { class: 'acts rec-acts' }, retryBtn, retakeBtn, aiBtn, delBtn),
         hints.length ? h('div', { class: 'rec-hints' }, hints.map((x) => h('p', null, x))) : null)));
@@ -648,8 +675,9 @@ function detailView(d: RecordDetail, tg: number | null): HTMLElement {
   const rows: ReviewRow[] = items.map((it, i) => ({
     correct: it.correct,
     unanswered: it.unanswered,
+    unchecked: it.unchecked,
     render: () => (it.question
-      ? reviewItem({ q: it.question, ans: it.answer, correct: it.correct, unanswered: it.unanswered }, {
+      ? reviewItem({ q: it.question, ans: it.answer, correct: it.correct, unanswered: it.unanswered, unchecked: it.unchecked }, {
         no: i + 1,
         retired: !it.question.active,
         // v0.9: AI analysis of this record's questions (the controls build themselves only for users with the AI+ feature)
@@ -657,8 +685,8 @@ function detailView(d: RecordDetail, tg: number | null): HTMLElement {
       })
       : goneCard(it, i + 1)),
   }));
-  // The default filter: wrong answers first, else the not-completed ones, else all (TL-7); a record from before v1.1 keeps v1.0's
-  const dflt: ReviewFilter = rec.ended ? defaultFilter(counts) : 'wrong';
+  // The default filter: wrong answers first, else the not-completed ones, else all (TL-7; v3.9: of every record, as on the result page)
+  const dflt: ReviewFilter = defaultFilter(counts);
   const parts = reviewParts(ro ? `record:${tg}:${rec.id}` : `record:${rec.id}`, rows, { get: () => ui.detailFilter ?? dflt, set: (f) => { ui.detailFilter = f; } });
   page.append(...parts.els);
   // After reading through the answers, practise the wrong ones without scrolling back up
@@ -681,37 +709,21 @@ function renderDetail(id: number, tg: number | null): HTMLElement {
 
 // ---------------------------------------------------------------- wrong-answer review (#/records/wrong)
 
-/** Wrong count, attempts, current streak, and how many more correct answers in a row take it out of the notebook */
-function notebookStats(q: Question, masterStreak: number): HTMLElement | null {
-  const st = S.progress?.questions?.[q.id];
-  if (!st) return null;
-  // One row: the stats, then a neutral chip with what is still missing (RC-10)
-  return h('div', { class: 'stats wr-stats' },
-    h('p', null, t('records.wrong.stats', { wrong: st.wrong, attempts: st.attempts, streak: st.streak })),
-    h('span', { class: 'wr-left' }, t('records.wrong.leftChip', { n: Math.max(1, masterStreak - st.streak) })));
-}
-
 function renderWrong(): HTMLElement {
   const ms = masterStreakOf(S.progress);
-  const all = (S.bank?.questions ?? []).filter((q) => inNotebook(S.progress?.questions?.[q.id], ms));
+  const stat = (q: Question): QuestionStat | undefined => S.progress?.questions?.[q.id];
+  // v3.9: what was missed most often stands first
+  const all = byMisses((S.bank?.questions ?? []).filter((q) => inNotebook(stat(q), ms)), S.progress);
   const bankIds = bankIdsOf(all);
   if (wrongBank !== 'all' && !bankIds.includes(wrongBank)) wrongBank = 'all';
   const current = (): Question[] => (wrongBank === 'all' ? all : all.filter((q) => q.bank === wrongBank));
 
-  /** "Practise these" (built twice on a long list: in the page head and after the list): starts a practice (immediate
-   *  feedback, v0.7), not an exam, of the notebook questions in the current bank filter */
-  const practise = (): HTMLElement => h('button', {
-    class: 'btn primary', type: 'button',
-    onclick: () => {
-      const qs = current();
-      if (qs.length) void startExam(shuffle(qs), 'weak', 'practice');
-    },
-  }, t('records.wrong.practise'));
   const page = h('div', { class: 'page page-records page-wrong' },
-    pageHead(t('records.wrong.title'), backButton(t('records.wrong.back'), { name: 'records' }, t('records.title')), all.length ? practise() : null));
+    pageHead(t('records.wrong.title'), backButton(t('records.wrong.back'), { name: 'records' }, t('records.title'))));
 
   if (!all.length) {
     page.append(h('section', { class: 'panel rec-empty' },
+      emptyArt('wrong'),
       h('h2', null, t('records.wrong.empty.title')),
       h('p', { class: 'empty' }, t('records.wrong.empty.body')),
       h('p', { class: 'dim' }, tn('records.wrong.intro', ms)),
@@ -719,38 +731,54 @@ function renderWrong(): HTMLElement {
     return page;
   }
 
-  const count = h('p', { class: 'wr-count', role: 'status' });
-  const list = reviewList('wrong');
+  /** Starts a practice (immediate feedback, v0.7), not an exam, of the notebook questions in the current bank filter */
+  const start = (id: string, primary: boolean, text: string, pick: () => Question[]): HTMLElement => h('button', {
+    class: 'btn' + (primary ? ' primary' : ''), type: 'button', id,
+    onclick: () => {
+      const qs = pick();
+      const choice = wholeNotebook(wrongBank === 'all' ? S.banks : S.banks.filter((b) => b.id === wrongBank), primary ? WEAK_ROUND : qs.length);
+      void startExam(qs, 'weak', 'practice', { choice });
+    },
+  }, text);
+  const count = h('p', { class: 'sr-only', role: 'status' });
+  // It stays at the top of the screen while the list is read, so it stands only here and not again after the list
+  const acts = h('div', { class: 'nb-acts' });
+  const meter = h('div', { class: 'nb-meterbox' });
+  const list = notebookList(ms);
   const update = (): void => {
     const qs = current();
-    count.textContent = tn('records.wrong.count', qs.length);
-    list.show(qs.map((q, i) => ({
-      // (the number belongs to the card: another filter gives it another one)
-      key: `${i + 1}:${q.id}`,
-      render: () => reviewItem({ q, ans: null, correct: false }, { no: i + 1, showMine: false, stats: notebookStats(q, ms) }),
-    })));
+    const n = qs.length;
+    count.textContent = tn('records.wrong.count', n);
+    // A short round first: all of them at once is rarely finished
+    acts.replaceChildren(...(n > WEAK_ROUND ? [
+      start('nb-some', true, t('records.wrong.some', { n: WEAK_ROUND }), () => pickWeak(qs, S.progress)),
+      start('nb-all', false, t('records.wrong.all', { n }), () => shuffle(qs)),
+    ] : [start('nb-some', true, tn('records.wrong.these', n), () => shuffle(qs))]));
+    const near = qs.filter((q) => leftOf(stat(q), ms) === 1).length;
+    meter.replaceChildren(notebookMeter(near, n - near, ms));
+    list.show(qs);
   };
 
   let bankFilter: HTMLElement | null = null;
   if (bankIds.length > 1) {
-    const sel = h('select', { class: 'rec-bank-sel' },
-      h('option', { value: 'all' }, t('records.wrong.bankOption', { name: t('records.filter.allBanks'), n: all.length })),
+    const sel = h('select', { class: 'rec-bank-sel', id: 'wr-f-bank', 'aria-label': t('records.filter.bank') },
+      h('option', { value: 'all' }, t('records.wrong.bankOption', { name: t('records.wrong.allBanks'), n: all.length })),
       bankOptions(bankIds.map((id) => ({ id })), ({ id }) => t('records.wrong.bankOption', { name: bankName(id), n: all.filter((q) => q.bank === id).length })));
     sel.value = String(wrongBank);
     sel.addEventListener('change', () => {
       wrongBank = sel.value === 'all' ? 'all' : Number(sel.value);
       update();
     });
-    bankFilter = field('wr-f-bank', t('records.filter.bank'), sel);
+    bankFilter = h('div', { class: 'rec-field' }, sel);
   }
 
   update();
   page.append(
-    h('p', { class: 'wr-intro' }, tn('records.wrong.intro', ms)),
-    h('div', { class: 'wr-tools' }, bankFilter, count),
-    h('h2', { class: 'sr-only' }, t('result.review.heading')),
+    acts, meter,
+    h('div', { class: 'nb-tools' }, bankFilter, notebookSwitch(all, () => list.show(current()))),
+    count,
+    h('h2', { class: 'sr-only' }, t('records.wrong.count', { n: all.length })),
     list.el);
-  if (all.length > 3) page.append(h('div', { class: 'acts wr-foot' }, practise()));
   return page;
 }
 

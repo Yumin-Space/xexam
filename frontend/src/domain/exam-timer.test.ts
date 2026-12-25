@@ -10,6 +10,7 @@ import {
   isEmptyAnswer,
   isTimeUp,
   markUnanswered,
+  markUnchecked,
   noticeDue,
   parseLimitMinutes,
   readLimitControls,
@@ -243,6 +244,17 @@ test('markUnanswered keeps practice rows unchanged and does not mutate the input
   for (const r of out) assert.equal('unanswered' in r, false);
   markUnanswered(rows, 'exam');
   for (const r of rows) assert.equal('unanswered' in r, false);
+});
+
+test('markUnchecked: a practice question without an answer is shown as not checked, and what is sent stays as it was (v3.9)', () => {
+  const rows = [row(['B'], true), row(['A'], false), row(null, false), row([null, null], false), row([0, null], false)];
+  const shown = markUnchecked(rows, 'practice');
+  assert.deepEqual(shown.map((r) => r.unchecked === true), [false, false, true, true, false]);
+  assert.deepEqual(resultCounts(shown), { good: 1, wrong: 2, open: 2 });
+  for (const r of rows) assert.equal('unanswered' in r, false);
+  // an exam has its own mark, and it stays
+  const exam = markUnchecked(markUnanswered(rows, 'exam'), 'exam');
+  assert.deepEqual([resultCounts(exam).open, exam.some((r) => r.unchecked)], [2, false]);
 });
 
 test('examAnswer sends null only for a not-correct empty answer', () => {

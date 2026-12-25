@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { beforeEach, test } from 'node:test';
-import type { RecordDetail, RecordSummary, User } from '../types/api.ts';
+import type { AuthUser, RecordDetail, RecordSummary } from '../types/api.ts';
 
 const fake = {
   calls: [] as unknown[][],
@@ -56,7 +56,7 @@ beforeEach(() => {
   fake.all = async () => ({});
   fake.refresh = async () => {};
   fake.answer = async () => true;
-  S.user = { id: 1 } as User;
+  S.user = { id: 1 } as AuthUser;
   S.records = [rec(3), rec(2), rec(1)];
   S.recordCache.clear();
   S.route = { name: 'record', id: 2 };
@@ -91,7 +91,7 @@ test('an answer that comes after somebody else signed in changes nothing', async
   fake.one = () => g.p;
   const done = removeOne(rec(2), () => leaveRecord(2));
   await new Promise((r) => setTimeout(r, 0));
-  S.user = { id: 9 } as User;
+  S.user = { id: 9 } as AuthUser;
   g.open();
   await done;
   assert.deepEqual([named('applied').length, named('navigate').length, named('toast').length], [0, 0, 0]);
@@ -99,7 +99,7 @@ test('an answer that comes after somebody else signed in changes nothing', async
 
 test('a record already deleted on another device goes here too, also when the list cannot be read again', async () => {
   S.recordCache.set(2, {} as RecordDetail);
-  fake.one = async () => { throw new ApiError('gone', 404); };
+  fake.one = async () => { throw new ApiError('http', 404, 'gone'); };
   fake.refresh = async () => { throw new Error('offline'); };
   await removeOne(rec(2), () => leaveRecord(2));
   assert.equal(S.recordCache.has(2), false);
@@ -109,7 +109,7 @@ test('a record already deleted on another device goes here too, also when the li
 });
 
 test('any other failure keeps the record and its page', async () => {
-  fake.one = async () => { throw new ApiError('no', 500); };
+  fake.one = async () => { throw new ApiError('http', 500, 'no'); };
   await removeOne(rec(2), () => leaveRecord(2));
   assert.equal(S.records?.length, 3);
   assert.deepEqual(named('navigate'), []);
@@ -129,7 +129,7 @@ test('"Delete all" does not ask when the list cannot be read, is empty by now, o
   let asked = 0;
   fake.answer = async () => { asked += 1; return true; };
   S.route = { name: 'records' };
-  fake.refresh = async () => { throw new ApiError('down', 502); };
+  fake.refresh = async () => { throw new ApiError('status', 502); };
   await removeAll();
   assert.equal(named('toast').length, 1);
   fake.refresh = async () => { S.records = []; };

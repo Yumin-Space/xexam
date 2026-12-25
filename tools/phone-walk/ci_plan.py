@@ -53,17 +53,19 @@ FUNCTIONS = [
     ('AI badges and buttons', ['W-AB-1', 'W-AI-BTN', 'W-BT-1']),
     ('quiz and answer sheet', ['W-QZ-*', 'W-AS-1v', 'W-L60', 'W-V22-QT', 'W-V27-QD', 'W-V27-QT', 'W-FX-2', 'W-FX-3', 'W-FX-4', 'W-V34-ST-*', 'W-V35-QZ-1',
                                'W-V35-SAVE-1', 'W-V38-NEXT', 'W-V38-RAIL']),
+    ('the two looks', ['W-V39-AA', 'W-V39-PLAIN', 'W-V39-BAR']),
     ('pictures', ['W-FG-*']),
     ('one account, two devices', ['W-V38-SY-*']),
     ('home dashboard', ['W-HM-1', 'W-V25-DASH', 'W-V25-RS', 'W-V25-ST', 'W-V25-MN', 'W-V26-RANK', 'W-V26-POD', 'W-V26-CAP',
                         'W-V26-TL', 'W-V26-DSK', 'W-V31-GD-*', 'W-V311-*', 'W-V35-LAND-1', 'W-V35-MISS-1',
-                        'W-V38-HOME', 'W-V38-GO', 'W-V38-CK', 'W-V38-UPD']),
+                        'W-V38-HOME', 'W-V38-GO', 'W-V38-CK', 'W-V38-UPD', 'W-V39-DAYS', 'W-V39-DEV', 'W-V39-MID']),
     ('result pages', ['W-RS-*', 'W-RC-*', 'W-V13-RS', 'W-V25-RB', 'W-V38-LONG', 'W-V38-RES']),
     ('users, logs and records', ['W-US-*', 'W-V13-US', 'W-V13-LG', 'W-LG-*', 'W-V26-LOG', 'W-V27-PG', 'W-V27-UR', 'W-V31-DV-2', 'W-V31-PR-*', 'W-V312-*',
-                                  'W-V35-REC-1', 'W-V35-GAP-1', 'W-V38-TOAST', 'W-V38-LOG']),
+                                  'W-V35-REC-1', 'W-V35-GAP-1', 'W-V38-TOAST', 'W-V38-LOG', 'W-V39-NB', 'W-V39-DAY']),
     ('nav-installed', ['W-V33-*']),
     ('sign-in, profile and settings', ['W-SI-1', 'W-V13-SI', 'W-V26-NAME', 'W-V26-PRF', 'W-V26-CTR', 'W-ST-1', 'W-FT-1', 'W-V22-FT',
-                                       'W-V22-AB', 'W-FX-1', 'W-V31-NT-*', 'W-V31-IN-*', 'W-V31-DV-1', 'W-V31-TZ-*', 'W-V31-SW-*']),
+                                       'W-V22-AB', 'W-FX-1', 'W-V31-NT-*', 'W-V31-IN-*', 'W-V31-DV-1', 'W-V31-TZ-*', 'W-V31-SW-*',
+                                       'W-V39-SI', 'W-V39-KEYS']),
 ]
 OTHER = 'other checks'
 COMMON = 'common checks'

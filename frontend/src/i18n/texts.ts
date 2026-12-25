@@ -61,4 +61,5 @@ export const loaders: Record<UiLang, (() => Promise<{ default: Dict }>) | null> 
  * line, "cannot reach the service", the sign-in pages and their errors). They are in the app's script, in all three languages.
  */
 export const isStartKey = (key: string): boolean =>
-  /^(?:app|auth|err|footer|settings\.lang\.native)\./.test(key) || ['common.ok', 'common.cancel', 'common.retry', 'common.loading'].includes(key);
+  /^(?:app|auth|err|footer|settings\.lang\.native)\./.test(key)
+  || ['common.ok', 'common.cancel', 'common.retry', 'common.loading', 'nav.handOn', 'nav.handOff', 'nav.themeToLight', 'nav.themeToDark'].includes(key);

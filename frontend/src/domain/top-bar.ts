@@ -35,3 +35,9 @@ export function barStep(s: BarState, y: number, max: number): BarState {
   if (dir === -1 && hidden && origin - y > BAR_STEP) hidden = false;
   return { hidden, lastY: y, dir, origin };
 }
+
+/** v3.9: the points of the wave under the current page link of a wide bar: `w` px long, about 9 px from top to bottom, 8 px high */
+export function wavePoints(w: number): Array<{ x: number; y: number }> {
+  const n = Math.max(4, Math.round((w - 4) / 9));
+  return Array.from({ length: n + 1 }, (_, i) => ({ x: 2 + ((w - 4) * i) / n, y: i % 2 ? 2.6 : 5.4 }));
+}

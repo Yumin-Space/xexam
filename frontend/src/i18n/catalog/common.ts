@@ -23,6 +23,8 @@ export default defineCatalog({
     'nav.study': 'Exam & practice',
     'nav.banks': 'Question banks',
     'nav.records': 'Study records',
+    'nav.wrong': 'Wrong answers',
+    'nav.top': 'Main pages',
     'nav.settings': 'Settings',
     'nav.profile': 'Profile',
     'nav.profileLink': 'Your profile: {name}',
@@ -82,7 +84,7 @@ export default defineCatalog({
 
     'mode.all': 'All questions',
     'mode.weak': 'Wrong-answer notebook',
-    'mode.retry': 'Retry wrong answers',
+    'mode.retry': 'Part of an earlier set',
 
     'act.submit.ok': 'Submit',
     'act.submit.back': 'Keep answering',
@@ -96,6 +98,7 @@ export default defineCatalog({
     'act.overwrite.body': 'An exam you have not submitted is saved. Starting a new exam replaces it.',
     'act.overwrite.ok': 'Start new exam',
     'act.overwrite.cancel': 'Keep it',
+    'act.start.gone': 'These questions are no longer in your question banks.',
     'act.settings.saveFailed': 'The setting could not be saved: {reason}',
     'role.manager': 'Bank manager',
     'nav.logs': 'System log',
@@ -115,7 +118,7 @@ export default defineCatalog({
     // v1.1
     'act.submit.emptyTitle': '{n} questions are not completed',
     'act.submit.emptyTitle_one': '{n} question is not completed',
-    'act.submit.emptyBody': 'Questions not completed are not counted as wrong and are not added to the wrong-answer notebook; they are listed under “Not completed”. The score counts every question, and a question not completed earns no point. Submit now?',
+    'act.submit.emptyBody': 'An open question earns no point, but it is not a mistake and does not go into the wrong-answer notebook. Open questions are listed under “Not completed”. Submit now?',
     'act.submit.partialMore': '{n} more hotspot questions are only partly answered; they count as wrong.',
     'act.submit.partialMore_one': '{n} more hotspot question is only partly answered; it counts as wrong.',
     'act.submit.partialTitle': '{n} hotspot questions are only partly answered',
@@ -147,6 +150,8 @@ export default defineCatalog({
     'nav.study': '考试&练习',
     'nav.banks': '题库管理',
     'nav.records': '学习记录',
+    'nav.wrong': '错题本',
+    'nav.top': '常用页面',
     'nav.settings': '设置',
     'nav.profile': '个人资料',
     'nav.profileLink': '你的个人资料：{name}',
@@ -204,7 +209,7 @@ export default defineCatalog({
 
     'mode.all': '全部题目',
     'mode.weak': '错题本',
-    'mode.retry': '重做错题',
+    'mode.retry': '重做部分题目',
 
     'act.submit.ok': '交卷',
     'act.submit.back': '回去继续',
@@ -217,6 +222,7 @@ export default defineCatalog({
     'act.overwrite.body': '有一场暂存的考试还没交卷。现在开始新的考试，会把它覆盖掉。',
     'act.overwrite.ok': '开始新考试',
     'act.overwrite.cancel': '先留着',
+    'act.start.gone': '这些题已经不在题库里了。',
     'act.settings.saveFailed': '设置没能保存：{reason}',
     'role.manager': '可管理题库',
     'nav.logs': '系统日志',
@@ -235,7 +241,7 @@ export default defineCatalog({
     'forbidden.users': '只有管理员可以管理用户。',
     // v1.1
     'act.submit.emptyTitle': '还有 {n} 道题没有完成',
-    'act.submit.emptyBody': '没有完成的题不算错题，也不进错题本，会单独列在「没有完成的题」里；分数按全部题目计算，没有完成的题不得分。现在交卷吗？',
+    'act.submit.emptyBody': '没做的题不得分，但不算错题，也不进错题本，交卷后在「没有完成」里能看到。现在交卷吗？',
     'act.submit.partialMore': '另有 {n} 道热点题只答了一部分，按答错计算。',
     'act.submit.partialTitle': '有 {n} 道热点题只答了一部分',
     'act.submit.partialBody': '只答了一部分的热点题按答错计算。现在交卷吗？',
@@ -265,6 +271,8 @@ export default defineCatalog({
     'nav.study': '試験・練習',
     'nav.banks': '問題集の管理',
     'nav.records': '学習記録',
+    'nav.wrong': '間違いノート',
+    'nav.top': 'よく使うページ',
     'nav.settings': '設定',
     'nav.profile': 'プロフィール',
     'nav.profileLink': 'プロフィールを開く：{name}',
@@ -322,7 +330,7 @@ export default defineCatalog({
 
     'mode.all': 'すべての問題',
     'mode.weak': '間違いノート',
-    'mode.retry': '間違えた問題をやり直し',
+    'mode.retry': '前のセットの一部',
 
     'act.submit.ok': '提出する',
     'act.submit.back': '回答を続ける',
@@ -335,6 +343,7 @@ export default defineCatalog({
     'act.overwrite.body': '提出していない試験が保存されています。新しい試験を始めると、それは上書きされます。',
     'act.overwrite.ok': '新しい試験を始める',
     'act.overwrite.cancel': '残しておく',
+    'act.start.gone': 'これらの問題はもう問題集にありません。',
     'act.settings.saveFailed': '設定を保存できませんでした：{reason}',
     'role.manager': '問題集管理者',
     'nav.logs': 'システムログ',
@@ -353,7 +362,7 @@ export default defineCatalog({
     'forbidden.users': 'ユーザーを管理できるのは管理者だけです。',
     // v1.1
     'act.submit.emptyTitle': 'まだ {n} 問が未回答です',
-    'act.submit.emptyBody': '未回答の問題は不正解に数えず、間違いノートにも追加しません（結果の「未回答」に一覧表示されます）。得点はすべての問題を対象に計算し、未回答の問題は 0 点です。提出しますか？',
+    'act.submit.emptyBody': '未回答の問題は 0 点ですが、間違いには数えず、間違いノートにも入りません。提出後に「未回答」で確認できます。提出しますか？',
     'act.submit.partialMore': 'ほかに一部だけ回答したホットスポット問題が {n} 問あり、不正解になります。',
     'act.submit.partialTitle': '一部だけ回答したホットスポット問題が {n} 問あります',
     'act.submit.partialBody': '一部だけ回答したホットスポット問題は不正解になります。提出しますか？',

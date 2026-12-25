@@ -16,7 +16,10 @@ export interface SavedState {
   idx: number;
   elapsed: number;
   mode: string;
+  /** v3.9: the sheets that were chosen, as sheetKey() of domain/choice.ts; before, or when nobody knows the choice, their names */
   sheets: string[];
+  /** v3.9: the rest of that choice. Only in the browser that started the session: the server keeps the sheets, not this */
+  pick?: { n: number; weak: boolean };
   kind: AttemptKind;
   checked: string[];
   key: string;
@@ -77,10 +80,12 @@ export function cleanState(raw: unknown): SavedState | null {
   const strikes: Record<string, string[]> = {};
   for (const [id, s] of Object.entries(isObj(raw.strikes) ? raw.strikes : {})) if (Array.isArray(s) && s.length) strikes[id] = strings(s);
   const kind: AttemptKind = raw.kind === 'practice' ? 'practice' : 'exam';
+  const pick = isObj(raw.pick) && whole(raw.pick.n) > 0 ? { n: whole(raw.pick.n), weak: raw.pick.weak === true } : null;
   return {
     v: 1, ids, answers, flags: strings(raw.flags), idx: whole(raw.idx), elapsed: whole(raw.elapsed),
     mode: typeof raw.mode === 'string' ? raw.mode : 'all', sheets: strings(raw.sheets), kind, checked: strings(raw.checked),
     key: raw.key, startedAt: raw.startedAt,
+    ...(pick ? { pick } : {}),
     ...(typeof raw.lang === 'string' ? { lang: raw.lang } : {}),
     ...(Object.keys(strikes).length ? { strikes } : {}),
     ...(kind === 'exam' ? writeTimedFields(readTimedFields(raw)) : {}),
@@ -223,6 +228,7 @@ export function overlay(remote: SavedState, local: SavedState, dirty: Iterable<s
     ...rest, answers, flags: [...flags], checked: [...checked],
     idx: mine ? placeIn(remote, local) : remote.idx,
     elapsed: Math.max(remote.elapsed, local.elapsed),
+    ...(remote.pick ?? local.pick ? { pick: remote.pick ?? local.pick } : {}),
     ...(lang ? { lang } : {}),
     ...(Object.keys(strikes).length ? { strikes } : {}),
     ...(remote.limit != null ? { warned: remote.warned === true || local.warned === true, timeUp: remote.timeUp === true || local.timeUp === true } : {}),

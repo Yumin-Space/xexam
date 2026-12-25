@@ -1,4 +1,4 @@
-//! Schema v1 → v2 (v0.5), run by `Store::open` (the whole chain below ends at schema 15).
+//! Schema v1 → v2 (v0.5), run by `Store::open` (the whole chain below ends at schema 16).
 //!
 //! - `meta.schema` missing or `"1"`: if the database holds any data, first write a consistent copy with `VACUUM INTO` to
 //!   `<dir of the database>/backups/xexam-schema1-<YYYYmmdd-HHMMSS>.db` (never overwriting: `-2`, `-3`, … suffixes). If that fails,
@@ -117,6 +117,11 @@
 //! with the same single backup (`xexam-schema14-...`). The `system.migrate` row now says `"to": 15`. A v3.7 binary opens a v15
 //! file unchanged.
 //!
+//! Schema v15 -> v16 (v3.9): the v16 step adds the table `study_days` and fills it from the records that exist, after the v15
+//! step in the same transaction and with the same single backup (`xexam-schema15-...`). The `system.migrate` row now says
+//! `"to": 16`. A v3.8 binary opens a v16 file unchanged; every open looks for days with more records than the table counts
+//! (written by such a binary, or an old record that got its owner only now) and fills them in.
+//!
 //! Any surprise rolls the whole transaction back: the file is unchanged, the backup stays, `meta.schema` is unchanged and the
 //! next start tries again (with a new backup; when that start fails too, its copy is removed again, so a restart loop keeps
 //! one copy per schema: [`drop_repeated_copy`]). A v1.9 binary opens a v11 file as it is (it treats a newer schema as
@@ -124,7 +129,7 @@
 use super::super::pyjson;
 use super::super::schema::{
     Rebuild, MIGRATE_V13_CATEGORIES, MIGRATE_V13_DEVICES, MIGRATE_V13_PUSH, MIGRATE_V14_FIGURES,
-    MIGRATE_V2_INDEXES, MIGRATE_V2_TABLES, MIGRATE_V3_INDEXES, MIGRATE_V3_TABLES,
+    MIGRATE_V16_DAYS, MIGRATE_V2_INDEXES, MIGRATE_V2_TABLES, MIGRATE_V3_INDEXES, MIGRATE_V3_TABLES,
     MIGRATE_V4_INDEXES, MIGRATE_V4_TABLES, MIGRATE_V7_INDEXES, MIGRATE_V8_INDEXES,
     MIGRATE_V8_TABLES, SCHEMA_VERSION, V10_COLUMNS, V11_REBUILDS, V11_USERS_UID_INDEX, V12_COLUMNS,
     V12_DISPLAY_NAME_INDEX, V13_BANK_COLUMNS, V13_BANK_INDEX, V13_DROP_INDEXES, V13_EXTRA_INDEXES,
@@ -133,7 +138,7 @@ use super::super::schema::{
     V7_COLUMNS, V8_COLUMNS, V8_HEAL_INDEXES, V8_HEAL_INDEX_NAMES, V9_COLUMNS,
 };
 use super::super::timefmt::{local_file_stamp, Clock};
-use super::{banks, get_meta, run_tx, users};
+use super::{banks, days, get_meta, run_tx, users};
 use crate::error::DbError;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde_json::json;
@@ -156,7 +161,7 @@ pub(super) struct Upgrade {
     pub report: MigrationReport,
 }
 
-/// Brings the database opened at `db_path` up to schema v15.
+/// Brings the database opened at `db_path` up to schema v16.
 pub(super) fn upgrade(
     conn: &Connection,
     db_path: &Path,
@@ -179,12 +184,13 @@ pub(super) fn upgrade(
         Some("12") => 12,
         Some("13") => 13,
         Some("14") => 14,
-        // "15", or a newer schema written by a later version: nothing to migrate
-        Some(_) => 15,
+        Some("15") => 15,
+        // "16", or a newer schema written by a later version: nothing to migrate
+        Some(_) => 16,
     };
     // Read-only check, before anything is written
     let pre = from == 4 && is_prerelease_v4(conn)?;
-    if from < 15 || pre {
+    if from < 16 || pre {
         // ONE backup of the state before this open, named after the schema the file had
         let had_data = has_any_data(conn)?;
         if had_data {
@@ -230,6 +236,7 @@ pub(super) fn upgrade(
                 migrate_v13(c)?;
                 migrate_v14(c)?;
                 migrate_v15(c)?;
+                migrate_v16(c)?;
                 if had_data {
                     write_migrate_row(c, from, report.orphans_removed(), clock.unix())?;
                 }
@@ -264,6 +271,10 @@ pub(super) fn upgrade(
     }
     if needs_bank_access_fixup(conn)? {
         run_tx(conn, bank_access_fixup)?;
+    }
+    // After the owner fix-up: a record that got its user there counts for that user
+    if table_exists(conn, "study_days")? && days::incomplete(conn)? {
+        run_tx(conn, days::fill)?;
     }
     // Last: users an older binary created after a rollback have no identity stamp yet
     if needs_uid_fixup(conn)? {
@@ -1327,12 +1338,19 @@ fn migrate_v15(c: &Connection) -> Result<(), DbError> {
     }
     c.execute_batch(V15_SAVED_INDEX)?;
     c.execute_batch(V15_INDEXES)?;
+    set_schema(c, "15")
+}
+
+/// The v16 step (v3.9): the study days, filled from the records that exist; stamps the schema.
+fn migrate_v16(c: &Connection) -> Result<(), DbError> {
+    c.execute_batch(MIGRATE_V16_DAYS)?;
+    days::fill(c)?;
     set_schema(c, SCHEMA_VERSION)
 }
 
 /// The one `system.migrate` activity row of an upgrade of a file that held data.
 fn write_migrate_row(c: &Connection, from: u32, removed: i64, unix: i64) -> Result<(), DbError> {
-    let to: u32 = SCHEMA_VERSION.parse().unwrap_or(15);
+    let to: u32 = SCHEMA_VERSION.parse().unwrap_or(16);
     let detail = if removed > 0 {
         json!({ "from": from, "to": to, "orphansRemoved": removed })
     } else {

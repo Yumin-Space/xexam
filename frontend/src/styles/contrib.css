@@ -1,0 +1,49 @@
+/* v3.9 Home: the study days. `.days-box` is the frame of both looks (the graph below, the drawn calendar of the hand-written look):
+   one fixed height per screen class, so the page stands still when Aa is pressed and when the records arrive */
+.days-box { height: 150px; min-width: 0; overflow: hidden; border: 1px solid var(--line-soft); border-radius: 10px; background: var(--card); }
+.dash-top > .days-box { flex: 1 1 100%; }
+@media (min-width: 900px) and (min-height: 481px) { .days-box { height: 176px; } }
+/* a phone held sideways: beside the greeting, which starts at the top there (the hand-written
+   letters are wider: a little smaller, they break into the same lines) */
+@media (min-width: 600px) and (max-height: 480px) {
+  .dash-top:has(> .days-box) { flex-wrap: nowrap; align-items: flex-start; }
+  .dash-top > .dash-hello { min-width: 0; }
+  .dash-top > .days-box { flex: 0 0 calc(70% - 20px); }
+  .dash-top .dash-sub { height: 66px; align-content: flex-start; }
+  .dash-top h1 { font-size: 20px; line-height: 26px; text-wrap: balance; }
+  html[data-hand] .dash-top h1 { font-size: 18px; }
+}
+
+/* ---------- The graph of the system look (components/contrib-graph.ts) ---------- */
+.cg {
+  --cg-0: #EBEDF0; --cg-1: #9BE9A8; --cg-2: #40C463; --cg-3: #30A14E; --cg-4: #216E39; --cg-edge: rgba(27, 31, 35, .06);
+  --cg-cell: 10px; padding: 7px 12px 6px;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .cg { --cg-0: #161B22; --cg-1: #0E4429; --cg-2: #006D32; --cg-3: #26A641; --cg-4: #39D353; --cg-edge: rgba(255, 255, 255, .09); }
+}
+:root[data-theme="dark"] .cg { --cg-0: #161B22; --cg-1: #0E4429; --cg-2: #006D32; --cg-3: #26A641; --cg-4: #39D353; --cg-edge: rgba(255, 255, 255, .09); }
+.cg-in { margin-inline: auto; }
+/* one line. (owner: no key for the colours under the squares, they speak for themselves: its room is under this line, above the months) */
+.cg-head { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: 12px; height: 17px; margin: 0 0 8px; overflow: hidden; font-size: 14px; line-height: 17px; white-space: nowrap; }
+.cg-say { color: var(--ink); font-weight: 600; }
+/* the focus ring goes round the whole box: round the squares alone it would lie on the lines above and below */
+.cg-map { outline: none; -webkit-tap-highlight-color: transparent; }
+.cg:has(.cg-map:focus-visible) { outline: 2px solid var(--print); outline-offset: 2px; }
+.cg-grid { display: grid; grid-auto-flow: column; grid-template-rows: 10px repeat(7, var(--cg-cell)); grid-template-columns: minmax(0, 1fr); grid-auto-columns: var(--cg-cell); gap: 3px; }
+.cg-wd, .cg-mo { font-size: 10px; line-height: 10px; color: var(--ink3); white-space: nowrap; }
+.cg-mo { width: 0; }
+.cg-d { display: block; width: var(--cg-cell); height: var(--cg-cell); border-radius: 2px; box-shadow: inset 0 0 0 1px var(--cg-edge); forced-color-adjust: none; }
+.cg-l0 { background: var(--cg-0); }
+.cg-l1 { background: var(--cg-1); }
+.cg-l2 { background: var(--cg-2); }
+.cg-l3 { background: var(--cg-3); }
+.cg-l4 { background: var(--cg-4); }
+.cg-d.on { outline: 1.5px solid var(--ink); }
+@media (min-width: 900px) and (min-height: 481px) {
+  .cg { --cg-cell: 11px; padding: 11px 16px; }
+  .cg-head { height: 18px; line-height: 18px; }
+  .cg-grid { grid-template-rows: 12px repeat(7, var(--cg-cell)); }
+  .cg-wd { font-size: 11px; line-height: 11px; }
+  .cg-mo { font-size: 11px; line-height: 12px; }
+}

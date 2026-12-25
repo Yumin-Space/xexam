@@ -1,0 +1,10 @@
+/* v3.9 (owner): without the hand-written mode the charts and circles are plain and regular: one even line, solid points
+   (domain/sketch.ts setHandDrawn gives the shapes, a filled polygon instead of pencil strokes) */
+html:not([data-hand]) .dash-chalk path.dash-chalk-fill { fill: var(--chalk); stroke: none; }
+html:not([data-hand]) .dash-chalk path.dash-chalk-me { fill: var(--chalk-hi); }
+html:not([data-hand]) .dash-chalk-curve.dash-s1 { stroke-width: 2; }
+html:not([data-hand]) .tr-art .tr-fill { fill: var(--chalk); stroke: none; }
+html:not([data-hand]) .tr-art .tr-line { stroke-width: 2; }
+html:not([data-hand]) .nb-ink.near { fill: var(--answer-right-solid); stroke: none; }
+html:not([data-hand]) .nb-ink.far { fill: var(--answer-wrong-solid); stroke: none; }
+html:not([data-hand]) .nb-dot-fill { fill: var(--answer-right-solid); stroke: none; }

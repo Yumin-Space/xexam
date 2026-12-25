@@ -873,6 +873,8 @@ fn ok_json(v: &Value) -> Response {
 /// records and statistics, and of their settings, so an open page notices what another device changed. Every open page polls
 /// this route: the digests come from indexes only ([`crate::database::Store::account_stamps`]). Also `"version"`, the running
 /// version, so an open page notices an upgrade.
+/// v3.9, signed in: also `"now"`, the server's local time as `YYYY-MM-DD HH:MM`, the clock the records carry: "today" on Home is the
+/// server's day also in a browser of another time zone.
 /// Not signed in: also `"defaultAdmin"`, the username of an enabled administrator that still has the default password `admin`,
 /// or `null` (the sign-in page then tells the owner how to sign in for the first time, with that account's real name: it may
 /// have been renamed; the default credentials are documented anyway).
@@ -910,6 +912,8 @@ pub async fn state(st: &AppState, authed: Option<&Authed>) -> Result<Value, AppE
                 },
                 // v3.8: the running version (as in `/api/info`), so an open page notices an upgrade
                 "version": st.0.cfg.version,
+                // v3.9: the server's clock, the one the records are written with
+                "now": st.0.store.local_now(),
             });
             if a.user.is_admin() {
                 if let Some(o) = out.as_object_mut() {

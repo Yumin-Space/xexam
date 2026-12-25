@@ -11,6 +11,12 @@ export const SHORT_LANDSCAPE_MQ = '(orientation: landscape) and (max-height: 500
 /** The practice / exam action bar sits under the AI+ panel, pinned to the bottom (spec 2.6): up to 880 px, or short landscape */
 export const BAR_MQ = '(max-width: 880px), (orientation: landscape) and (max-height: 500px)';
 
+/**
+ * v3.9: beside Home's calendar there is room for the wide picture of the hour (art/days.ts): a tablet, also a small one held upright, or a wider window; not a phone held sideways.
+ * Asked only by the script: the stylesheet goes by the class it sets, and main.ts draws Home again when the answer changes
+ */
+export const WIDE_ART_MQ = '(min-width: 700px) and (min-height: 481px)';
+
 /** A touch screen as the main pointer */
 export const TOUCH_MQ = '(pointer: coarse)';
 

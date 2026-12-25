@@ -20,7 +20,7 @@
 cd backend
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo test --all-targets          # 1173 件のテスト
+cargo test --all-targets          # 1191 件のテスト
 cargo run -- serve --data ../data --no-browser     # 127.0.0.1:8765 で待ち受け
 ```
 
@@ -28,6 +28,7 @@ cargo run -- serve --data ../data --no-browser     # 127.0.0.1:8765 で待ち受
 - すべてのテストは、一時ディレクトリ内の新規データベースか `tests/baseline/fixtures/sample.db` のコピーを使い、`data/` には**触れません**。`src/` の中の単体テストのほかに、次のテストファイルがあります：`api_basic.rs`、`api_import.rs`、`api_misc.rs`、`api_golden.rs`（ルート、ガード、旧版のレスポンス）、`db_golden.rs`（データベースを旧版のスナップショットと照合）、`parser_golden.rs`、`parser_hardening.rs`、`parser_four_columns.rs`、`parser_six_columns.rs`、`id_vectors.rs`（パーサー）、そしてバージョンごとのファイル：`v05_banks_records_settings.rs`（スキーマ v2、問題集、記録、設定）、`v06_users_and_sign_in.rs`（スキーマ v3、アカウント、セッション、ログインの制限）、`v065_bank_access_and_practice.rs`（スキーマ v4、問題集へのアクセス、問題集の管理権限、所有者、練習）、`v07_bank_access_and_layouts.rs`（選ばれた問題集と **今後インポートする問題集も含める**、リリース前の v4 データベースの変換、古い形式の拒否とその問題の出題停止）、`v07_wal_and_logs.rs`（WAL モード、チェックポイント、サーバーの動作中の `reset-password`、システムログ）、`v07_log_floods.rs`（大量の拒否されたリクエストやログインの失敗をまとめること）、`v08_ai_link.rs`（スキーマ v5、AI+ 機能の付与、内部トークン、認証ステップ、内部ルート。1 つのテストは本物のバイナリを動かします）、`v20_db.rs`（*v2.0*：データベースの整理。古いすべてのスキーマが 11 に上がり新しいファイルと一致すること、孤児のルール、AUTOINCREMENT の値、スタンプの重複、何も変えずに終わる失敗した作り直し、強制される外部キー、ロールバックへの耐性。ヘルパー `tests/common/mod.rs` が本物の古いスキーマのファイルを作ります。AI データベースは `ai-service/tests/v20_schema.rs`：スキーマ 1〜9 のすべてが 10 に上がり新しいファイルと一致すること、削除したキーの秘匿、原子性、廃止された列を戻さない修復）、`v09_ai_study.rs`（スキーマ v6とそのバックアップ、保存した記録のセッションの `key` と `startedAt` とその `recordId`、そして内部リンクの 3 つの学習用ルート：セッションとの結び付け、AI+ の確認、範囲、上限、間違いのランダムな抽出、まったく同じ「見つからない」応答）。*（v1.6）* 問題集のダウンロードは `backend/src/export/` にあり（`xlsx.rs` がインポート用の形式、`docx.rs` が Word ファイル、`mod.rs` が形式とファイル名）、`v16_bank_download.rs`（ルート、権限、操作履歴の行）、`v16_xlsx_export.rs`（ダウンロードしたものをもう一度インポートすると同じ問題になること）、`v16_docx.rs`（構造と言語の順序）がテストします。*（v2.0）* データベースの整理は `v20_db.rs` がテストします（すべての古いスキーマが 11 に上がって新規のファイルと同じになること、孤立した行の規則、AUTOINCREMENT の印、重複した識別用のスタンプ、何も変えずに失敗する作り直し、強制される外部キー、戻したときの許容。本物の古いスキーマのファイルは、ヘルパー `tests/common/mod.rs` が作ります）。AI のデータベースは `ai-service/tests/v20_schema.rs` です（スキーマ 1〜9 がすべて 10 に上がって新規のファイルと同じになること、削除したキーの秘密、原子性、廃止した列なしでの修復）。思考の強さのパラメーターとそのやり直しは、`ai-service/tests/v16_effort.rs` と `ai-service/src/effort.rs` にあります。
 - *（v3.7）* **図**：`v37_figures.rs`（パーサー：どのセルか、上限、すべてのお知らせ）、`v37_pictures.rs`（プレビュー、インポート、後片付け、`GET /api/figure`、スキーマ 14 へのアップグレード、AI に伝える内容）、`v37_export.rs`（2 種類のダウンロード。ダウンロードした問題集をもう一度インポートすると「変更なし」になること）。ワークブックは `tests/figure_common/mod.rs` を使ってコードで作ります。本物の Excel で保存したファイルは、名前やローカルのパスが入っていることがあるので、コミットしないでください。
 - *（v3.8）* **アカウントにつき 1 つの未完了のセッション**：規則は `src/database/saved_state.rs`（状態と、合わせる処理。純粋関数で、単体テスト付き）と `src/database/store/saved.rs` にあります。`v38_saved_sync.rs` は、1 人のユーザーでログインした 2 つのブラウザを使い、ルーターを通してテストします（書き込みのルートのすべての応答、合わせる処理、別の端末での終了、上限、v3.7 のページ、ログアウト、リマインダー、整理）。`v38_db.rs` はスキーマ 15、読み取り専用の接続のクエリプラン、バックアップのコマンドを、`v38_backend.rs` は遅れて届いた結果や重複した結果の保存、シートと記録の削除、小さくなったインポートの応答を、`v38_workbook.rs` は回答と選択肢の読み取りをテストします。合わせる規則は Rust と `frontend/src/domain/saved-merge.ts` の 2 か所にあります：必ず両方を一緒に変えてください。
+- *（v3.9）* **学習した日**：規則は `src/database/store/days.rs` にあります。`v39_days.rs` は、スキーマ 16（アップグレードと、同じファイルを開く v3.8 のバイナリ）と、ルーターを通した学習した日の動作をテストします。記録を変えたり削除したりするコードは、その日の数字をどうするかも必ず決めてください。
 - **読み取りと書き込み（v3.8）**：大量に読むだけの新しいストアのメソッドは `self.read(...)`（`store/readers.rs`）を、定期的に問い合わせられるルートの短い読み取りは `self.read_small(...)` を使います。書き込むもの、または同じリクエストの書き込みをコミットの前に見る必要があるものは、主な接続（`self.lock()`）を使います。WAL モードでは、最初の 2 つは、書き込めない追加の接続で動きます。
 - テストはヘルパーを通してログインします。ログインを無効にするスイッチはなく、テストのためのものもありません。
 - **テストでの古い形式。** 本番では 3 列と 4 列のワークブックを拒否します（`services::check_layout`）。ゴールデンテストは旧版のインポート（3 列のファイル）を再現するので、それらが作る API の状態には `old_layouts: OldLayouts::AllowForTests` を設定します（`backend/tests/api_common/mod.rs` と、コミット済みの 3 列のフィクスチャ `tests/baseline/fixtures/demo.xlsx` を API 経由でインポートする `v05_banks_records_settings.rs` と `v065_bank_access_and_practice.rs`）。これはテストコードだけが設定する API の状態のフィールドです。`AppState::new` と `import` コマンドは常に `OldLayouts::Refuse` を使い、環境変数、フラグ、設定のどれでも変えられません。本番の規則は `v07_bank_access_and_layouts.rs` がテストします。ストアのメソッドそのものはどんな問題も受け付けるので、データベースのゴールデンテストは変わらず動きます。
@@ -76,7 +77,7 @@ cargo tree -e normal --target all | grep -E 'aws-lc|openssl-sys|native-tls'   # 
 ```bash
 cd frontend
 npm ci
-npm run typecheck      # アプリを tsc でチェックし、続いてテストファイルをチェック（tsconfig.test.json）
+npm run typecheck      # tsc でアプリを、続いてテストを確認: tsconfig.test.json（src/domain のルール、ブラウザーの型なし）、tsconfig.tests.json（すべてのテスト）
 npm test               # （v2.7 から src/*.test.ts のファイル、ルーターのテストを含みます）単体テスト：API クライアント（Nginx の 429 とそのやり直し、制限時間、AI のストリームとエラー
                        # コード）、採点とランダムな出題、練習の答え合わせ、保存した結果、言語の規則、記録の絞り込み、
                        # ロックの説明と待ち時間、インポートの警告、システムログのバッファ、問題集の状態、問題集へのアクセス、保存した試験、
@@ -84,6 +85,7 @@ npm test               # （v2.7 から src/*.test.ts のファイル、ルー�
                        # AI 設定の規則（接続の原因とモデルの種類を含む）、AI の状態、バッジの状態、ユーザー管理の AI+ 機能の規則、ルーター（`#/ai/<id>`、`#/ai/new`）、UI カタログ（オーナーの文言の決定そのままの言葉）、サーバーメッセージの翻訳、更新履歴の解析、そして v0.9 の AI+ の学習機能（どのコントロールを誰に見せるか、回答の状態、偽のタイマーと通信を使うエンジン、ポップオーバーの規則、リクエストの組み立て、フォーカスの行き先、セッションのキー）
                        # v3.3 から src/utils/*.test.ts も含みます。インストールしたアプリのナビゲーション：戻る深さ、1 回の戻る、スワイプの対象と戻るキー（domain/app-nav）、スワイプの計算（domain/edge-swipe）、HTML の仕様どおりに作った CloseWatcher を使う Android の戻るスタックと外部の履歴項目のガード（state/app-back）、ナビゲーションモードの判定（utils/app-mode）
                        # v3.8 から、複数の端末での未完了のセッション（domain/saved-merge：合わせる規則。state/saved-sync と、state/saved-fake.ts の偽のサーバー）、ページが変更を問い合わせるとき（state/poll）、新しいバージョンのお知らせ（state/app-update）、長い一覧（components/review-list、domain/review-window）、AI チャットの下書き、ストレージのキーと照らした src/boot.js（domain/boot-contract）も含みます
+                       # v3.9 から、src/art/*.test.ts（カレンダーと絵）、学習した日（domain/week、domain/contrib）とそれが従うサーバーの日付（state/server-clock）、セットの出題範囲（domain/choice、domain/last-scope）、次に出す問題（domain/next-set、domain/weak-pick）、開いたまま午前 0 時を過ぎたページと、その場での描き直し（state/day-watch、utils/in-place）、制限時間の目安（domain/limit-suggest）、学習記録の折れ線（domain/trend）、空の AI チャットの質問の例（domain/chat-starters）、スワイプ（components/quiz-swipe）、ログインページで選んだものの引き継ぎ（state/settings-cache、state/preferences）も含みます
                        # v3.4 から、線で消した選択肢（domain/strike：切り替え、保存したセッションの読み書き）とそのタップ領域（domain/strike-hit）、分類のルール（domain/categories：名前、選択肢の一覧、元の問題集に共通の分類）、分類の選択欄（components/category-picker）、v3.4 の分類の文言の 3 言語も含みます
 npm run build          # 型チェック + vite build → dist/
 npm run dev            # http://127.0.0.1:5173、/api は http://127.0.0.1:8765 へ、/api/ai/ は http://127.0.0.1:8766 へプロキシ
@@ -231,7 +233,7 @@ python tools/phone-walk/walk.py --out <dir> --chrome <path>
 |---|---|
 | `check` | `VERSION` に `CODE_VERSION=` と `RELEASE_VERSION=` の行が**ちょうど 1 つずつ**あり、どちらも `0.7` や `0.6.5` のような形で、`RELEASE_VERSION` が `CODE_VERSION` より新しくないこと。3 つの更新履歴（`docs/en/changelog.md`、`docs/ja/changelog.md`、`docs/zh-CN/changelog.md`）それぞれの最新の項目 = `CODE_VERSION` で、3 つとも同じ `### vX.Y — 日付` の見出しが同じ順に並ぶこと。どの README にも更新履歴の項目がなく、それぞれが自分の言語の更新履歴へリンクしていること。各 README の冒頭のリリースバッジ = `RELEASE_VERSION`。`backend/Cargo.toml`、`ai-service/Cargo.toml`、`frontend/package.json` が `CODE_VERSION` であること。配置（ルートの README は `README.md` だけ、残り 2 つの README は `README/`、compose ファイルと `.env.example` は `docker/`）、`docker/docker-compose.yml` が 3 つのイメージを Docker Hub から pull すること、ドキュメントのチェック（9 節）。このジョブの出力 `version`（`CODE_VERSION`）を後のジョブが使います |
 | `frontend · test (x86)` | 型チェック、単体テスト、ビルド |
-| `backend · test (x86)` | fmt、clippy、1173 件のテスト、および `progress.json` の移行チェック。Rust キャッシュは毎回新しいキーを使い、同じ `Cargo.lock` の最新キャッシュを読み込む |
+| `backend · test (x86)` | fmt、clippy、1191 件のテスト、および `progress.json` の移行チェック。Rust キャッシュは毎回新しいキーを使い、同じ `Cargo.lock` の最新キャッシュを読み込む |
 | `ai-service · test (x86)` | fmt、clippy、ai-service の 1587 件のテスト、そして TLS ガード：`cargo tree` に `aws-lc`、`openssl-sys`、`native-tls` が含まれないこと。Rust キャッシュは `backend` と同じ扱い |
 | `<component> · image build (x86\|arm64)` | 同じ名前の 3 つのジョブ：x86 のフロントエンドイメージ単独（`Nginx · test` ができ次第始められるように）、x86 のバックエンドと ai-service のイメージ、arm64 のイメージ。合わせて、3 つのイメージ（frontend、backend、ai-service）を、それぞれ両方のアーキテクチャでネイティブにビルド（x86 は `ubuntu-latest`、arm64 は `ubuntu-24.04-arm`、エミュレーションなし。最大 60 分）。`check` の直後、テストと並行して実行。各ビルドは、レイヤーを GitHub Actions のキャッシュにスコープ `<component>-<arch>`（たとえば `backend-x86`）で書き込み、その後イメージを起動して確認します：バックエンドは `/api/info` で正しいアーキテクチャ（`x86_64` または `aarch64`）と `CODE_VERSION` を返し、フロントエンドは `/healthz` に応答して `index.html` を配信し、ai-service は単独でヘルスチェック（`xexam-ai-service healthcheck`）に通り、`/healthz` で同じものを返す |
 | `Nginx · test (x86)` | x86 のフロントエンドイメージのビルドの後（ほかの 2 つは待たない）：`frontend-x86` のキャッシュから `xexam-frontend` イメージをもう一度ビルドし（npm の作業なし）、419 項目の Nginx チェックを実行 |
@@ -285,6 +287,18 @@ README とドキュメントの画像（`docs/<lang>/screenshots`。言語ごと
 ### 9.3 手書きフォント
 
 `python3 tools/fonts/subset_hand_font.py`（`pip install fonttools brotli` が必要）は、`tools/fonts/xiaolai-hand.woff2` を `frontend/src/assets/fonts/` の 4 つの `xiaolai-hand-*.woff2` に分け、`frontend/src/styles/hand-font.css` を書き出します。これらは手で編集しないでください。`frontend/src/domain/hand-font.test.ts` が文字の名前を挙げて失敗したら、画面の文字に、まだ画面用のファイルにない漢字が使われています。スクリプトをもう一度実行して、5 つのファイルをコミットしてください。元のファイルはアプリには含まれません。
+
+*(v3.9)* **Aa** を押しても何も動かないように、2 つの見た目では、行が同じところで折り返さなければなりません。そのためスクリプトは、曲線の引用符と中点（`·`）をページのフォントに任せ、ラテン文字を 93 % の大きさにします（`LATIN_SIZE`）。
+
+### 9.4 手書きの見た目の絵（v3.9）
+
+絵は `frontend/src/art/` のコードで描き、画像ファイルを使わないので、生成するものも、イメージに入れるものもありません。ページは `art()` に絵を求め、通常の見た目では何も受け取りません。新しい絵を加えるときは：
+
+- 置く場所を `types.ts` の `ArtPack` に、絵を `pack.ts` に加えます。どの線も `pen.ts` のペンが引き、色は `ink.css` の変数です（ライトとダーク）。
+- 絵は独立したスクリプトファイルで、手書きの見た目のときだけ取得されます。`src/art/` の外から絵を直接 import しないでください。import すると、開始時に読み込みを待つファイルに入ってしまいます。
+- 描くのは、原子から銀河までの世界、本、定規やコンパスなどの測る道具です。
+- 絵が何かを動かしてはいけません。同じ大きさのものと置き換えるか、`room.ts` の `placeFree()` で空いた場所を見つけるか、それができなければ省きます。**Aa** のオンとオフでページを見比べてください。
+- 絵は飾りです。`aria-hidden` を付け、ポインターのイベントは受けず、動きの軽減のときは止まったままにします。いつも同じになる絵は、`kept.ts` の `kept()` か `keptIn()` を通します。ページが表示されたあとに一度だけ描かれ、そのあとはコピーされます。
 
 ## 10. バージョン、更新履歴、ライセンス
 

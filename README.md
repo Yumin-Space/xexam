@@ -27,12 +27,12 @@
 
 # Xexam
 
-Xexam is a self-hosted app for practising exam questions in the browser. You import your own Excel question banks, then take exams or practise with them, and review the questions you got wrong. If an administrator connects an AI provider and gives them the **AI+ feature**, users can also ask an AI model in **AI Chat** and get AI help while they study: hints in practice, an AI analysis of any question in practice and on result pages, an AI summary of their wrong answers and a short AI study assessment on Home. An unfinished exam or practice follows your account: start on the phone, go on at the computer. Home shows a leaderboard and your most missed questions, and the app has a hand-written look that can be switched to normal text with one button. It works on computers and on phones (iPhone).
+Xexam is a self-hosted app for practising exam questions in the browser. You import your own Excel question banks, then take exams or practise with them, and review the questions you got wrong. If an administrator connects an AI provider and gives them the **AI+ feature**, users can also ask an AI model in **AI Chat** and get AI help while they study: hints in practice, an AI analysis of any question in practice and on result pages, an AI summary of their wrong answers and a short AI study assessment on Home. An unfinished exam or practice follows your account: start on the phone, go on at the computer. Home shows your study days, a leaderboard and your most missed questions. The app has two looks, hand-written with ink drawings or plain, and one button switches between them. It works on computers and on phones (iPhone).
 
 > **A note from the author (v3.0).** From 3.0 on, Xexam stops being so serious and enters its "amusing ourselves to death" era. Knowledge should not become a record of pain: we should enjoy the thrill and the fun of taking it in.
 
 <p align="center">
-  <img src="docs/en/screenshots/readme/desktop-home.png" alt="Home: Exam & practice, the page tiles, the leaderboard and the most missed questions" width="100%">
+  <img src="docs/en/screenshots/readme/desktop-home.png" alt="Home: the study days, Exam & practice, the page tiles, the leaderboard and the most missed questions" width="100%">
 </p>
 <p align="center">
   <img src="docs/en/screenshots/readme/desktop-result.png" alt="A result with red pen circles and crosses" width="49%">
@@ -71,8 +71,8 @@ The repository contains **no questions**. Xexam only provides the tools to impor
 
 | | |
 |---|---|
-| Current version | **v3.8** (see the [changelog](docs/en/changelog.md) or the repository's [Releases](../../releases) page; in the app: menu → **Xexam v3.8**) |
-| Images | Three, on Docker Hub (public, no login needed): `docker.io/yuminspace/xexam-frontend`, `docker.io/yuminspace/xexam-backend` and `docker.io/yuminspace/xexam-ai-service`, with tags `latest` / `v3.8` / `sha-<commit>` (the `sha-` tags are for troubleshooting). Mirror: `ghcr.io/yumin-space/xexam-frontend`, `ghcr.io/yumin-space/xexam-backend` and `ghcr.io/yumin-space/xexam-ai-service` (public, same tags) |
+| Current version | **v3.9** (see the [changelog](docs/en/changelog.md) or the repository's [Releases](../../releases) page; in the app: menu → **Xexam v3.9**) |
+| Images | Three, on Docker Hub (public, no login needed): `docker.io/yuminspace/xexam-frontend`, `docker.io/yuminspace/xexam-backend` and `docker.io/yuminspace/xexam-ai-service`, with tags `latest` / `v3.9` / `sha-<commit>` (the `sha-` tags are for troubleshooting). Mirror: `ghcr.io/yumin-space/xexam-frontend`, `ghcr.io/yumin-space/xexam-backend` and `ghcr.io/yumin-space/xexam-ai-service` (public, same tags) |
 | CPU architecture | `linux/amd64`, `linux/arm64` (the right one is picked automatically under the same tag) |
 | Port | `8765` (bound to the local machine only by default) |
 | License | [MIT](LICENSE) |
@@ -95,13 +95,15 @@ The repository contains **no questions**. Xexam only provides the tools to impor
 ## What it does
 
 - **One account, all your devices** (v3.8): an unfinished exam or practice is the same on every device where you are signed in. Continue it on any of them; once it is finished or discarded, it is gone everywhere. Study records, the wrong-answer notebook and the settings keep up by themselves. A result finished without a connection is sent as soon as the network is back.
+- **Two looks** (v3.9): hand-written with ink drawings, or plain. **Aa** switches between them, and your account keeps the choice for every device.
+- **Home**: the days you studied and two keys that start a practice at once, with a set like the last one or with your wrong answers (v3.9), a leaderboard and your most missed questions.
 - **Exams**: nothing is scored until you submit. Then you see your score and each wrong question (or all of them) with your answer, the correct answer, the explanation and the memory aid. You can jump between questions, mark them to revisit, and save and exit to continue later, on any of your devices.
-- **Practice**: every answer is checked right away and shows the correct answer and the explanation; since v3.0 a right answer sprays confetti and a wrong one leaves two claw marks (**Answer effects** in Settings, on by default).
+- **Practice**: every answer is checked right away and shows the correct answer and the explanation; a right answer sprays confetti and a wrong one leaves two claw marks for a moment (**Answer effects** in Settings, on by default).
 - **Your own question banks**: every Excel workbook you import is its own bank, and each worksheet a group of questions you can pick. Workbooks use the six-column layout: the question and the answer in English, and if you like in Chinese and Japanese too. A preview shows what an import will change before anything is saved, and an answer that can be read in two ways is listed instead of guessed.
 - **Pictures** (v3.7): a question and its explanation can have pictures. Put them into the Excel workbook, over the cell they belong to; the preview says which ones cannot be used and why. A tap shows a picture on the full screen, the picture of an explanation appears only with the answer, and the Excel and Word downloads contain them.
-- **Question bank categories** (v3.1): administrators group the banks in one-level categories (add, rename, reorder, move banks; since v3.4 one bank at a time with **Move…**, and the category of a new bank is chosen where it is created: the Excel import, AI import and AI questions). The pickers, the filters and the bank access of users show the groups; without categories nothing looks different.
+- **Question bank categories** (v3.1): administrators group the banks in one-level categories and choose the category of a new bank where it is created. The pickers, the filters and the bank access of users show the groups; without categories nothing looks different.
 - **Three languages**: the interface in English, Chinese or Japanese, and every question, answer and explanation switchable between **English**, **中文** and **日本語**.
-- **Study records and a wrong-answer notebook**: every exam and practice is kept with its answers; questions you got wrong stay in the notebook until you answer them right twice in a row. **Same as last time** on Exam & practice picks the sheets of your last round again (v3.8).
+- **Study records and a wrong-answer notebook**: every exam and practice is kept with its answers; questions you got wrong stay in the notebook, a list that unfolds (v3.9), until you answer them right twice in a row. **Same as last time** on Exam & practice picks the sheets of your last round again.
 - **Several people, one Xexam**: everyone signs in and has their own records and settings. Administrators decide who sees which question bank and who may import banks (bank managers), and can follow the **System log**.
 - **Signed-in devices** (v3.1): Settings lists every browser you signed in on and can sign any of them out; administrators can sign a user's devices out too.
 - **AI Chat** (optional, off until an administrator sets it up): administrators connect an OpenAI-compatible API, Anthropic or Cloudflare AI Gateway in **AI settings**, test it and switch the **AI+ feature** on, and give the **AI+ feature** to each user who may use it in **User management**. In **AI settings** they can **Pause** and **Resume** a user's **AI+ feature** without taking it away. Answers stream in (with **Thinking…** while a reasoning model works) and keep being written when the page is closed; the AI answers in the language chosen in **Settings**; chats are saved (and deleted automatically after 90 days by default); **Memory** keeps short notes the AI uses in later chats; **Free mode**, which administrators switch on per user in **AI settings** → **AI+ users**, talks to the model directly, without the study-assistant instructions and without a request limit. Administrators see usage statistics and can view and delete the chats and memories of users with the AI+ feature, which AI Chat tells every user. The AI runs in its own container, `xexam-ai-service`, with its own database; the provider keys are stored encrypted.
@@ -145,7 +147,7 @@ This pulls the three images and starts **three containers**: `xexam-frontend` (N
 | Action | Command |
 |---|---|
 | Update to the latest version | `docker compose pull`, then `docker compose up -d` (read [Upgrading](#upgrading) first) |
-| Pin to a specific version | Change `:latest` to `:v3.8` for all three images in `docker-compose.yml`, then run `docker compose up -d` |
+| Pin to a specific version | Change `:latest` to `:v3.9` for all three images in `docker-compose.yml`, then run `docker compose up -d` |
 | Check status | `docker compose ps` (all three containers should be `healthy`) |
 | Stop / start again | `docker compose stop` / `docker compose start` |
 | View logs | `docker compose logs -f backend` and `docker compose logs -f ai-service` (administrators can also open **System log** in the menu; it shows the AI service's lines too) |
@@ -173,7 +175,7 @@ The defaults work on one computer without any configuration. To change something
 | `XEXAM_SQLITE_JOURNAL` | unset (WAL) | `delete` keeps SQLite's older DELETE journal, only for a data volume on unusual storage (a network filesystem, or a Windows folder bind-mounted into Docker) |
 | `XEXAM_COOKIE_SECURE` | unset | `1` = the session cookie always gets `Secure`; only when Xexam is always reached over HTTPS |
 | `XEXAM_LOG` | unset (`info`) | The backend's log filter, for example `debug`; empty means `info` |
-| `TZ` | unset (the host's time zone) | Time zone of the times Xexam shows and of the days in the AI usage statistics, for example `TZ=UTC` |
+| `TZ` | unset (the host's time zone) | Time zone of the times Xexam shows, of "today" on Home and of the days in the AI usage statistics, for example `TZ=UTC` |
 | `XEXAM_AI_SECRET_KEY` | unset (a key file in the AI volume) | The key that encrypts the saved AI provider keys: 32 bytes as 64 hex digits or as base64, for example from `openssl rand -base64 32`. Set it to keep the key apart from the AI volume, so that a copy of that volume alone cannot decrypt the keys. If it changes or is lost, the AI keys must be entered again in **AI settings** |
 | `XEXAM_INTERNAL_TOKEN` | unset (a random token in the ai_auth volume) | The token the backend and the AI service share; the compose file passes the same value to both. At least 32 printable ASCII characters without spaces, for example from `openssl rand -hex 32`. It also authenticates the AI service's own calls to the backend, such as its state report. A value that breaks this rule switches AI Chat off: **AI settings** then says that ai-service cannot connect, and a log line says why |
 | `XEXAM_AI_LOG` | unset (`info`) | The AI service's log filter, like `XEXAM_LOG` |
@@ -188,7 +190,7 @@ Times follow the host's time zone because the compose file mounts the host's `/e
 
 ## Upgrading
 
-Every upgrade keeps the same port: `docker compose pull`, then `docker compose up -d`. **Upgrading from v1.3 or older to v1.4 renames the volumes** (`xexam_data` → `xexam_backend_data`, `xexam_link` → `xexam_ai_auth`) and Xexam starts with an empty database until you copy the old data over: 1. `docker compose down`; 2. `docker run --rm -v xexam_data:/from:ro -v xexam_backend_data:/to alpine sh -c 'find /to -mindepth 1 -delete && cp -a /from/. /to/'`; 3. `docker compose up -d` (Portainer: copy the contents of `xexam_data` into `xexam_backend_data` the same way). The old volumes stay until you remove them by hand. **From v3.7 to v3.8**, both databases are converted at the first start, each after its own copy; with a big database this can take minutes. Upgrade the three images together, and reload Xexam on devices that still have it open. Back up first; the steps for every version, the backup copies and every rollback are in [docs/en/migration.md](docs/en/migration.md).
+Every upgrade keeps the same port: `docker compose pull`, then `docker compose up -d`. **Upgrading from v1.3 or older to v1.4 renames the volumes** (`xexam_data` → `xexam_backend_data`, `xexam_link` → `xexam_ai_auth`) and Xexam starts with an empty database until you copy the old data over: 1. `docker compose down`; 2. `docker run --rm -v xexam_data:/from:ro -v xexam_backend_data:/to alpine sh -c 'find /to -mindepth 1 -delete && cp -a /from/. /to/'`; 3. `docker compose up -d` (Portainer: copy the contents of `xexam_data` into `xexam_backend_data` the same way). The old volumes stay until you remove them by hand. **From v3.7 or older**, both databases are converted at the first start, each after its own copy; with a big database this can take minutes. From v3.8 only the main database is, after its copy: it gets one new table for the study days. Upgrade the three images together, and reload Xexam on devices that still have it open. Back up first; the steps for every version, the backup copies and every rollback are in [docs/en/migration.md](docs/en/migration.md).
 
 ---
 

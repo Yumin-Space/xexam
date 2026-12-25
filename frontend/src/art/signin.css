@@ -1,0 +1,58 @@
+/* v3.9: the ink drawings round the card of the sign-in pages (signin.ts). Nothing here may change the page's layout: the drawings lie
+   absolutely at the card's sides, or in the two free rooms above and below it (.auth-room in auth.css, a size container of its own), and
+   take only what is left there. Colours: the pen's tokens in ink.css, so light, dark and "follow the system" come by themselves. */
+
+/* ---------- The night sky behind the page (dark theme only) ---------- */
+html[data-ink] .auth:has(> .a-signin-sky) { position: relative; isolation: isolate; }
+html[data-ink] .a-signin-sky { display: none; position: absolute; z-index: -1; inset: 0 0 auto; height: min(100%, 640px); overflow: hidden; pointer-events: none; }
+html[data-ink][data-theme="dark"] .a-signin-sky { display: block; }
+@media (prefers-color-scheme: dark) { html[data-ink]:not([data-theme="light"]) .a-signin-sky { display: block; } }
+html[data-ink] .a-sky { width: 100%; height: 100%; }
+html[data-ink] .a-place { display: contents; }
+
+/* ---------- Phones and tablets: on the card's upper edge, and under the language row ---------- */
+/* --free: the height above the card down from the status bar, less 4 px of air. The page's own upper padding (--auth-top) counts as far
+   as no status bar lies in it. 1 px down: the things stand on the card's border, not above it */
+html[data-ink] .a-signin-shelf {
+  --free: calc(100cqh + max(var(--auth-top), env(safe-area-inset-top, 0px)) - env(safe-area-inset-top, 0px) - 4px);
+  position: absolute; z-index: 1; bottom: -1px; left: calc(50% - min(50%, 200px)); width: min(100%, 400px); pointer-events: none;
+}
+html[data-ink] .a-signin-shelf .a-pic { position: absolute; bottom: 0; width: auto; }
+html[data-ink] .a-signin-shelf .a-at-left { left: 14px; }
+html[data-ink] .a-signin-shelf .a-at-right { right: 14px; }
+/* the high things from 56 px, the low ones from 26 px, under that none: the factor makes the limit a switch (0 px high = not drawn) */
+html[data-ink] .a-high { height: min(72px, var(--free)); max-height: max(0px, (var(--free) - 56px) * 999); }
+/* (on a very narrow phone they are a little smaller, so they do not meet) */
+@media (max-width: 343px) { html[data-ink] .a-high { height: min(62px, var(--free)); } }
+html[data-ink] .a-low { height: min(34px, var(--free)); max-height: max(0px, min(56px - var(--free), var(--free) - 26px) * 999); }
+/* in the middle between the language row and the GitHub line: the 16 px gap above the room counts too */
+html[data-ink] .a-signin-foot { position: relative; top: -8px; pointer-events: none; }
+html[data-ink] .a-foot { width: auto; height: 54px; }
+@media (min-width: 600px) {
+  /* (the two stand side by side on a shelf 400 px wide) */
+  html[data-ink] .a-high { height: min(88px, var(--free)); }
+  html[data-ink] .a-foot { height: min(76px, 100cqh); }
+}
+/* too little room (a small phone, the keyboard, a phone held sideways): no planets rather than tiny ones */
+@container (max-height: 57px) { html[data-ink] .a-signin-foot { display: none; } }
+
+/* Safari 15 cannot measure the rooms: none there, instead of all of them over each other */
+@supports not (container-type: size) { html[data-ink] :is(.a-signin-shelf, .a-signin-foot) { display: none; } }
+
+/* ---------- From 900 px: a still life at each side of the card ---------- */
+html[data-ink] :is(.a-signin-left, .a-signin-right) { display: none; }
+@media (min-width: 900px) {
+  html[data-ink] :is(.a-signin-shelf, .a-signin-foot) { display: none; }
+}
+@media (min-width: 900px) and (min-height: 600px) {
+  /* half the page without half the card (200 px), 40 px of air beside the card and 24 px at the page's edge; the card's border counts too */
+  html[data-ink] :is(.a-signin-left, .a-signin-right) {
+    display: block; position: absolute; bottom: 0; width: min(350px, 50vw - 264px); pointer-events: none;
+  }
+  html[data-ink] .a-signin-left { right: calc(100% + 41px); }
+  html[data-ink] .a-signin-right { left: calc(100% + 41px); }
+  html[data-ink] .a-side { width: 100%; height: auto; }
+}
+
+/* the tick in ink, as the button under it */
+html[data-ink] .auth-card input[type="checkbox"] { --ck: var(--a-ink); --ck-ink: var(--a-paper); }

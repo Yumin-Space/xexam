@@ -1,14 +1,15 @@
 # -*- coding: utf-8 -*-
 """v3.8 checks: what a person sees first of the new version. Made-up data only.
 
-  W-V38-RES  result       portrait phones: the main button on a line of its own, the three other steps below it as equal keys with their name,
-                          the review filter on one line; the round question-number button comes with the scroll and jumps to a question
+  W-V38-RES  result       portrait phones: the main steps (v3.9: the wrong ones again, another set) fill the lines above, the three other steps
+                          stand below them as equal keys with their name, the review filter on one line; the round question-number button comes with the scroll and jumps to a question
   W-V38-NEXT quiz         a practice question checked: Next takes the main look from the greyed Check answer; an option whose tags fit beside
                           its text keeps its height, and the text its place; the verdict stands above the bar; on a computer the bar with
                           Next is in the window
   W-V38-RAIL quiz         1366x700, 51 questions: the answer sheet fits the window and shows the current tile, its filter stays
-  W-V38-GO   study        phones: Count, Shuffle and Time limit on one line; a tap on Time limit opens the minutes field with the cursor in it,
-                          no explanation covers the bar while typing; nothing is cut
+  W-V38-GO   study        phones, v3.9: with nothing ticked the bar holds "Same as last time" and two grey buttons, no options; with a bank ticked
+                          Count, Shuffle and Time limit are one line; a tap on Time limit brings suggested minutes between - and + keys and no
+                          keyboard; the keys change them, typed minutes stay, no explanation covers the bar; nothing is cut
   W-V38-CK   study        a partly ticked bank has a visible mark, a ticked one too, an empty one an outline (light and dark)
   W-V38-UPD  home, ai     the line about a new version: one line block above the page, its reload and close buttons in reach, closed it stays away
   W-V38-BAR  banks        phones: no toolbar while nothing is ticked; with the last bank ticked it stands at the bottom of the screen, whole,
@@ -25,7 +26,7 @@ import json
 import time
 
 import seed
-from checks import SETUP, TICK_ALL_JS, goto, make_result, phone, portrait_phone, start_quiz, until, W
+from checks import SETUP, TICK_ONE_JS, goto, make_result, phone, portrait_phone, start_quiz, until, W
 from checks_v13 import verdict
 from checks_v22 import js
 from checks_v31_push import CONFIRM, reveal_user
@@ -59,12 +60,12 @@ def small(d, within):
 
 # ------------------------------------------------------------------------------------------------ W-V38-RES
 RES_JS = FIT + """
-const main = document.querySelector('.score .acts > .btn.primary'), keys = [...document.querySelectorAll('.score .acts .res-act')];
+const main = [...document.querySelectorAll('.score .res-main > .btn')], keys = [...document.querySelectorAll('.score .acts .res-act')];
 const score = document.querySelector('.score').getBoundingClientRect(), k = keys.map(box), lb = keys.map((e) => e.querySelector('.lbl'));
 const seg = [...document.querySelectorAll('.rvhead .seg button')];
-return {main: main ? box(main) : null, inner: score.width, keys: k, names: lb.map((e) => shown(e) ? e.textContent.trim() : ''),
+return {main: main.map(box), solid: main.filter((e) => e.matches('.primary')).length, first: main.length > 0 && main[0].matches('.primary'), mainCut: main.filter((e) => cut(e) || out(e)).map((e) => e.innerText), inner: score.width, keys: k, names: lb.map((e) => shown(e) ? e.textContent.trim() : ''),
   out: keys.filter((e, i) => { const r = lb[i].getBoundingClientRect(); return r.left < k[i].l - 0.5 || r.right > k[i].r + 0.5 || r.bottom > k[i].b + 0.5; }).length,
-  over: overlaps([main, ...keys].filter(Boolean)), seg: seg.map(box), segCut: seg.filter((e) => cut(e) || out(e)).map((e) => e.innerText), side: side()};"""
+  over: overlaps([...main, ...keys]), seg: seg.map(box), segCut: seg.filter((e) => cut(e) || out(e)).map((e) => e.innerText), side: side()};"""
 
 
 def res_case(rc, lang, theme, size):
@@ -82,8 +83,15 @@ def res_case(rc, lang, theme, size):
         p.append('the keys are not one row of equal keys: %s' % [(round(x['t']), round(x['w'])) for x in k])
     if min(x['h'] for x in k) < 55.5:
         p.append('a key is %d px high' % min(x['h'] for x in k))
-    if not r['main'] or r['main']['b'] > k[0]['t'] + 0.5 or abs(r['main']['w'] - (k[-1]['r'] - k[0]['l'])) > 2:
-        p.append('the main button is not a full line above the keys (%s)' % r['main'])
+    # one coloured button, the first; with another one beside it (or under it, where the labels need the room) the lines are full
+    lines = {}
+    for x in r['main']:
+        lines.setdefault(round(x['t']), []).append(x)
+    full = [abs(min(x['l'] for x in ln) - k[0]['l']) <= 1 and abs(max(x['r'] for x in ln) - k[-1]['r']) <= 1 for ln in lines.values()]
+    if not r['main'] or max(x['b'] for x in r['main']) > k[0]['t'] + 0.5 or not all(full):
+        p.append('the main steps are not full lines above the keys (%s)' % [[round(x[c]) for c in 'ltrb'] for x in r['main']])
+    if r['solid'] != 1 or not r['first'] or r['mainCut'] or min(x['h'] for x in r['main']) < 47.5:
+        p.append('the main steps: %d coloured, the first one is %s, cut %s, %d px high' % (r['solid'], r['first'], r['mainCut'], min(x['h'] for x in r['main'])))
     if r['out'] or r['over']:
         p.append('a name leaves its key (%d), overlap %s' % (r['out'], r['over']))
     if max(x['t'] for x in r['seg']) - min(x['t'] for x in r['seg']) > 1 or max(x['h'] for x in r['seg']) > 46 or r['segCut']:
@@ -111,7 +119,7 @@ def res_case(rc, lang, theme, size):
             if d.js("!!document.querySelector('dialog[open]')") or not 0 <= t < size[1] * 0.5:
                 p.append('question 9 stands at %d px after a tap on its number' % t)
     verdict(rc, 'W-V38-RES', 'result', 'steps', 'riley', lang, theme, size, d, p,
-            'main button on its line, three equal keys %s, filter on one line, the round button jumps' % ' / '.join(r['names']))
+            '%d main step(s) on %d full line(s), three equal keys %s, filter on one line, the round button jumps' % (len(r['main']), len(lines), ' / '.join(r['names'])))
 
 
 # ------------------------------------------------------------------------------------------------ W-V38-NEXT
@@ -122,7 +130,7 @@ return opts.map((o) => { const t = o.querySelector('.t'), w = document.createTre
   const b = o.getBoundingClientRect(), last = rs[rs.length - 1], tags = o.querySelector('.tags'), pad = parseFloat(getComputedStyle(o).paddingRight);
   return {top: b.top + scrollY, h: b.height, x: rs[0].left, y: rs[0].top - b.top, room: b.right - pad - last.right, tags: tags && tags.children.length ? tags.getBoundingClientRect().width : 0}; });"""
 BAR_JS = """const q = (a) => document.querySelector('.pfoot [data-act="' + a + '"]'), n = q('next'), c = q('check'), bar = document.querySelector('.pfoot').getBoundingClientRect();
-const v = document.querySelector('.pverdict'); const vr = v && v.getBoundingClientRect();
+const v = document.querySelector('[data-focus="q-verdict"]'); const vr = v && v.getBoundingClientRect();
 return {next: n ? n.classList.contains('primary') : null, nextOff: n ? n.disabled : null, nextIn: n ? n.getBoundingClientRect().bottom <= innerHeight && n.getBoundingClientRect().top >= 0 : null,
   check: c ? c.classList.contains('primary') && !c.disabled : null, prim: document.querySelectorAll('.pfoot .btn.primary:not(:disabled)').length,
   bg: n ? getComputedStyle(n).backgroundColor : '', verdict: vr ? [vr.top, vr.bottom] : null, bar: [bar.top, bar.bottom], h: innerHeight};"""
@@ -206,10 +214,13 @@ def rail_case(rc, lang, theme, size):
 
 # ------------------------------------------------------------------------------------------------ W-V38-GO
 GO_JS = FIT + """const q = (s) => document.querySelector(s), bar = box(q('.home-go')), f = q('#home-limit-min');
-const mid = (s) => { const r = box(q(s)); return (r.t + r.b) / 2; };
-return {mids: ['.home-count', '.home-shuffle', '.home-limit'].map(mid), bar, inBar: ['.home-count', '.home-shuffle', '.home-limit', '.home-go-exam', '.home-go-practice'].every((s) => { const r = box(q(s)); return r.l >= bar.l - 0.5 && r.r <= bar.r + 0.5 && r.b <= bar.b + 0.5; }),
-  over: overlaps(['.home-count', '.home-shuffle', '.home-limit', '.home-go-exam', '.home-go-practice', '.home-scope'].map(q)), cut: ['.home-go-exam', '.home-go-practice', '.home-scope', '.home-count', '.home-shuffle', '.home-limit'].filter((s) => cut(q(s))),
-  field: shown(f) && f.getBoundingClientRect().right <= innerWidth, on: q('#home-limit-on').checked, focus: document.activeElement && document.activeElement.id,
+const parts = ['.home-again', '.home-scope:not(.sr-only)', '.home-count', '.home-shuffle', '.home-limit', '.home-go-exam', '.home-go-practice'].filter((s) => q(s) && shown(q(s)));
+const mid = (s) => { const r = box(q(s)); return (r.t + r.b) / 2; }, inBar = (r) => r.l >= bar.l - 0.5 && r.r <= bar.r + 0.5 && r.t >= bar.t - 0.5 && r.b <= bar.b + 0.5;
+return {parts, mids: ['.home-count', '.home-shuffle', '.home-limit'].filter((s) => parts.includes(s)).map(mid), bar, inBar: parts.every((s) => inBar(box(q(s)))),
+  // (the bank names in "Same as last time" may end in dots; its title and its number may not)
+  over: overlaps(parts.map(q)), cut: ['.home-again-t b', '.home-again-n', ...parts.filter((s) => s !== '.home-again')].filter((s) => q(s) && cut(q(s))), off: ['.home-go-exam', '.home-go-practice'].every((s) => q(s).disabled),
+  again: shown(q('.home-again') || bar) ? box(q('.home-again')).h : 0,
+  field: shown(f) && f.getBoundingClientRect().right <= innerWidth, minutes: f.value, on: q('#home-limit-on').checked, focus: document.activeElement && document.activeElement.id,
   tip: [...document.querySelectorAll('.hold-tip-on, .tip-open')].length, h: innerHeight, side: side()};"""
 
 
@@ -227,27 +238,46 @@ def go_case(rc, lang, theme, size):
                 p.append('%s: %s' % (what, why))
         return r
 
-    a = look('at first')
-    if max(a['mids']) - min(a['mids']) > 2 or a['field']:
-        p.append('Count, Shuffle and Time limit are not one line (%s), minutes field shown %s' % ([round(x) for x in a['mids']], a['field']))
-    # the scope line, one line of options and the buttons: a second line of options would add 44 px more
-    tall = a['bar']['h'] - d.js(SAFE)
-    if tall > 180:
-        p.append('the start bar is %d px high' % tall)
+    def high(r):
+        return r['bar']['h'] - safe
+
+    safe = d.js(SAFE)
+    z = look('nothing ticked')
+    if z['parts'] != ['.home-again', '.home-go-exam', '.home-go-practice'] or not z['off'] or z['again'] < 47.5:
+        p.append('nothing ticked: the bar shows %s, both buttons grey %s, "Same as last time" is %d px high' % (z['parts'], z['off'], z['again']))
     p += ['small: ' + x for x in small(d, '.home-go')]
-    d.tap_sel('.home-limit', wait=0.6)
+    d.js(TICK_ONE_JS)
+    time.sleep(0.5)
+    a = look('a bank ticked')
+    if len(a['mids']) != 3 or max(a['mids']) - min(a['mids']) > 2 or a['field'] or '.home-again' in a['parts'] or a['off']:
+        p.append('a bank ticked: Count, Shuffle and Time limit are not one line (%s), minutes field shown %s, buttons grey %s, the bar shows %s' % (
+            [round(x) for x in a['mids']], a['field'], a['off'], a['parts']))
+    # the scope line, one line of options and the buttons: a second line of options would add 44 px more
+    if high(a) > 180:
+        p.append('the start bar is %d px high' % high(a))
+    p += ['small: ' + x for x in small(d, '.home-go')]
+    d.tap_sel('.home-limit-on', wait=0.6)
     b = look('time limit ticked')
-    if not b['on'] or not b['field'] or b['focus'] != 'home-limit-min':
-        p.append('a tap on Time limit: ticked %s, minutes field shown %s, the cursor is in %s' % (b['on'], b['field'], b['focus']))
+    if not b['on'] or not b['field'] or not b['minutes'].isdigit() or b['focus'] == 'home-limit-min' or b['tip']:
+        p.append('a tap on Time limit: ticked %s, minutes field shown %s with "%s", the cursor is in %s, %d explanations are open' % (b['on'], b['field'], b['minutes'], b['focus'], b['tip']))
+    p += ['small: ' + x for x in small(d, '.home-go')]
+    d.tap_sel('#home-limit-more', wait=0.3)
+    more = look('after +')['minutes']
+    d.tap_sel('#home-limit-less', wait=0.3)
+    less = look('after -')['minutes']
+    if not int(more) > int(b['minutes']) or less != b['minutes']:
+        p.append('the keys make %s of %s minutes, then %s' % (more, b['minutes'], less))
+    d.tap_sel('#home-limit-min', wait=0.4)
+    d.js("document.getElementById('home-limit-min').select(); 1")
     d.type('45')
     time.sleep(0.9)
     c = look('typed')
-    if d.js("document.getElementById('home-limit-min').value") != '45' or c['tip']:
-        p.append('typed 45: the field says %r, %d explanations are open' % (d.js("document.getElementById('home-limit-min').value"), c['tip']))
-    d.tap_sel('#home-limit-on', wait=0.4)
+    if c['minutes'] != '45' or c['tip'] or c['focus'] != 'home-limit-min':
+        p.append('typed 45: the field says %r, the cursor is in %s, %d explanations are open' % (c['minutes'], c['focus'], c['tip']))
+    d.tap_sel('.home-limit-on', wait=0.4)
     if look('unticked')['field']:
         p.append('the minutes field stays after the tick is taken away')
-    verdict(rc, 'W-V38-GO', 'study', 'start-bar', 'lee', lang, theme, size, d, p, 'one line of options, bar %d px (%d more with the time limit)' % (tall, b['bar']['h'] - a['bar']['h']))
+    verdict(rc, 'W-V38-GO', 'study', 'start-bar', 'lee', lang, theme, size, d, p, 'bar %d px with nothing ticked, %d px with one line of options, %d px with %s suggested minutes' % (high(z), high(a), high(b), b['minutes']))
 
 
 # ------------------------------------------------------------------------------------------------ W-V38-CK

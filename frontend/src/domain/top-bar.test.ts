@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BAR_START, barStep, initialBar, type BarState } from './top-bar.ts';
+import { BAR_START, barStep, initialBar, wavePoints, type BarState } from './top-bar.ts';
 
 const run = (s: BarState, ys: number[], max = 5000): BarState => ys.reduce((acc, y) => barStep(acc, y, max), s);
 
@@ -42,4 +42,15 @@ test('rubber-band positions change nothing', () => {
   assert.equal(barStep(hidden, 5030, 5000), hidden);
   const shown = initialBar(1000);
   assert.equal(barStep(shown, 1500, 1400), shown);
+});
+
+test('v3.9: the wave under a page link spans its text, goes up and down in equal steps and stays inside its 8 px', () => {
+  for (const w of [24, 45, 110, 160]) {
+    const p = wavePoints(w);
+    assert.ok(p.length >= 5);
+    assert.deepEqual([p[0]!.x, p.at(-1)!.x], [2, w - 2]);
+    const step = p[1]!.x - p[0]!.x;
+    assert.ok(step >= 5 && step <= 12, `${w}: ${step}`);
+    p.forEach((q, i) => { if (i) assert.ok(q.y !== p[i - 1]!.y); assert.ok(q.y >= 1.25 && q.y <= 6.75); });
+  }
 });

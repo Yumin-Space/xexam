@@ -37,6 +37,9 @@
 //! - Schema v15 (v3.8): an unfinished practice / exam belongs to the account: `saved_sessions` holds its state and how it ended
 //!   (see `saved`).
 //!
+//! - Schema v16 (v3.9): what a user did on each day (`study_days`) is counted when a record is saved, so it outlives the records
+//!   (see `days`).
+//!
 //! Submodules (they extend `impl Store`): `migrate` (v1 → … → v11, backups, fix-ups), `banks` (bank list, delete,
 //! import targets, bank-scoped ids, viewers), `records` (exam records and their per-question detail), `settings`, `users`
 //! (accounts, sessions, the users the AI service asks about).
@@ -66,6 +69,7 @@ mod ai_gen;
 mod banks;
 mod categories;
 mod dashboard;
+mod days;
 mod devices;
 mod migrate;
 mod push;
@@ -88,6 +92,7 @@ pub use ai_gen::{
 };
 pub use banks::{scoped_id, STUDIED_ADMIN_SQL, STUDIED_USER_SQL};
 pub use dashboard::WRONG_TOP_SQL;
+pub use days::{DAYS_STAMP_USER_SQL, DAYS_USER_SQL};
 // v3.1: the store halves of bank categories, devices and web push (functions are `pub(super)` or methods of `Store`)
 #[allow(unused_imports)]
 pub use categories::*;
@@ -931,6 +936,11 @@ impl Store {
         self.clock.unix()
     }
 
+    /// The local time the records are written with, `YYYY-MM-DD HH:MM` (v3.9: `"now"` of `GET /api/auth/state`).
+    pub fn local_now(&self) -> String {
+        self.clock.now()
+    }
+
     /// Same as [`Store::open`], but the time is supplied by the caller (for tests).
     pub fn open_with_clock(path: &Path, clock: Arc<dyn Clock>) -> Result<Store, DbError> {
         Self::open_with(path, clock, JournalMode::Wal)
@@ -1562,6 +1572,8 @@ impl Store {
     /// `tag.ago` (v3.8): the session was finished that many seconds before now (a result kept offline and sent later). The
     /// record gets that time, and so do the statistics, unless the question was answered again since: then its time, `last`
     /// and `streak` stay those of the newer answer.
+    ///
+    /// v3.9: the record also counts in the study day of its time (`study_days`), once, whatever happens to it later.
     pub fn record_attempt_tagged(
         &self,
         user: i64,
@@ -1737,6 +1749,7 @@ impl Store {
                     item.execute(params![attempt_id, len_i64(seq), r.id, stored, r.correct])?;
                 }
             }
+            days::add(c, attempt_id)?;
             // Keep only the most recent RECORD_RETENTION sessions (and their detail); `/api/progress` still shows HISTORY_LIMIT
             records::prune(c, user, RECORD_RETENTION)?;
             Ok((gone, attempt_id, None))
@@ -1760,7 +1773,7 @@ impl Store {
         Ok(progress)
     }
 
-    /// `/api/reset`: empties `user`'s per-question stats and every exam record of theirs (with its detail).
+    /// `/api/reset`: empties `user`'s per-question stats, their study days and every exam record of theirs (with its detail).
     pub fn reset_progress(&self, user: i64) -> Result<Value, DbError> {
         let g = self.lock();
         self.bump_ranking();
@@ -2004,6 +2017,7 @@ fn write_legacy_rows(
             at.execute(params![
                 a.at, a.sheets, a.mode, a.total, a.correct, a.percent, a.seconds, user
             ])?;
+            days::add(c, c.last_insert_rowid())?;
         }
     }
     c.execute(

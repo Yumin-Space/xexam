@@ -5,26 +5,28 @@ first-sign-in name screens. Phone sizes 320 / 375 / 430 px wide plus a desktop w
 --widths (by default the three languages and both themes). Every failing case keeps a screenshot in the output folder.
 
   W-V26-RANK Home leaderboard (user lee): a hand-drawn line chart (.dash-rank .dash-pt buttons): every point >= 44 x 44 px, inside
-             the width, no overlap, an aria-label each, place 1 highest; every SVG text stays inside the board; before a tap the
-             hint shows, a tap shows the full line (.dash-rank-pick, no @) and presses exactly one point
+             the width, no overlap, an aria-label each, place 1 highest; every SVG text stays inside the board; before a tap the box
+             says where the viewer stands and how far the next place is (v3.9, compared with /api/dashboard), a tap shows the full line
+             (.dash-rank-pick, no @) and presses exactly one point, a second one brings the viewer's own lines back
              v3.2: at most 5 points, one visible target per point, x by rank (place 1 rightmost, evenly spaced), a lower place
              never higher, words of different points never overlap each other or a dot
   W-V26-POD  Home most-missed parabola board (lee: five places, .dash-wrong .dash-pt): each point a button >= 44 x 44 px, no
-             overlap, nothing cut or outside the width, every SVG text inside the board; a tap on place 1 opens the question
-             under the board (stem + the correct answer + "bank, sheet, answered, wrong" line), a second tap closes it again
-             (the hint comes back); on a desktop Escape clears a pinned pick
+             overlap, nothing cut or outside the width, every SVG text inside the board; v3.9: the question of place 1 stands under the
+             board from the start (stem + the correct answer + "bank, sheet, answered, wrong" line) and nothing is pressed; a tap on
+             place 2 shows that one, a second tap goes back to place 1; on a desktop Escape does
   W-V26-CAP  AI study assessment card (lee has one saved text, made through the made-up provider on first use): it is the LAST block
-             (after the most-missed board), folded on arrival (aria-expanded false, body hidden), the toggle is >= 44 px high and
+             (after the most-missed board; the small drawing under it takes no room), folded on arrival (aria-expanded false, body hidden), the toggle is >= 44 px high and
              inside the card, title + AI+ badge do not overlap; opening it shows the whole text and a >= 44 px action button inside
              the card, never a model name; leaving Home and coming back folds it again; a user without AI+ and without a saved text
              (riley) has no card
-  W-V26-TL   page tiles: 5 or 6 tiles are rows of three (a wide screen may also show one row); 4 tiles are a 2 x 2 grid up to 480 px
-             wide and one row wider; fewer tiles one row; the order is records, wrong answers, AI Chat, banks, settings, profile;
-             every tile >= 88 px high, nothing sticks out; hand mode is on by default (html[data-hand]) with the Aa switch visible
+  W-V26-TL   page tiles, v3.9: from 700 px wide one row whatever their number; under that 6 tiles are two rows of three, 5 tiles three
+             and under them the two quiet ones (settings, profile) as low wide keys, 4 tiles 2 x 2 up to 480 px wide, else one row; every
+             row fills the whole width without a gap; the order is records, wrong answers, AI Chat, banks, settings, profile; a tile is
+             >= 88 px high (the two low keys >= 56), nothing sticks out; the hand-written look is on (html[data-hand]) with the Aa switch visible
   W-V26-PRF  Profile page (#/profile, user sam): account, username and password sections; every control is >= 44 px high on phones,
              nothing overflows, the password row opens its three fields in place; Settings has no account section any more; the menu's
              user row is a >= 44 px link to #/profile
-  W-V26-DSK  Home layout (user lee): at 1280 x 800 the tiles are ONE row, the leaderboard and the most-missed panels sit side by side
+  W-V26-DSK  Home layout (user lee): at 1280 x 800 and (v3.9: from 700 px) 768 x 1024 the tiles are ONE row, the leaderboard and the most-missed panels sit side by side
              (equal columns, no overlap, boards inside their panel), the hero is above the tiles, the AI card below and as wide as the
              page, the page is at most 1080 px wide and centred, nothing overflows; at 390 px everything is one column
   W-V26-CTR  desktop 1280 / 1440 px: Settings, Profile, Users (administrator), AI settings and About are centred in the page (equal
@@ -44,7 +46,7 @@ import sqlite3
 import time
 
 import seed
-from checks import goto, phone, until
+from checks import cat, fill, goto, phone, until
 from checks_v13 import common, post_stream, verdict
 from checks_v25 import DESKTOP, PHONES, READY, cases
 from checks_v22 import js
@@ -97,7 +99,7 @@ for (let i = 0; i < texts.length; i++) {
     const dx = Math.max(a.l - d.x, 0, d.x - a.r), dy = Math.max(a.t - d.y, 0, d.y - a.b);
     if (Math.hypot(dx, dy) < d.r) onDot.push(a.s + ' on dot ' + (j + 1)); });
 }
-return {n: dots.length, hidden, order, uneven, words, onDot, me: !!document.querySelector('.dash-rank .dash-rank-me')};"""
+return {n: dots.length, hidden, order, uneven, words, onDot};"""
 
 # The detail under a board: the shown question (most-missed board) or the shown line (leaderboard)
 PICK_JS = """
@@ -107,6 +109,7 @@ const pressed = [...document.querySelectorAll(root + ' .dash-pt')].filter((e) =>
 const b = box(r); const line = q('.dash-rank-line');
 return {stem: q('.dash-pick-stem') ? q('.dash-pick-stem').textContent.trim() : '', ans: q('.dash-pick-ans-l') ? q('.dash-pick-ans-l').textContent.trim() : '',
   meta: q('.dash-pick-meta') ? q('.dash-pick-meta').textContent.trim() : '', line: line ? line.textContent.trim() : '', hint: !!q('.dash-pick-hint'),
+  own: [...lay.querySelectorAll('.dash-own-1, .dash-own-2')].map((e) => e.textContent.trim()),
   pressed, l: b.l, r: b.r, t: b.t, live: r.getAttribute('aria-live') || ((r.querySelector('[aria-live]') || {}).getAttribute ? r.querySelector('[aria-live]').getAttribute('aria-live') : null), boardBottom: box(document.querySelector(root + ' .dash-board')).b,
   cut: r.scrollWidth > r.clientWidth + 1, sideways: document.documentElement.scrollWidth - innerWidth};"""
 
@@ -118,8 +121,10 @@ const body = document.getElementById('dash-ai-body');
 const text = c.querySelector('.dash-ai-text'), btn = c.querySelector('.dash-ai-btn, .aip-sum-btn');
 const cb = box(c), tb = tog ? box(tog) : null;
 const btnb = btn ? box(btn) : null;
+// (v3.9: a drawing of the hand-written look may follow it; it lies outside the layout)
+const blocks = page ? [...page.children].filter((e) => getComputedStyle(e).position !== 'absolute') : [];
 return {l: cb.l, r: cb.r, t: cb.t, b: cb.b, vw: innerWidth, sideways: document.documentElement.scrollWidth - innerWidth,
-  afterWrong: wrong ? cb.t >= box(wrong).b - 0.5 : null, last: !!page && page.lastElementChild === c,
+  afterWrong: wrong ? cb.t >= box(wrong).b - 0.5 : null, last: blocks[blocks.length - 1] === c,
   tog: !!tog, togH: tb ? Math.round(tb.h) : 0, togInside: !!tb && tb.l >= cb.l - 0.5 && tb.r <= cb.r + 0.5,
   expanded: tog ? tog.getAttribute('aria-expanded') : null, bodyHidden: !!body && body.hidden,
   headOverlap: title && badge ? overlaps([title, badge]) : [], badgeInside: !badge || (box(badge).r <= (tb ? tb.r : cb.r) + 0.5),
@@ -132,11 +137,14 @@ return {l: cb.l, r: cb.r, t: cb.t, b: cb.b, vw: innerWidth, sideways: document.d
 TILES_JS = """
 const row = document.querySelector('.dash-row'); if (!row) return null;
 const tiles = [...row.querySelectorAll('.dash-tile')].filter(vis); const bs = tiles.map(box);
-const uniq = (xs) => [...new Set(xs.map((x) => Math.round(x)))];
+// v3.9: the tiles of each row, and whether they reach from edge to edge with the same small gaps between them
+const rows = [], rb = box(row);
+for (const b of bs) { const r = rows.find((x) => Math.abs(x[0].t - b.t) < 1.5); if (r) r.push(b); else rows.push([b]); }
+const full = rows.every((r) => Math.abs(r[0].l - rb.l) <= 1 && Math.abs(r[r.length - 1].r - rb.r) <= 1 && r.every((b, i) => !i || b.l - r[i - 1].r > 3 && b.l - r[i - 1].r < 17));
 const hand = document.querySelector('.hand-btn');
-return {n: tiles.length, dataN: row.getAttribute('data-n'), tops: uniq(bs.map((b) => b.t)), lefts: uniq(bs.map((b) => b.l)),
+return {n: tiles.length, dataN: row.getAttribute('data-n'), rows: rows.map((r) => r.length), full, heights: bs.map((b) => Math.round(b.h)),
   hrefs: tiles.map((e) => e.getAttribute('href')), hand: document.documentElement.hasAttribute('data-hand'), handBtn: !!hand && vis(hand),
-  minH: Math.round(Math.min(...bs.map((b) => b.h))), minW: Math.round(Math.min(...bs.map((b) => b.w))), overlap: overlaps(tiles),
+  minW: Math.round(Math.min(...bs.map((b) => b.w))), overlap: overlaps(tiles),
   out: bs.some((b) => b.r > innerWidth + 0.5 || b.l < -0.5), sideways: document.documentElement.scrollWidth - innerWidth, vw: innerWidth,
   cut: tiles.filter((e) => { const l = e.querySelector('.dash-tile-label'); return l && l.scrollWidth > l.clientWidth + 1; }).length};"""
 
@@ -224,6 +232,20 @@ def board_problems(r, what):
     return p
 
 
+def own_lines(rc, user, lang):
+    """What the leaderboard says before any tap (components/rank-board.ts ownLines): the viewer's own place and how far the next one is"""
+    r = rc.session(user).call('/api/dashboard')['ranking']
+    top, me = r['top'], r['me']
+    if me['rank'] == 1:
+        lead = [me['correct'] - e['correct'] for e in top if e['rank'] == 2]
+        return [fill(cat(lang, 'dash.rank.first'), correct=me['correct'])] + [
+            fill(cat(lang, 'dash.rank.lead'), n=n, name=next(e['name'] for e in top if e['rank'] == 2)) for n in lead if n > 0]
+    above = max((e for e in top if e['rank'] < me['rank']), key=lambda e: e['rank'])
+    n = above['correct'] - me['correct'] + 1
+    return [fill(cat(lang, 'dash.rank.own'), rank=me['rank'], correct=me['correct'])] + (
+        [fill(cat(lang, 'dash.rank.next'), n=n, name=above['name'])] if n > 0 else [])
+
+
 def rank_case(rc, lang, theme, size):
     d = rc.dev('lee', lang, theme, size)
     goto(d, '#/', 1.8)
@@ -251,9 +273,9 @@ def rank_case(rc, lang, theme, size):
         p += ['leaderboard words over a dot: %s' % x for x in lay['onDot'][:2]]
     state = 'chart'
     if not p:
-        before = js(d, PICK_JS.replace('ROOT', '.dash-rank'))
-        if not before or not before['hint']:
-            p.append('before any tap the detail does not show the hint')
+        before, want = js(d, PICK_JS.replace('ROOT', '.dash-rank')), own_lines(rc, 'lee', lang)
+        if not before or before['own'] != want or before['pressed']:
+            p.append('before any tap the box says %s, expected %s' % (before and before['own'], want))
         d.tap_sel('.dash-rank .dash-pt', 0)
         time.sleep(0.4)
         after = js(d, PICK_JS.replace('ROOT', '.dash-rank'))
@@ -271,9 +293,15 @@ def rank_case(rc, lang, theme, size):
                 p.append('the detail starts above the bottom of the board')
             if after['l'] < -0.5 or after['r'] > r['vw'] + 0.5 or after['cut'] or after['sideways'] > 1:
                 p.append('the detail sticks out sideways')
+            if phone(size):
+                d.tap_sel('.dash-rank .dash-pt', 0)
+                time.sleep(0.3)
+                again = js(d, PICK_JS.replace('ROOT', '.dash-rank'))
+                if again['own'] != want or again['pressed']:
+                    p.append('a second tap did not bring the own place back (%s, pressed %d)' % (again['own'], again['pressed']))
     p += ['common: ' + x for x in common(d, size)[:3]]
     verdict(rc, 'W-V26-RANK', 'home', state, 'lee', lang, theme, size, d, p,
-            'line chart with %d points >= 44 px, labels inside the board, a tap shows the line' % r['n'])
+            'line chart with %d points >= 44 px, labels inside the board, the own place under it, a tap shows the line' % r['n'])
 
 
 # ------------------------------------------------------------------------------------------------ W-V26-POD
@@ -293,15 +321,15 @@ def pod_case(rc, lang, theme, size):
     p += board_problems(r, 'most-missed board')
     state = 'board'
     if not p:
-        # a tap opens the question of the first place under the board
+        # v3.9: the question of the first place stands there from the start; a tap on another place shows that one
         before = js(d, PICK_JS.replace('ROOT', '.dash-wrong'))
-        if not before or not before['hint']:
-            p.append('before any pick the detail does not show the hint')
-        d.tap_sel('.dash-wrong .dash-pt-1')
+        if not before or not before['stem'] or not before['ans'] or not before['meta'] or before['pressed']:
+            p.append('before any pick the box does not show the question of place 1 (stem %r, %s pressed)' % ((before or {}).get('stem', '')[:30], (before or {}).get('pressed')))
+        d.tap_sel('.dash-wrong .dash-pt-2')
         time.sleep(0.4)
         open_ = js(d, PICK_JS.replace('ROOT', '.dash-wrong'))
-        if not open_ or not open_['stem'] or not open_['meta']:
-            p.append('a tap on place 1 did not show the question (stem %r)' % ((open_ or {}).get('stem', '')[:30]))
+        if not open_ or not open_['stem'] or not open_['meta'] or open_['stem'] == before['stem']:
+            p.append('a tap on place 2 did not show its question (stem %r)' % ((open_ or {}).get('stem', '')[:30]))
         else:
             state = 'detail'
             if not open_['ans']:
@@ -321,14 +349,14 @@ def pod_case(rc, lang, theme, size):
                 if esc and esc['pressed'] != 0:
                     p.append('Escape did not clear the pinned pick')
             else:
-                d.tap_sel('.dash-wrong .dash-pt-1')
+                d.tap_sel('.dash-wrong .dash-pt-2')
                 time.sleep(0.35)
                 again = js(d, PICK_JS.replace('ROOT', '.dash-wrong'))
-                if again and (again['pressed'] != 0 or not again['hint']):
-                    p.append('a second tap did not close the question (pressed %d, hint %s)' % (again['pressed'], again['hint']))
+                if again and (again['pressed'] != 0 or again['stem'] != before['stem']):
+                    p.append('a second tap did not go back to place 1 (pressed %d, stem %r)' % (again['pressed'], again['stem'][:30]))
     p += ['common: ' + x for x in common(d, size)[:3]]
     verdict(rc, 'W-V26-POD', 'home', state, 'lee', lang, theme, size, d, p,
-            'most-missed board with %d points >= 44 px, a tap opens the question and its answer' % r['n'])
+            'most-missed board with %d points >= 44 px, the question of place 1 under it, a tap shows another one' % r['n'])
 
 
 # ------------------------------------------------------------------------------------------------ W-V26-CAP
@@ -424,39 +452,36 @@ def cap_none_case(rc, lang, theme, size):
 
 # ------------------------------------------------------------------------------------------------ W-V26-TL
 def tiles_case(rc, lang, theme, size):
-    for user in ('lee', 'sam', 'riley'):
+    five = rc.made_user('five-tiles', ai=True)          # AI Chat, but no question banks to manage
+    for user in ('lee', 'sam', 'riley', five):
         d = rc.dev(user, lang, theme, size)
         goto(d, '#/', 1.6)
         until(d, READY, 8.0)
         time.sleep(0.3)
         t = js(d, TILES_JS)
         if not t:
-            rc.rec('W-V26-TL', 'home', 'tiles', user, size, lang, theme, False, 'no tile row on #/', d)
+            rc.rec('W-V26-TL', 'home', 'tiles', user.split('@')[0], size, lang, theme, False, 'no tile row on #/', d)
             continue
         p = []
         n, w = t['n'], t['vw']
         if str(n) != str(t['dataN']):
             p.append('data-n is %s for %d tiles' % (t['dataN'], n))
-        # 5 or 6 tiles: rows of three (a wide screen may also show them in one row); 4: 2 x 2 up to 480 px; else one row
-        if n >= 5:
-            wants = [((n + 2) // 3, 3)] + ([(1, n)] if w >= 900 else [])
-        elif n == 4 and w <= 480:
-            wants = [(2, 2)]
-        else:
-            wants = [(1, n)]
-        rows, cols = wants[0]
-        if (len(t['tops']), len(t['lefts'])) not in wants:
-            p.append('%d tiles at %d px: %d rows x %d columns, want %d x %d' % (n, w, len(t['tops']), len(t['lefts']), rows, cols))
+        want = [n] if w >= 700 or n < 4 or n == 4 and w > 480 else {4: [2, 2], 5: [3, 2], 6: [3, 3]}[n]
+        if user == five and n != 5:
+            p.append('%d tiles, expected five' % n)
+        if t['rows'] != want or not t['full']:
+            p.append('%d tiles at %d px: rows of %s, want %s; each fills the width: %s' % (n, w, t['rows'], want, t['full']))
         idx = [TILE_ORDER.index(h) if h in TILE_ORDER else -1 for h in t['hrefs']]
         if -1 in idx or idx != sorted(idx):
             p.append('tile order %s, want the order %s' % (t['hrefs'], TILE_ORDER))
         if not t['hand']:
-            p.append('hand mode is not on by default (html[data-hand] missing)')
+            p.append('the hand-written look is not on (html[data-hand] missing)')
         # on the narrowest phones the switch steps aside for an administrator's tags (fit-0 of the top bar)
         if not t['handBtn'] and not (w <= 320 and d.js("!!document.querySelector('.topbar.fit-0')")):
             p.append('the Aa hand-mode switch is not visible in the top bar')
-        if t['minH'] < 88:
-            p.append('a tile is %d px high (< 88)' % t['minH'])
+        low = [h for i, h in enumerate(t['heights']) if h < (56 if want == [3, 2] and i > 2 else 88)]
+        if low:
+            p.append('tiles are %s px high' % low)
         if t['minW'] < 44:
             p.append('a tile is %d px wide' % t['minW'])
         p += ['overlap: ' + o for o in (t['overlap'] or [])[:2]]
@@ -466,8 +491,8 @@ def tiles_case(rc, lang, theme, size):
             p.append('%d tile labels are cut sideways' % t['cut'])
         if t['sideways'] > 1:
             p.append('the page is %d px wider than the viewport' % t['sideways'])
-        verdict(rc, 'W-V26-TL', 'home', 'tiles-%d' % n, user, lang, theme, size, d, p,
-                '%d tiles as %d x %d, each >= 88 px high' % (n, rows, cols))
+        verdict(rc, 'W-V26-TL', 'home', 'tiles-%d' % n, user.split('@')[0], lang, theme, size, d, p,
+                '%d tiles in rows of %s, each row from edge to edge, heights %s' % (n, t['rows'], t['heights']))
 
 
 # ------------------------------------------------------------------------------------------------ W-V26-DSK
@@ -523,7 +548,7 @@ def dsk_check(rc, lang, theme, size, wide):
 
 
 def dsk_case(rc, lang, theme, size):
-    dsk_check(rc, lang, theme, size, size[0] >= 900)
+    dsk_check(rc, lang, theme, size, size[0] >= 700)
 
 
 # ------------------------------------------------------------------------------------------------ W-V26-PRF
@@ -756,8 +781,8 @@ def g_v26(rc):
     cases(rc, 'W-V26-POD', 'home', pod_case, PHONES + [DESKTOP])
     cases(rc, 'W-V26-CAP', 'home', cap_case, PHONES + [DESKTOP])
     cases(rc, 'W-V26-CAP', 'home', cap_none_case, PHONES[:2])
-    cases(rc, 'W-V26-TL', 'home', tiles_case, PHONES + [DESKTOP])
-    cases(rc, 'W-V26-DSK', 'home', dsk_case, [(390, 844), DESKTOP])
+    cases(rc, 'W-V26-TL', 'home', tiles_case, PHONES + [(768, 1024), DESKTOP])
+    cases(rc, 'W-V26-DSK', 'home', dsk_case, [(390, 844), (768, 1024), DESKTOP])
     cases(rc, 'W-V26-PRF', 'profile', prf_case, PHONES + [DESKTOP])
     cases(rc, 'W-V26-CTR', 'settings', ctr_case, DESKTOPS)
     cases(rc, 'W-V26-LOG', 'logs', log_case, PHONES + [DESKTOP])

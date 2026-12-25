@@ -7,7 +7,7 @@ import { fetchProgress, fetchRecords } from '../api/progress.ts';
 import type { AuthState } from '../types/api.ts';
 import { noteRecordsRead } from './dash-visit.ts';
 import { refreshSettings } from './preferences.ts';
-import { S } from './store.ts';
+import { S, setRecords } from './store.ts';
 
 let study: string | null = null;
 let prefs: string | null = null;
@@ -28,9 +28,7 @@ export const onStudyChanged = (fn: () => void): void => {
 };
 
 export async function refreshRecords(): Promise<void> {
-  const r = await fetchRecords();
-  S.records = r.records;
-  S.recordsRetention = r.retention;
+  setRecords(await fetchRecords());
 }
 
 let studyRun: Promise<void> | null = null;
@@ -42,8 +40,7 @@ function readStudy(digest?: string): Promise<void> {
     const now = digest ?? (await fetchAuthState().catch(() => null))?.study;
     const [records, progress] = await Promise.all([fetchRecords(), fetchProgress()]);
     if (me == null || S.user?.id !== me) return;
-    S.records = records.records;
-    S.recordsRetention = records.retention;
+    setRecords(records);
     S.progress = progress;
     noteRecordsRead();
     if (now !== undefined) study = now;

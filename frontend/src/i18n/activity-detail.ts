@@ -17,7 +17,7 @@ const VALUES: Record<string, MsgKey> = {
   admin: 'role.admin', user: 'role.user', remember: 'auth.remember',
   practice: 'records.kind.practice', exam: 'records.kind.exam',
   theme: 'settings.theme.label', uiLang: 'settings.uiLang.label',
-  answerFx: 'settings.fx.label', push: 'settings.notify',
+  answerFx: 'settings.fx.label', push: 'settings.notify', handMode: 'settings.text',
   role: 'users.field.role', banks: 'users.field.banks', newBanks: 'users.banks.later', canManageBanks: 'users.banks.manage',
   canDownloadBanks: 'users.banks.download', ai: 'users.field.ai',
   genBankSingle: 'ai.set.limit.genSingle', genBankMulti: 'ai.set.limit.genMulti', genWrongSingle: 'ai.set.limit.genSingle',

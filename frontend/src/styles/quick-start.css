@@ -1,0 +1,22 @@
+/* v3.9 Home: the two keys that start at once (components/quick-start.ts) */
+.quick-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
+.quick-row[data-n="1"] { grid-template-columns: minmax(0, 1fr); }
+/* (the distance of the tiles round them, dashboard.css) */
+@media (min-width: 481px) { .quick-row { gap: var(--sp-3); } }
+.quick {
+  display: flex; align-items: center; gap: 10px; min-height: 60px; padding: 10px 12px; min-width: 0; text-align: left;
+  border: 1px solid var(--line-soft); border-radius: 12px; background: var(--card); color: var(--ink); font: inherit; box-shadow: var(--shadow-xs);
+  cursor: pointer; -webkit-tap-highlight-color: transparent; transition: transform .12s ease, background-color .12s ease;
+}
+.quick-ico { flex: none; width: 26px; height: 26px; color: var(--answer-right); }
+.quick-wrong .quick-ico { color: var(--answer-wrong); }
+.quick-t { display: grid; gap: 1px; min-width: 0; }
+.quick-t b { font-size: 15px; font-weight: 600; line-height: 1.3; }
+.quick-sub { font-size: 12.5px; line-height: 1.35; color: var(--ink3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quick:active { transform: scale(.98); }
+.quick:focus-visible { outline: 2px solid var(--print); outline-offset: 2px; }
+@media (hover: hover) { .quick:hover { background: linear-gradient(var(--hover), var(--hover)), var(--card); } }
+@media (prefers-reduced-motion: reduce) { .quick { transition: none; } .quick:active { transform: none; } }
+/* the long English title ("Repeat mistakes") stays on one line in both looks */
+@media (max-width: 379px) { .quick { gap: 7px; padding-inline: 8px; } .quick-ico { width: 22px; height: 22px; } .quick-t b { font-size: 14px; } }
+@media (max-width: 340px) { .quick-t b { font-size: 13px; } }

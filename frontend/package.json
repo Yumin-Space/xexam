@@ -1,6 +1,6 @@
 {
   "name": "xexam-frontend",
-  "version": "3.8.0",
+  "version": "3.9.0",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -8,9 +8,9 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json && tsc --noEmit -p tsconfig.tests.json",
     "preview": "vite preview",
-    "test": "node --experimental-strip-types --test src/*.test.ts src/api/*.test.ts src/components/*.test.ts src/domain/*.test.ts src/utils/*.test.ts src/state/*.test.ts src/i18n/*.test.ts src/pages/*.test.ts src/pages/*/*.test.ts"
+    "test": "node --experimental-strip-types --test src/*.test.ts src/api/*.test.ts src/components/*.test.ts src/domain/*.test.ts src/utils/*.test.ts src/state/*.test.ts src/i18n/*.test.ts src/pages/*.test.ts src/pages/*/*.test.ts src/art/*.test.ts"
   },
   "devDependencies": {
     "typescript": "~5.9.3",

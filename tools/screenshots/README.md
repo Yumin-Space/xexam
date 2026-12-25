@@ -55,8 +55,10 @@ A full run of the three languages takes a few minutes, plus the image builds whe
    locks. Lines of ai-service (with the prefix `AI: `) may appear there too; they are real lines. After a restart the
    backend knows nothing about ai-service until its next report (every 25 s), so the tool then waits until
    `GET /api/users` says `aiAvailable: true` (at most 40 s) before the scenes.
-   The Home images (v2.6) show, in order: the hero and six tiles (3 per row on the phone; one row on the desktop, with the leaderboard and most-missed boards side by side), the leaderboard line chart, the most-missed
-   parabola board (place 1 tapped) and the AI assessment card last. The card is folded on every visit, so the scene opens it
+   Every image shows the hand-written look, the default; since v3.9 it is a setting of the account, so the setup of each scene (`JS_SETUP`) stores
+   `handMode: true` with the theme and the language.
+   The Home images (v2.6) show, in order: the greeting with the calendar of the study days (v3.9), the hero and six tiles (3 per row on the phone; one row on the desktop, with the leaderboard and most-missed boards side by side), the leaderboard line chart with the
+   administrator's own place under it, the most-missed parabola board with the question of place 1 and the AI assessment card last. The card is folded on every visit, so the scene opens it
    for the image. So that every image shows a fixed sample text in the UI language without an AI call, the scenes answer
    `GET /api/ai/assess/latest` inside the page with a made-up sample text of the UI language (a small `fetch` wrapper
    installed for the Home scenes only, nothing is written to a database). `desktop-27-profile` and `iphone-10-profile` show
@@ -119,9 +121,9 @@ A full run of the three languages takes a few minutes, plus the image builds whe
    text, contain no link or Open in AI Chat control and draw no focus frame on a title focused by script; the
    footer line is centered with its two links (`https://github.com/Yumin-Space/xexam` and `.../releases`, new tab, `noopener
    noreferrer`) below the disclaimer, with no old "Xexam v..." line; AI settings has five category tabs with the right
-   one selected and, in AI safety, the three limit groups; Study records cards are at most 140 px tall at 360 px; at
-   800 px the Study records list (English and Japanese) is in the card layout with no horizontal scroll and Delete on
-   one line.
+   one selected and, in AI safety, the three limit groups; Study records cards are at most 140 px tall at 360 px, under
+   the heading of their day (v3.9); at 800 px the Study records list (English and Japanese) is in the card layout with no horizontal
+   scroll and Delete on one line.
 6. The containers, the volumes, the network, the image tags, the temporary folders and every process the tool started
    are removed at the end, also after an error or Ctrl+C. Nothing is pushed anywhere.
 

@@ -459,7 +459,9 @@ pub const SETTING_ANSWER_FX: &str = "answerFx";
 pub const SETTING_PUSH: &str = "push";
 /// v3.1: the user's time zone, `"auto"` or an IANA zone name (quiet hours of the push notifications)
 pub const SETTING_TZ: &str = "tz";
-pub const SETTING_KEYS: [&str; 7] = [
+/// v3.9: the hand-written look (the "Aa" key); until then each browser kept it for itself
+pub const SETTING_HAND_MODE: &str = "handMode";
+pub const SETTING_KEYS: [&str; 8] = [
     SETTING_THEME,
     SETTING_UI_LANG,
     SETTING_AUTO_ADVANCE,
@@ -467,13 +469,15 @@ pub const SETTING_KEYS: [&str; 7] = [
     SETTING_ANSWER_FX,
     SETTING_PUSH,
     SETTING_TZ,
+    SETTING_HAND_MODE,
 ];
 /// Keys removed by `/api/settings/reset` (`questionLang`, `push` and `tz` are kept).
-pub const RESETTABLE_SETTINGS: [&str; 4] = [
+pub const RESETTABLE_SETTINGS: [&str; 5] = [
     SETTING_THEME,
     SETTING_UI_LANG,
     SETTING_AUTO_ADVANCE,
     SETTING_ANSWER_FX,
+    SETTING_HAND_MODE,
 ];
 
 /// Default value of a known setting key (`None` for unknown keys).
@@ -486,6 +490,7 @@ pub fn setting_default(key: &str) -> Option<Value> {
         SETTING_ANSWER_FX => Value::Bool(true),
         SETTING_PUSH => Value::Bool(true),
         SETTING_TZ => Value::from("auto"),
+        SETTING_HAND_MODE => Value::Bool(true),
         _ => return None,
     })
 }
@@ -496,7 +501,9 @@ pub fn setting_valid(key: &str, value: &Value) -> bool {
     match key {
         SETTING_THEME => one_of(&["system", "light", "dark"]),
         SETTING_UI_LANG => one_of(&["en", "zh", "ja"]),
-        SETTING_AUTO_ADVANCE | SETTING_ANSWER_FX | SETTING_PUSH => value.is_boolean(),
+        SETTING_AUTO_ADVANCE | SETTING_ANSWER_FX | SETTING_PUSH | SETTING_HAND_MODE => {
+            value.is_boolean()
+        }
         SETTING_QUESTION_LANG => one_of(&["ja", "zh", "en"]),
         SETTING_TZ => tz_valid(value),
         _ => false,

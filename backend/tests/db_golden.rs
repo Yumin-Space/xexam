@@ -408,8 +408,9 @@ fn sqlite_master(path: &Path) -> Vec<Value> {
     .collect()
 }
 
-/// The type and name of every object a schema-15 database has, in `sqlite_master` rowid order (v2.0; v2.6, v3.1, v3.7 and v3.8 append).
-const SCHEMA_15_OBJECTS: [(&str, &str); 69] = [
+/// The type and name of every object a schema-16 database has, in `sqlite_master` rowid order (v2.0; v2.6, v3.1, v3.7, v3.8 and v3.9
+/// append). `study_days` has no autoindex: its primary key is the table (`WITHOUT ROWID`).
+const SCHEMA_16_OBJECTS: [(&str, &str); 70] = [
     ("table", "meta"),
     ("index", "sqlite_autoindex_meta_1"),
     ("table", "sqlite_sequence"),
@@ -479,10 +480,11 @@ const SCHEMA_15_OBJECTS: [(&str, &str); 69] = [
     ("index", "idx_activity_placeless"),
     ("index", "idx_activity_anon"),
     ("index", "idx_activity_fail"),
+    ("table", "study_days"),
 ];
 
 #[test]
-fn schema_15_is_the_same_for_a_fresh_file_and_the_python_sample() {
+fn schema_16_is_the_same_for_a_fresh_file_and_the_python_sample() {
     // tests/baseline/fixtures/sample.db was built by the old Python implementation (schema 1). Since v2.0 (schema 11) the
     // "v1 text identical to the Python version" guarantee is given up: the v1 text is only the start of the upgrade chain, and
     // nine tables are rebuilt with foreign keys. A fresh database and the migrated Python sample must still end up with
@@ -520,7 +522,7 @@ fn schema_15_is_the_same_for_a_fresh_file_and_the_python_sample() {
         .iter()
         .map(|r| (r[0].as_str().expect("type"), r[1].as_str().expect("name")))
         .collect();
-    assert_eq!(objects, SCHEMA_15_OBJECTS);
+    assert_eq!(objects, SCHEMA_16_OBJECTS);
     let sql_of = |name: &str| -> String {
         fresh
             .iter()

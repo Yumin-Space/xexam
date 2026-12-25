@@ -1,28 +1,33 @@
-// App shell: a slim header (logo left; the account label and the menu button right, the navigation opens as a small
-// dropdown) + the centered page + footer. The quiz page and the sign-in pages do not use the shell.
+// App shell: a slim header (logo left, from 1000 px the main pages beside it; the account label and the menu button right, the
+// navigation opens as a small dropdown) + the centered page + footer. The quiz page and the sign-in pages do not use the shell.
 import '../styles/shell.css';
 import { shutdownApp } from '../api/import.ts';
+import { loadArt } from '../art/index.ts';
 import { joinAccountTip } from '../domain/account-tip.ts';
 import { ownBadgeState } from '../domain/badge-state.ts';
 import { shownName } from '../domain/user-name.ts';
 import { toggledTheme } from '../domain/theme-color.ts';
-import { handMode, toggleHandMode } from './hand-mode.ts';
-import { barStep, initialBar } from '../domain/top-bar.ts';
+import { handMode } from './hand-mode.ts';
+import { rng, sketchCurve } from '../domain/sketch.ts';
+import { barStep, initialBar, wavePoints } from '../domain/top-bar.ts';
+import { drawIn, inkLine } from '../utils/draw-in.ts';
+import { errorText } from '../i18n/errors.ts';
 import { t, type MsgKey } from '../i18n/index.ts';
-import { routeHash, sectionOf, type NavSection, type Route } from '../router.ts';
-import { navigate, render, setMenuDrawer, setNavOpen, signOut } from '../state/actions.ts';
+import { routeHash, sameRoute, sectionOf, type NavSection, type Route } from '../router.ts';
+import { navigate, redrawOnChange, setMenuDrawer, setNavOpen, signOut } from '../state/actions.ts';
 import { noteBackState, registerBackLayer } from '../state/app-back.ts';
 import { isDark, updateSettings } from '../state/preferences.ts';
 import { toast } from '../utils/toast.ts';
 import { aiStatus } from '../state/ai.ts';
 import { navAllowed, type NavNeed } from '../state/bank-access.ts';
 import { S, isAdmin } from '../state/store.ts';
-import type { AuthUser, Role } from '../types/api.ts';
+import type { AuthUser, Role, Settings } from '../types/api.ts';
 import { ask } from '../utils/dialog.ts';
 import { h, isAppScroll, keepFocus } from '../utils/dom.ts';
 import { matches, PHONE_MQ } from '../utils/media.ts';
 import { offList, readFeatures } from '../domain/ai-features.ts';
 import { aiBadge, badgeReasonText, badgeTipText } from './ai-badge.ts';
+import { svg } from '../utils/svg.ts';
 import { brand } from './common.ts';
 import { swipeHoldsRender } from './edge-swipe.ts';
 import { updateBar } from './update-bar.ts';
@@ -103,24 +108,39 @@ export const ICONS = {
   ],
 } satisfies Record<string, Shape[]>;
 
+/** What the menu marks as the current page: a section, or the notebook inside the records (v3.9) */
+type Entry = NavSection | 'wrong';
+const entryOf = (r: Route): Entry | null => (r.name === 'wrong' ? 'wrong' : sectionOf(r));
+
 // `need`: who sees the entry (v0.6.5): Question banks needs the bank-manager permission (administrators always have it), User
 // management and the System log (v0.7) an administrator; the rest is for everyone. v0.8: AI Chat when the user can use AI
 // now or has AI chats or memories to read (hidden, not "unavailable", otherwise); AI settings for administrators, always.
-const NAV: Array<{ section: NavSection; route: Route; label: MsgKey; icon: Shape[]; need?: NavNeed }> = [
-  { section: 'home', route: { name: 'home' }, label: 'nav.home', icon: ICONS.home },
-  { section: 'study', route: { name: 'study' }, label: 'nav.study', icon: ICONS.study },
+// v3.9: the wrong-answer notebook has an entry of its own (it was two steps away); `top` marks the pages of the wide top bar.
+const NAV: Array<{ section: Entry; route: Route; label: MsgKey; icon: Shape[]; need?: NavNeed; top?: true }> = [
+  { section: 'home', route: { name: 'home' }, label: 'nav.home', icon: ICONS.home, top: true },
+  { section: 'study', route: { name: 'study' }, label: 'nav.study', icon: ICONS.study, top: true },
   { section: 'banks', route: { name: 'banks' }, label: 'nav.banks', icon: ICONS.banks, need: 'banks' },
-  { section: 'records', route: { name: 'records' }, label: 'nav.records', icon: ICONS.records },
-  { section: 'ai', route: { name: 'ai' }, label: 'nav.aiChat', icon: ICONS.sparkle, need: 'ai' },
+  { section: 'records', route: { name: 'records' }, label: 'nav.records', icon: ICONS.records, top: true },
+  { section: 'wrong', route: { name: 'wrong' }, label: 'nav.wrong', icon: ICONS.notebook, top: true },
+  { section: 'ai', route: { name: 'ai' }, label: 'nav.aiChat', icon: ICONS.sparkle, need: 'ai', top: true },
   { section: 'users', route: { name: 'users' }, label: 'nav.users', icon: ICONS.users, need: 'admin' },
   { section: 'aiSettings', route: { name: 'aiSettings' }, label: 'nav.aiSettings', icon: ICONS.aiSliders, need: 'admin' },
   { section: 'logs', route: { name: 'logs' }, label: 'nav.logs', icon: ICONS.logs, need: 'admin' },
   { section: 'settings', route: { name: 'settings' }, label: 'nav.settings', icon: ICONS.gear },
 ];
 
-const HREF: Record<NavSection, string> = {
-  home: '#/', study: '#/study', banks: '#/banks', records: '#/records', ai: '#/ai', users: '#/users', aiSettings: '#/ai-settings', logs: '#/logs',
+const HREF: Record<Entry, string> = {
+  home: '#/', study: '#/study', banks: '#/banks', records: '#/records', wrong: '#/records/wrong', ai: '#/ai', users: '#/users', aiSettings: '#/ai-settings', logs: '#/logs',
   settings: '#/settings', profile: '#/profile', about: '#/about',
+};
+
+/** The click of a page link: an ordinary one opens the page here, one with Ctrl / Cmd / Shift stays the browser's */
+const follow = (r: Route) => (e: MouseEvent): void => {
+  if (e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
+  e.preventDefault();
+  // Another page: the focus goes to its heading (state/actions.ts), not back to a link that is on every page
+  if (!sameRoute(r, S.route)) (e.currentTarget as HTMLElement).blur();
+  navigate(r);
 };
 
 const ROLE_NAME: Record<Role, MsgKey> = { admin: 'role.admin', user: 'role.user' };
@@ -164,10 +184,13 @@ export function footer(): HTMLElement {
     githubLine());
 }
 
-// ---------------------------------------------------------------- the slim top bar on phones (SH-7)
+// ---------------------------------------------------------------- the pinned top bar (SH-7; v3.9: on wide screens too)
 
-/** Whether the top bar is the pinned one: PHONE, and not AI Chat (its page owns the whole height, CH-1) */
-const barPinned = (): boolean => matches(PHONE_MQ) && S.route.name !== 'ai';
+/** Whether the top bar slides away while reading down: PHONE, and not AI Chat (its page owns the whole height, CH-1) */
+const barHides = (): boolean => matches(PHONE_MQ) && S.route.name !== 'ai';
+/** Whether the top bar is pinned: as above, and on wider screens on every page that scrolls (v3.9; styles/shell.css) */
+const barPinned = (): boolean =>
+  matches(PHONE_MQ) ? S.route.name !== 'ai' : !document.documentElement.classList.contains('no-doc-scroll');
 
 let bar = initialBar();
 /** The route the bar state belongs to: a new page always starts with the bar shown */
@@ -191,7 +214,7 @@ function paintBar(): void {
   const el = barEl();
   if (!el) return;
   const pinned = barPinned();
-  const hidden = pinned && bar.hidden && !S.navOpen;
+  const hidden = barHides() && bar.hidden && !S.navOpen;
   el.classList.toggle('topbar-hide', hidden);
   el.classList.toggle('topbar-scrolled', pinned && window.scrollY > 0);
   setTopH(pinned && !hidden ? el.offsetHeight : 0);
@@ -236,13 +259,13 @@ function fitBar(): void {
   const el = barEl();
   const acct = el?.querySelector<HTMLElement>('.acct-btn');
   if (!el || !acct) return;
-  el.classList.remove('fit-0', 'fit-1', 'fit-2', 'fit-3', 'fit-4');
+  el.classList.remove('nav-1', 'nav-2', 'nav-3', 'fit-0', 'fit-1', 'fit-2', 'fit-3', 'fit-4');
   // scrollWidth rounds up and clientWidth down: 1 px is the rounding of a box that fits exactly
   // v2.3: scrollWidth does not see content that overflows to the LEFT of a centred row, and the account's wrapper may shrink
   // under its button (a very large text size on a 320 px phone), so the boxes are compared too: the AI+ badge inside its button,
   // and the brand, theme, account and menu buttons never overlap each other.
   const parts = (): HTMLElement[] => [
-    el.querySelector<HTMLElement>('.top-brand'), el.querySelector<HTMLElement>('.hand-btn'), el.querySelector<HTMLElement>('.theme-btn'), acct, el.querySelector<HTMLElement>('.menu-wrap > .menu-btn'),
+    el.querySelector<HTMLElement>('.top-brand'), el.querySelector<HTMLElement>('.top-nav'), el.querySelector<HTMLElement>('.hand-btn'), el.querySelector<HTMLElement>('.theme-btn'), acct, el.querySelector<HTMLElement>('.menu-wrap > .menu-btn'),
   ].filter((e): e is HTMLElement => e != null && e.getClientRects().length > 0);
   const crowded = (): boolean => {
     const a = acct.getBoundingClientRect();
@@ -261,11 +284,46 @@ function fitBar(): void {
   // v2.6: the "Aa" switch (also in Settings › text) is the first to step aside (fit-0).
   // Last resorts (only with a very large text size on a narrow phone): the name gets smaller (fit-3), and only if even that
   // does not fit it is left out (fit-4) rather than letting the buttons overlap.
+  // v3.9: the page links of a wide bar step back before all of that: closer together, then without Home (the logo leads there),
+  // then the account's name gets shorter.
+  if (matches(TOP_NAV_MQ)) {
+    for (const step of ['nav-1', 'nav-2', 'nav-3']) {
+      if (!tight()) return;
+      el.classList.add(step);
+    }
+  }
   const steps = matches(PHONE_MQ) ? ['fit-0', 'fit-2', 'fit-1', 'fit-3', 'fit-4'] : ['fit-0', 'fit-1', 'fit-2', 'fit-3', 'fit-4'];
   for (const step of steps) {
     if (!tight()) return;
     el.classList.add(step);
   }
+}
+
+/** v3.9: wide enough for the page links in the bar (styles/shell.css has the same query) */
+const TOP_NAV_MQ = '(min-width: 1000px) and (min-height: 501px)';
+
+/** The line under the current page: a hand-drawn wave (hand-written mode) and a straight line, the stylesheet shows one of them.
+ *  The wave draws itself the first time a page is opened (utils/draw-in.ts) */
+function pageLine(entry: Entry, label: string): SVGSVGElement {
+  const w = Math.max(24, Math.round([...label].reduce((sum, c) => sum + (c > '\u2e80' ? 15 : 7.5), 0)));
+  const [wave] = sketchCurve(wavePoints(w), rng(7), { w, h: 8 }, { jitter: 0.7 });
+  const pic = svg('svg', { class: 'top-line', viewBox: `0 0 ${w} 8`, preserveAspectRatio: 'none', 'aria-hidden': 'true', focusable: 'false' },
+    inkLine(svg('path', { class: 'top-line-hand', d: wave })), svg('path', { class: 'top-line-plain', d: `M0 5H${w}` }));
+  drawIn(pic, `top-${entry}`, 750);
+  return pic;
+}
+
+/** v3.9: the five pages people go to most, as links beside the logo; shown from 1000 px (the menu holds them all at every width) */
+function topNav(active: Entry | null): HTMLElement {
+  return h('nav', { class: 'top-nav', 'aria-label': t('nav.top') }, h('ul', null,
+    NAV.filter((n) => n.top && navAllowed(n.need, S.user, aiStatus())).map((n) => {
+      const on = n.section === active;
+      return h('li', { class: `top-${n.section}` }, h('a', {
+        class: 'top-link' + (on ? ' on' : ''), id: `top-${n.section}`, href: HREF[n.section], 'aria-current': on ? 'page' : null, onclick: follow(n.route),
+      },
+      // The hidden bold copy keeps the width: the links do not move when another one becomes the current page
+      h('span', { class: 'top-link-l', 'data-l': t(n.label) }, t(n.label)), on ? pageLine(n.section, t(n.label)) : null));
+    })));
 }
 
 /** Called by main.ts right after every shell page was put into the document (the bar needs its measured height) */
@@ -275,17 +333,22 @@ export function afterShellRender(): void {
   fitMenu();
 }
 
+/** v3.9: Aa or the light / dark key was pressed, and nobody has moved the page since: what moves it now are the new heights of texts above the
+ *  screen (the browser holds on to what is being read), and the bar with the key stays */
+let lookPressed = false;
+const MOVES = ['wheel', 'touchmove', 'keydown', 'pointerdown'] as const;
+
 function onPageScroll(): void {
   if (!barPinned() || !barEl()) return;
   const y = window.scrollY;
   const root = document.documentElement;
   // A scroll the app made (the panel's, a jump) never moves the bar; the next user scroll starts from here
-  if (isAppScroll()) {
+  if (isAppScroll() || lookPressed) {
     bar = { ...bar, lastY: Math.max(0, y), dir: 0 };
     paintBar();
     return;
   }
-  const next = barStep(bar, y, root.scrollHeight - window.innerHeight);
+  const next = barHides() ? barStep(bar, y, root.scrollHeight - window.innerHeight) : initialBar(Math.max(0, y));
   const was = bar.hidden;
   bar = S.navOpen ? { ...next, hidden: false } : next;
   if (bar.hidden !== was || (y > 0) !== barEl()?.classList.contains('topbar-scrolled')) paintBar();
@@ -366,7 +429,7 @@ function refreshAccountControl(): void {
  * closes again after a choice, a click outside or Esc, so the page itself keeps the whole width.
  */
 function topbar(): HTMLElement {
-  const active = sectionOf(S.route);
+  const active = entryOf(S.route);
   const open = S.navOpen;
   const user = S.user;
   const ai = aiStatus();
@@ -389,11 +452,7 @@ function topbar(): HTMLElement {
     h('a', {
       class: 'nav-link nav-who' + (active === 'profile' ? ' on' : ''), href: HREF.profile, 'aria-current': active === 'profile' ? 'page' : null,
       'aria-label': `${t('nav.profileLink', { name: shownName(user) })}, ${badge.kind === 'on' ? t('nav.accountLabelAi', { name: shownName(user), role: roleText(user) }) : badge.kind === 'off' ? t('nav.accountLabelAiOff', { name: shownName(user), role: roleText(user), reason: badgeReasonText(badge.reason) }) : t('nav.accountLabel', { name: shownName(user), role: roleText(user) })}`,
-      onclick: (e: MouseEvent) => {
-        if (e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
-        e.preventDefault();
-        navigate({ name: 'profile' });
-      },
+      onclick: follow({ name: 'profile' }),
     },
     icon(ICONS.user),
     h('span', { class: 'nav-who-name', title: shownName(user) }, shownName(user)),
@@ -409,21 +468,13 @@ function topbar(): HTMLElement {
         class: 'nav-link' + (n.section === active ? ' on' : ''),
         href: HREF[n.section],
         'aria-current': n.section === active ? 'page' : null,
-        onclick: (e: MouseEvent) => {
-          if (e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
-          e.preventDefault();
-          navigate(n.route);
-        },
+        onclick: follow(n.route),
       }, icon(n.icon), h('span', { class: 'nav-label' }, t(n.label)))))),
     // The version opens the About page (version, what is new); written as "Xexam vX.Y" like everywhere else
     h('a', {
       class: 'nav-link nav-about' + (active === 'about' ? ' on' : ''), href: HREF.about,
       'aria-current': active === 'about' ? 'page' : null, title: t('about.title'),
-      onclick: (e: MouseEvent) => {
-        if (e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
-        e.preventDefault();
-        navigate({ name: 'about' });
-      },
+      onclick: follow({ name: 'about' }),
     }, icon(ICONS.about), h('span', { class: 'nav-label num' }, S.info.version ? t('footer.version', { version: S.info.version }) : t('about.title'))),
     account) : null;
 
@@ -453,7 +504,8 @@ function topbar(): HTMLElement {
     queueMicrotask(() => document.querySelector<HTMLElement>('#nav-menu .nav-link.on, #nav-menu .nav-link')?.focus());
   }
   return h('header', { class: barClass },
-    h('a', { class: 'top-brand', href: '#/', onclick: (e: MouseEvent) => { e.preventDefault(); navigate({ name: 'home' }); } }, brand()),
+    h('a', { class: 'top-brand', href: '#/', onclick: follow({ name: 'home' }) }, brand()),
+    user ? topNav(active) : null,
     h('div', { class: 'menu-wrap' }, handBtn, themeBtn, accountBtn, menuBtn, menu));
 }
 
@@ -505,7 +557,8 @@ export function installShellHandlers(): void {
   let down: { x: number; y: number; at: number } | null = null;
   const outside = (e: Event): boolean => {
     const wrap = document.querySelector('.menu-wrap');
-    return !!wrap && e.target instanceof Node && !wrap.contains(e.target);
+    // v3.9: a page link of the bar is a choice like one in the menu, not a tap beside it
+    return !!wrap && e.target instanceof Node && !wrap.contains(e.target) && !(e.target instanceof Element && e.target.closest('.top-nav'));
   };
   document.addEventListener('pointerdown', (e) => {
     down = S.navOpen && outside(e) ? { x: e.clientX, y: e.clientY, at: e.timeStamp } : null;
@@ -524,6 +577,7 @@ export function installShellHandlers(): void {
   });
   // The top bar (SH-7): hides on a scroll down, comes back on a scroll up, on focus inside it and while the menu is open
   window.addEventListener('scroll', onPageScroll, { passive: true });
+  for (const type of MOVES) window.addEventListener(type, () => { lookPressed = false; }, { passive: true, capture: true });
   window.addEventListener('resize', afterShellRender);
   // The account button differs on a phone (a tip, no menu): redrawn in place when the window crosses that line, so it never
   // keeps the behaviour it was drawn with (a desktop window narrowed, a tablet pane resized, a phone turned)
@@ -558,6 +612,13 @@ export function accountTipText(user: Pick<AuthUser, 'username' | 'displayName' |
   return joinAccountTip(who, aiTip);
 }
 
+/** The two keys of the top bar save what Settings saves; the page stays where it is, and the bar with the keys too */
+function saveLook(change: Partial<Settings>): void {
+  lookPressed = true;
+  updateSettings(change, redrawOnChange())
+    .catch((e: unknown) => toast(t('act.settings.saveFailed', { reason: errorText(e) }), 6000));
+}
+
 /** The toggle's label: it names the look a press switches to */
 function themeLabelOf(dark: boolean): string {
   return t(dark ? 'nav.themeToLight' : 'nav.themeToDark');
@@ -566,38 +627,27 @@ function themeLabelOf(dark: boolean): string {
 /**
  * v2.1 / v2.2: the light / dark toggle (moon when dark, sun when light). One press switches the look and saves the same
  * preference Settings uses. The shell's top bar and the quiz page's top row both use it (the quiz has no shell); the id lets
- * `refreshThemeButton` redraw whichever one is on the screen.
+ * `refreshThemeButton` redraw whichever one is on the screen. `press` (v3.9): what a press does where nobody is signed in.
  */
-export function themeButton(extraClass = ''): HTMLButtonElement {
+export function themeButton(extraClass = '', press?: () => void): HTMLButtonElement {
   const dark = isDark();
   const label = themeLabelOf(dark);
   return h('button', {
     class: 'icon-btn theme-btn' + (extraClass ? ' ' + extraClass : ''), id: 'theme-btn', type: 'button', 'aria-label': label, title: label,
-    onclick: () => {
-      updateSettings({ theme: toggledTheme(S.settings.theme, isDark()) }, render)
-        .catch((e: unknown) => toast(t('act.settings.saveFailed', { reason: e instanceof Error ? e.message : String(e) }), 6000));
-    },
+    onclick: press ?? (() => saveLook({ theme: toggledTheme(S.settings.theme, isDark()) })),
   }, icon(dark ? ICONS.moon : ICONS.sun));
 }
 
-/** v2.6 preview: the blackboard-mode switch left of the theme toggle: "Aa" in the normal font, or hand-written when the mode
- *  is on (html[data-hand]); like the theme toggle, its label names the action a press does */
-export function handButton(): HTMLButtonElement {
-  const on = handMode();
-  const label = t(on ? 'nav.handOff' : 'nav.handOn');
-  const btn = h('button', {
+/** v2.6: the switch of the hand-written look, left of the theme toggle: "Aa", hand-written while it is on (html[data-hand]); like the theme
+ *  toggle its label names the look a press switches to. v3.9 (owner): saved in the account, as Settings › Text does. `press`: as above */
+export function handButton(press?: () => void): HTMLButtonElement {
+  const label = t(handMode() ? 'nav.handOff' : 'nav.handOn');
+  return h('button', {
     class: 'icon-btn hand-btn', id: 'hand-btn', type: 'button', 'aria-label': label, title: label,
-    onclick: () => {
-      const now = toggleHandMode();
-      const l = t(now ? 'nav.handOff' : 'nav.handOn');
-      btn.setAttribute('aria-label', l);
-      btn.setAttribute('title', l);
-      // Settings › Text shows the same choice: redraw that page so its cards follow
-      if (S.route.name === 'settings') render();
-      else afterShellRender(); // the hand font is wider: measure the top bar again
-    },
-  }, h('span', { class: 'hand-aa', 'aria-hidden': 'true' }, 'Aa')) as HTMLButtonElement;
-  return btn;
+    // (its drawings are on their way before the finger is lifted)
+    onpointerenter: () => void loadArt(),
+    onclick: press ?? (() => saveLook({ handMode: !handMode() })),
+  }, h('span', { class: 'hand-aa', 'aria-hidden': 'true' }, 'Aa'));
 }
 
 /** Redraws the top bar's theme toggle in place (the system theme changed while "follow system" is saved); no page render */

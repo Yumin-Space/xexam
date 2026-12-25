@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Xexam API
-  version: "3.8"
+  version: "3.9"
   description: |
     The REST API of Xexam. The endpoints that existed in the legacy Python implementation behave as it did, and the Rust
     backend stays consistent with it (172 golden responses compared item by item, see tests/baseline/). The intentional
@@ -120,7 +120,7 @@ paths:
         Signed out (no cookie, or a session that is no longer valid): `{"user": null, "defaultAdmin": <string | null>}`.
         Signed in (also while the account must choose a new password): the other keys of AuthState; (v0.8, round 2) for
         administrators also `"aiService": {...}`. (v3.8) `saved`, `study` and `prefs` are stamps like `library`: an open page
-        compares them and reads the data again when another device changed it.
+        compares them and reads the data again when another device changed it. (v3.9) `now` is the clock of the records.
       responses:
         "200":
           description: OK
@@ -313,7 +313,7 @@ paths:
       summary: "(v2.7) Another user's study records (administrators, read only)"
       x-access: Admin
       description: |
-        The same answer as GET /api/records for the user `user` (every kept record, newest first, and `retention`), plus a
+        The same answer as GET /api/records for the user `user` (every kept record, newest first, `retention` and, v3.9, `days`), plus a
         `user` header. Works for any account, administrators and yourself included. Read only: there is no route to delete or
         review another user's records, and /api/records, /api/record and /api/records/delete stay the caller's own. A read of the list
         is recorded in the activity log as
@@ -699,7 +699,7 @@ paths:
         Unknown keys are ignored. A known key with an invalid value → 400 `设置的值不对。` and nothing is written.
         (v3.1) While `push.required` is on, a plain user's `push` reads as true and writing `"push": false` → 409 `push.required`
         (administrators are not affected).
-        (v3.8) The answer ends with `uiLangSet`, which is not a setting and cannot be written.
+        The answer ends with `uiLangSet` (v3.8) and `stored` (v3.9), which are not settings and cannot be written.
       requestBody:
         required: false
         content:
@@ -723,9 +723,9 @@ paths:
   /api/settings/reset:
     post:
       tags: [settings]
-      summary: "(v0.5) Restore theme, uiLang, autoAdvance and answerFx to their defaults (questionLang, push and tz are kept)"
+      summary: "(v0.5) Restore theme, uiLang, autoAdvance, answerFx and handMode (v3.9) to their defaults (questionLang, push and tz are kept)"
       x-access: SignedIn
-      description: "(v3.8) The default language `en` is stored as the user's choice, so `uiLangSet` is true afterwards."
+      description: "The defaults of uiLang (v3.8), theme and handMode (v3.9) are stored as the user's choice, so `uiLangSet` is true and all three are in `stored` afterwards; autoAdvance and answerFx are no longer stored."
       requestBody:
         required: false
         content:
@@ -1057,9 +1057,10 @@ paths:
       summary: "(v0.5) Delete one of the user's study records, or all of them"
       x-access: SignedIn
       description: |
-        `{"id": <int>}`: that record and its detail (the per-question statistics are not changed).
+        `{"id": <int>}`: that record and its detail (the per-question statistics and the study days are not changed).
         `{"all": true, "withStats": <bool, default false>}`: every record of the user and its detail; `withStats` also empties
-        their statistics. (v3.8) With `upTo` only the records with an id up to that one (`withStats` still empties all statistics).
+        their statistics and (v3.9) study days. (v3.8) With `upTo` only the records with an id up to that one (`withStats` still empties all
+        statistics; the study days start again from the records that stay).
         Any other shape (neither or both of `id` / `all`, `all` not `true`, `withStats` or `upTo` together with `id`,
         wrong types) → 400. Only the caller's own records are ever deleted.
       requestBody:
@@ -1085,10 +1086,11 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [records, retention, progress]
+                required: [records, retention, days, progress]
                 properties:
                   records: { type: array, items: { $ref: "#/components/schemas/RecordSummary" } }
                   retention: { type: integer, example: 500 }
+                  days: { $ref: "#/components/schemas/StudyDays" }
                   progress: { $ref: "#/components/schemas/Progress" }
         "400":
           description: "Malformed body: `请求的格式不对。`"
@@ -1152,7 +1154,7 @@ paths:
   /api/reset:
     post:
       tags: [progress]
-      summary: Clear the user's study records (records with their per-question detail, and per-question statistics)
+      summary: Clear the user's study records (records with their per-question detail, per-question statistics and, v3.9, study days)
       x-access: SignedIn
       requestBody:
         required: false
@@ -5006,7 +5008,7 @@ components:
         user: { $ref: "#/components/schemas/SessionUser" }
     AuthState:
       type: object
-      description: "(v0.6) Signed out: `user` and `defaultAdmin`. Signed in: the other keys, in the order user, library, categories, saved, study, prefs, aiAvailable, session, logVisits, push, version; administrators also `aiService`, last."
+      description: "(v0.6) Signed out: `user` and `defaultAdmin`. Signed in: the other keys, in the order user, library, categories, saved, study, prefs, aiAvailable, session, logVisits, push, version, now; administrators also `aiService`, last."
       required: [user]
       properties:
         user: { nullable: true, allOf: [{ $ref: "#/components/schemas/SessionUser" }] }
@@ -5031,11 +5033,12 @@ components:
             the user may see in them. It changes when categories are created, renamed, deleted or reordered, when banks are
             moved, and when the set of visible banks changes. `library` is not affected by category edits.
         saved: { type: string, description: "(v3.8) Signed in only: an opaque stamp of the user's unfinished sessions (GET /api/study/saved); empty = none" }
-        study: { type: string, pattern: "^[0-9a-f]{32}$", description: "(v3.8) Signed in only: an opaque stamp of the user's records and statistics" }
+        study: { type: string, pattern: "^[0-9a-f]{32}$", description: "(v3.8) Signed in only: an opaque stamp of the user's records, statistics and (v3.9) study days" }
         prefs: { type: string, pattern: "^[0-9a-f]{32}$", description: "(v3.8) Signed in only: an opaque stamp of the user's stored settings" }
         session: { $ref: "#/components/schemas/SessionRule" }
         logVisits: { type: boolean, description: "(v1.3) Signed in only: whether the page reports page visits" }
-        version: { type: string, example: "3.8", description: "(v3.8) Signed in only: the running version, as in GET /api/info" }
+        version: { type: string, example: "3.9", description: "(v3.8) Signed in only: the running version, as in GET /api/info" }
+        now: { type: string, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$", example: "2026-12-26 21:10", description: "(v3.9) Signed in only: the server's local time, the clock that writes `at` of the records" }
         aiAvailable:
           type: boolean
           description: |
@@ -5497,10 +5500,23 @@ components:
         displayName: { type: string, nullable: true, description: "The username the user chose; null while it is not set" }
     RecordList:
       type: object
-      required: [records, retention]
+      required: [records, retention, days]
       properties:
         records: { type: array, items: { $ref: "#/components/schemas/RecordSummary" } }
         retention: { type: integer, example: 500, description: How many records the database keeps per user }
+        days: { $ref: "#/components/schemas/StudyDays" }
+    StudyDays:
+      type: array
+      description: |
+        (v3.9) The study days, the oldest first: the last 53 weeks (371 days, server time) and, when the present run of days in a
+        row began earlier, every day back to its beginning. It also counts records that are no longer kept.
+      items:
+        type: array
+        description: "day, rounds (records of that day), answered, correct"
+        minItems: 4
+        maxItems: 4
+        items: { oneOf: [{ type: string, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" }, { type: integer, minimum: 0 }] }
+      example: [["2025-12-31", 2, 3, 2], ["2026-01-01", 1, 0, 0]]
     RecordItem:
       type: object
       description: "(v0.5) Key order as listed."
@@ -5519,7 +5535,7 @@ components:
     Settings:
       type: object
       description: "(v0.5) Key order as listed."
-      required: [theme, uiLang, autoAdvance, questionLang, answerFx, push, tz, uiLangSet]
+      required: [theme, uiLang, autoAdvance, questionLang, answerFx, push, tz, handMode, uiLangSet, stored]
       properties:
         theme: { type: string, enum: [system, light, dark], default: system }
         uiLang: { type: string, enum: [en, zh, ja], default: en }
@@ -5528,7 +5544,13 @@ components:
         answerFx: { type: boolean, default: true, description: "(v3.0) Practice only: confetti for a right answer and claw marks for a wrong one when an answer is checked" }
         push: { type: boolean, default: true, description: "(v3.1) Notifications for this account on every device. A missing row means on. Not reset by POST /api/settings/reset" }
         tz: { type: string, default: auto, description: "(v3.1) `auto` (the zone the device reported) or an IANA zone name (1-64 characters of A-Z a-z 0-9 _ + - /, known to the server); the time zone of the notification sending hours. Not reset by POST /api/settings/reset" }
+        handMode: { type: boolean, default: true, description: "(v3.9) The hand-written look (the Aa button); false = normal text. Until v3.8 every browser kept it for itself" }
         uiLangSet: { type: boolean, description: "(v3.8) Not a setting: whether the user has a stored interface language" }
+        stored:
+          type: array
+          description: "(v3.9) Not a setting: the keys the user has a stored value of, in the order listed here"
+          items: { type: string, enum: [theme, uiLang, autoAdvance, questionLang, answerFx, push, tz, handMode] }
+          example: [theme, uiLang]
     SettingsPatch:
       type: object
       description: "(v0.5) Any subset of Settings; unknown keys are ignored"
@@ -5540,6 +5562,7 @@ components:
         answerFx: { type: boolean }
         push: { type: boolean }
         tz: { type: string }
+        handMode: { type: boolean }
     PushKindSetting:
       type: object
       description: "(v3.2) One notification kind: its switch and sending window in whole hours of the user's time zone (from > to runs over midnight; 0 to 24 is the whole day)"
@@ -5680,7 +5703,7 @@ components:
         idx: { type: integer, minimum: 0, description: "The question shown" }
         elapsed: { type: integer, minimum: 0, description: "Seconds" }
         mode: { type: string }
-        sheets: { type: array, items: { type: string } }
+        sheets: { type: array, items: { type: string }, description: "Sheet names; since v3.9 the page sends each ticked sheet as bank id, U+0001 and name" }
         kind: { type: string, enum: [exam, practice] }
         checked: { type: array, items: { type: string }, description: "Practice only: the questions already checked" }
         key: { type: string, pattern: "^[0-9a-f]{32}$" }

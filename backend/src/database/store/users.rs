@@ -746,7 +746,7 @@ fn session_of(
         .map(|(u, row)| (SessionUser::from(&u), row)))
 }
 
-/// Deletes a user's own rows: sessions, devices (with their push rows), exam records (with their detail), wrong-answer statistics, settings, which banks they
+/// Deletes a user's own rows: sessions, devices (with their push rows), exam records (with their detail), wrong-answer statistics, study days, settings, which banks they
 /// may see, then the user. The banks they own move to `heir` (the administrator deleting them), so no bank is left without an
 /// owner.
 fn delete_user_rows(c: &Connection, id: i64, heir: i64) -> Result<(), DbError> {
@@ -765,6 +765,7 @@ fn delete_user_rows(c: &Connection, id: i64, heir: i64) -> Result<(), DbError> {
     )?;
     c.execute("DELETE FROM attempts WHERE user_id=?1", params![id])?;
     c.execute("DELETE FROM user_stats WHERE user_id=?1", params![id])?;
+    super::days::clear(c, id)?;
     c.execute("DELETE FROM user_settings WHERE user_id=?1", params![id])?;
     c.execute("DELETE FROM users WHERE id=?1", params![id])?;
     Ok(())

@@ -1325,7 +1325,7 @@ async fn delete_sheets(st: &AppState, a: &Authed, data: &PyVal) -> Result<Respon
 
 /// `POST /api/records/delete`: `{"id": <int>}` (that record and its detail; stats unchanged) or
 /// `{"all": true, "withStats": <bool, default false>, "upTo": <record id, optional>}` (v3.8 `upTo`: only the records up to that
-/// one, so one that another device saved in the meantime stays) → `{"records": [...], "retention": 500, "progress": {...}}`.
+/// one, so one that another device saved in the meantime stays) → `{"records": [...], "retention": 500, "days": [...], "progress": {...}}`.
 /// Only the signed-in user's own records are ever deleted; `progress` is as they see it.
 async fn delete_records(st: &AppState, a: &Authed, data: &PyVal) -> Result<Response, AppError> {
     let user = a.user.id;
@@ -1360,6 +1360,7 @@ async fn delete_records(st: &AppState, a: &Authed, data: &PyVal) -> Result<Respo
         Ok(json!({
             "records": take_key(&mut records, "records"),
             "retention": take_key(&mut records, "retention"),
+            "days": take_key(&mut records, "days"),
             "progress": eng.progress_as(&v)?,
         }))
     })

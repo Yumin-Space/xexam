@@ -368,9 +368,15 @@ export interface RecordSummary {
   unanswered?: number;
 }
 
+/** v3.9: one study day: "2026-12-25", the rounds, the answered questions, how many of them were right */
+export type StudyDay = [day: string, rounds: number, answered: number, correct: number];
+
 export interface RecordsResponse {
   records: RecordSummary[];
   retention: number;
+  /** v3.9: the study days, oldest first, with the records that are no longer kept (the last 371 days and the whole present run of days in a row);
+   *  an older server sends none */
+  days?: StudyDay[];
 }
 
 /** A question as stored now, plus whether it is still active */
@@ -435,12 +441,16 @@ export interface Settings {
   push: boolean;
   /** v3.1: 'auto' or an IANA zone, used for the quiet hours 00:00–08:00 (Profile) */
   tz: TzSetting;
+  /** v3.9: the hand-written look (the Aa key); default true */
+  handMode: boolean;
 }
 
 /** The answers of GET / POST /api/settings and /api/settings/reset */
 export interface SettingsAnswer extends Settings {
   /** v3.8: the user has a stored interface language (an older server omits it) */
   uiLangSet?: boolean;
+  /** v3.9: the settings the user has a stored value of (an older server omits it) */
+  stored?: string[];
 }
 
 // ---------------------------------------------------------------- v0.6: users and sign-in
@@ -474,6 +484,8 @@ export interface AuthState {
   user: AuthUser | null;
   /** v3.8, signed in: the version the server runs (as in `/api/info`); an older server omits it */
   version?: string;
+  /** v3.9, signed in: the server's local time as in `records[].at` ("2026-12-25 23:10"); an older server omits it */
+  now?: string;
   /** Signed in: an opaque stamp of the shared question banks; it changes when a bank is imported, replaced or deleted */
   library?: string;
   /** v3.1, signed in: stamp of the categories and the visible banks' places in them */

@@ -62,7 +62,11 @@
 //!   or discarded one stays for a while as a marker of how it ended. Five more indexes only make reads cheaper (`V15_INDEXES`).
 //!   A v3.7 binary opens a v15 file unchanged (its inserts get the defaults).
 
-pub const SCHEMA_VERSION: &str = "15";
+//! - Schema v16 (v3.9) adds one table, `study_days`: what each user did on each day (`MIGRATE_V16_DAYS`), filled from the
+//!   records that exist. A v3.8 binary opens a v16 file unchanged and can still delete a user; the days of the records it
+//!   writes are added at the next open by v3.9.
+
+pub const SCHEMA_VERSION: &str = "16";
 
 pub const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -684,7 +688,7 @@ pub const V13_EXTRA_INDEX_NAMES: [&str; 6] = [
 /// (`"figures"[].hash`, the first 32 hex digits of the SHA-256 of the bytes). `bytes` is the last column on purpose: reading
 /// any other one never walks the picture.
 ///
-/// The only `ON DELETE CASCADE` of this database: a v3.6 binary does not know the table and could not delete a bank with
+/// `ON DELETE CASCADE` (only here and in `study_days`): a v3.6 binary does not know the table and could not delete a bank with
 /// pictures otherwise. So a later rebuild of `banks` MUST run with foreign keys off (as `store::migrate` does): dropping the
 /// old table would delete every picture.
 pub const MIGRATE_V14_FIGURES: &str = "
@@ -750,3 +754,21 @@ pub const V15_INDEX_NAMES: [&str; 5] = [
     "idx_activity_anon",
     "idx_activity_fail",
 ];
+
+/// v16 (v3.9): what a user did on each day, for the study days on Home. `day` is the day of `attempts.at`; `rounds` counts the
+/// records, `answered` and `correct` are the sums of what the record list shows for them. The rows outlive their records (only
+/// the newest 500 are kept, and one can be deleted). `WITHOUT ROWID`: the primary key is the table, so reading the days of a
+/// user reads nothing else.
+///
+/// `ON DELETE CASCADE` like `bank_figures`, for the same reason: a v3.8 binary does not know the table and could not delete a
+/// user otherwise. So a later rebuild of `users` MUST run with foreign keys off, too.
+pub const MIGRATE_V16_DAYS: &str = "
+CREATE TABLE IF NOT EXISTS study_days (
+  user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  day      TEXT    NOT NULL CHECK (day GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+  rounds   INTEGER NOT NULL CHECK (rounds > 0),
+  answered INTEGER NOT NULL CHECK (answered >= 0),
+  correct  INTEGER NOT NULL CHECK (correct >= 0),
+  PRIMARY KEY (user_id, day)
+) WITHOUT ROWID;
+";

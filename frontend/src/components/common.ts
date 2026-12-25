@@ -1,3 +1,4 @@
+import { art } from '../art/index.ts';
 import { t } from '../i18n/index.ts';
 import type { Mode, Question, RecordBank } from '../types/api.ts';
 import { bankById, S } from '../state/store.ts';
@@ -34,7 +35,8 @@ export function brand(logo = true): HTMLElement {
 
 /** A page heading block: title (h1) and optional actions on the right */
 export function pageHead(title: string, ...actions: Array<HTMLElement | null>): HTMLElement {
-  return h('header', { class: 'page-head' }, h('h1', null, title), actions.some(Boolean) ? h('div', { class: 'page-acts' }, actions) : null);
+  const pic = art().head?.(S.route.name) ?? null;
+  return h('header', { class: 'page-head' }, h('h1', null, title), pic ? h('span', { class: 'head-art', 'aria-hidden': 'true' }, pic) : null, actions.some(Boolean) ? h('div', { class: 'page-acts' }, actions) : null);
 }
 
 /** The AI+题集 marker for a question's bank (A-OWNER-27): a label only, shown in every mode including an exam; null for an ordinary bank */

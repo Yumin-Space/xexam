@@ -19,22 +19,23 @@ as the last child of span.t) + button.strike-btn (a sibling, absolutely placed b
                  long made-up question (wrapped options); 390x844 exam: also after turning the phone to 844x390 and back
   W-V34-ST-TOG   390x844, 360x740, 1280x800: tap "ab" of B -> `aria-pressed`, fixed label, `.is-struck`, text colour `--ink3`,
                  line-through, the border as on an open option (owner: no dashed border), slashed bubble, the mark `--print`
-                 when open and `--ink3` when struck (owner: the whole option reads as crossed out), ~13 px, line-through
-                 ~1.5 px; again -> all restored; desktop: hovering the struck option keeps its border and --ink3
+                 when open (v3.9: `--ink3` in the hand-written look, where nothing is blue; both looks are tried) and `--ink3` when struck
+                 (owner: the whole option reads as crossed out), ~13 px, line-through ~1.5 px; again -> all restored; desktop:
+                 hovering the struck option keeps its border and --ink3
   W-V34-ST-PICK  390x844: tapping the text picks, tapping "ab" strikes and never picks, tapping the option's blank area picks;
                  a key is never picked and struck at once (single: pick then strike, strike then pick; multi: strike a picked
                  key leaves the other keys picked)
   W-V34-ST-SAVE  390x844: strikes survive Save and exit + resume and a reload, are in the saved JSON, vanish with Submit; the
                  result page and a record have no "ab" / strike button
   W-V34-ST-CHK   390x844, 844x390: practice, strike B, pick A, check: no `.strike-mark` / `.strike-btn` / `.is-struck` in the
-                 card, answer colours, the effect ran, `.pverdict` in view, AI+ dock under the card, options keep the full
+                 card, answer colours, the effect ran, the verdict in view, AI+ dock under the card, options keep the full
                  width (same width as before the check, card content width, no `.has-strike-col`)
   W-V34-ST-HS    390x844: a hotspot question has no `.strike-mark` / `.strike-btn`
-  W-V34-ST-HAND  390x844, 360x740: hand mode switched with the top-bar switch (#hand-btn) on / off: the mark keeps the UI
+  W-V34-ST-HAND  390x844, 360x740: the look switched with the top-bar switch (#hand-btn) on / off: the mark keeps the UI
                  font (same family in both modes, never the hand face), every row still lines up (the LAY row rules), the
                  struck text keeps its font and the line
   W-V34-ST-KEY   1280x800: Shift+B toggles the strike, B picks, Shift+B on the picked B un-picks it, a repeated key is ignored,
-                 the key hint mentions Shift
+                 the tip of the "ab" (keyboard focus) names Shift+B (v3.9: the line of key hints under the answer sheet is gone)
   W-V34-ST-A11Y  390x844, 1280x800: label per key, aria-pressed false / true, the mark aria-hidden and no button inside
                  `.opt`, the struck option's text includes `quiz.struck`, Tab order option -> strike -> next option, the
                  keyboard focus ring is drawn around the "ab" only (not the 40 px box, none without focus), forced colours: the
@@ -394,7 +395,7 @@ TOG_JS = """const r = cardOf().rows[__I__]; const {o, t, m, s, b} = partsOf(r);
 const ct = getComputedStyle(t), co = getComputedStyle(o), ca = getComputedStyle(b, '::after'), cm = getComputedStyle(m);
 const probe = document.createElement('span'); probe.style.color = 'var(--print)'; (o.closest('.paper') || document.body).append(probe);
 const print = getComputedStyle(probe).color; probe.remove();
-return {pressed: s.getAttribute('aria-pressed'), label: s.getAttribute('aria-label'), struck: r.classList.contains('is-struck'), color: ct.color,
+return {hand: document.documentElement.hasAttribute('data-ink'), pressed: s.getAttribute('aria-pressed'), label: s.getAttribute('aria-label'), struck: r.classList.contains('is-struck'), color: ct.color,
   deco: ct.textDecorationLine, border: co.borderTopStyle, slash: ca.content !== 'none' && ca.content !== 'normal',
   markColor: cm.color, print, markSize: px(cm.fontSize), markDeco: cm.textDecorationLine, markThick: cm.textDecorationThickness};"""
 
@@ -404,7 +405,7 @@ def tog_state(d, key):
 
 
 def mark_look(s, label, p, want=None):
-    """The "ab": the link colour --print when open (`want` = --ink3 when struck), ~13 px, line-through ~1.5 px."""
+    """The "ab": the link colour --print when open (`want` = --ink3: when struck, and always in the hand-written look), ~13 px, line-through ~1.5 px."""
     if want is None and s['markColor'] != s['print']:
         p.append('%s: "ab" colour %s, expected the link colour --print %s' % (label, s['markColor'], s['print']))
     if want is not None and s['markColor'] != want:
@@ -424,43 +425,56 @@ def tog_case(rc, lang, theme, size):
     if not walk_to(d, 'single', avoid_long=True):
         p.append('no short single-choice question')
     else:
-        label = strike_label(lang, 'B')
-        base = tog_state(d, 'B')
-        mark_look(base, 'open', p)
-        strike(d, 'B')
-        on = tog_state(d, 'B')
-        want = INK3[theme]
-        if on['pressed'] != 'true' or not on['struck']:
-            p.append('after the tap on "ab": aria-pressed %s, is-struck %s' % (on['pressed'], on['struck']))
-        if on['label'] != label:
-            p.append('the label is "%s", expected the fixed "%s"' % (on['label'], label))
-        if on['color'] != want:
-            p.append('struck text colour %s, expected --ink3 %s' % (on['color'], want))
-        if 'line-through' not in on['deco']:
-            p.append('struck text has no line-through (%s)' % on['deco'])
-        if on['border'] != base['border']:
-            p.append('struck border is %s, expected %s as on an open option (no dashed border)' % (on['border'], base['border']))
-        if not on['slash']:
-            p.append('the struck bubble has no slash (::after)')
-        mark_look(on, 'struck', p, want)
-        strike(d, 'B')
-        off = tog_state(d, 'B')
-        if off['pressed'] != 'false' or off['struck'] or off['label'] != label:
-            p.append('second tap: aria-pressed %s, is-struck %s, label "%s"' % (off['pressed'], off['struck'], off['label']))
-        if off['color'] != base['color'] or 'line-through' in off['deco'] or off['border'] != base['border'] or off['slash']:
-            p.append('second tap did not restore the option (colour %s, %s, border %s, slash %s)' % (off['color'], off['deco'], off['border'], off['slash']))
-        if size == DESKTOP:
-            strike(d, 'B')
-            pt = point(d, 'B', 'text')
-            if pt:
-                d.cdp.call('Input.dispatchMouseEvent', type='mouseMoved', x=pt['x'], y=pt['y'])
-                time.sleep(0.3)
-                hv = tog_state(d, 'B')
-                if hv['border'] != base['border'] or hv['color'] != want:
-                    p.append('hovering the struck option: border %s, colour %s (%s / %s expected)' % (hv['border'], hv['color'], base['border'], want))
-            strike(d, 'B')
+        was = bool(d.js("document.documentElement.hasAttribute('data-hand')"))
+        try:
+            for hand in (True, False):
+                set_hand(d, hand)
+                q = []
+                tog_look(d, lang, theme, size, q)
+                p += ['Aa %s: %s' % ('on' if hand else 'off', x) for x in q]
+        finally:
+            set_hand(d, was)
     rec_shot(rc, 'W-V34-ST-TOG', 'toggle', 'riley', size, lang, theme, p, d,
-             'tap "ab" of B: pressed, fixed label, ink3 text and "ab", line-through, border as open, slash; the second tap restores it')
+             'both looks: tap "ab" of B: pressed, fixed label, ink3 text and "ab", line-through, border as open, slash; the second tap restores it')
+
+
+def tog_look(d, lang, theme, size, p):
+    """W-V34-ST-TOG in the look that is on"""
+    label = strike_label(lang, 'B')
+    base = tog_state(d, 'B')
+    want = INK3[theme]
+    mark_look(base, 'open', p, want if base['hand'] else None)
+    strike(d, 'B')
+    on = tog_state(d, 'B')
+    if on['pressed'] != 'true' or not on['struck']:
+        p.append('after the tap on "ab": aria-pressed %s, is-struck %s' % (on['pressed'], on['struck']))
+    if on['label'] != label:
+        p.append('the label is "%s", expected the fixed "%s"' % (on['label'], label))
+    if on['color'] != want:
+        p.append('struck text colour %s, expected --ink3 %s' % (on['color'], want))
+    if 'line-through' not in on['deco']:
+        p.append('struck text has no line-through (%s)' % on['deco'])
+    if on['border'] != base['border']:
+        p.append('struck border is %s, expected %s as on an open option (no dashed border)' % (on['border'], base['border']))
+    if not on['slash']:
+        p.append('the struck bubble has no slash (::after)')
+    mark_look(on, 'struck', p, want)
+    strike(d, 'B')
+    off = tog_state(d, 'B')
+    if off['pressed'] != 'false' or off['struck'] or off['label'] != label:
+        p.append('second tap: aria-pressed %s, is-struck %s, label "%s"' % (off['pressed'], off['struck'], off['label']))
+    if off['color'] != base['color'] or 'line-through' in off['deco'] or off['border'] != base['border'] or off['slash']:
+        p.append('second tap did not restore the option (colour %s, %s, border %s, slash %s)' % (off['color'], off['deco'], off['border'], off['slash']))
+    if size == DESKTOP:
+        strike(d, 'B')
+        pt = point(d, 'B', 'text')
+        if pt:
+            d.cdp.call('Input.dispatchMouseEvent', type='mouseMoved', x=pt['x'], y=pt['y'])
+            time.sleep(0.3)
+            hv = tog_state(d, 'B')
+            if hv['border'] != base['border'] or hv['color'] != want:
+                p.append('hovering the struck option: border %s, colour %s (%s / %s expected)' % (hv['border'], hv['color'], base['border'], want))
+        strike(d, 'B')
 
 
 # ------------------------------------------------------------------------------------------------ W-V34-ST-PICK
@@ -525,7 +539,7 @@ def pick_case(rc, lang, theme, size):
 # ------------------------------------------------------------------------------------------------ W-V34-ST-SAVE
 SUBMIT_JS = """(async () => { const w = (ms) => new Promise((r) => setTimeout(r, ms));
   const click = (s) => { const e = document.querySelector(s); if (e && !e.disabled) { e.click(); return true } return false };
-  click('.qbar .qsubmit') || click('[data-act="submit"]') || click('.rail .btn.primary'); await w(500);
+  click('.qbar .qsubmit') || click('[data-act="submit"]') || click('[data-focus="rail-submit"]'); await w(500);
   click('dialog[open] .acts .btn.primary') || click('dialog[open] .btn.primary'); await w(1800); return location.hash })()"""
 NO_STRIKE_JS = "!!document.querySelector('.strike-btn, .strike-mark, .is-struck')"
 
@@ -605,7 +619,8 @@ return {strike: document.querySelectorAll('.paper .strike-btn, .paper .strike-ma
   span: fb && pc ? [R(fb.l), R(fb.r), R(pc.l), R(pc.r)] : null, col: !!(list && list.classList.contains('has-strike-col')),
   dockOk: !dock || !paper || dock.getBoundingClientRect().top >= paper.getBoundingClientRect().bottom - 0.5};"""
 
-VERDICT_JS = """const v = document.querySelector('.pverdict'); if (!v) return null;
+# (the verdict: .pverdict in the system look, a drawn one in the hand-written look; both carry the same data-focus)
+VERDICT_JS = """const v = document.querySelector('[data-focus="q-verdict"]'); if (!v) return null;
 const before = box(v); const wasIn = before.t >= -0.5 && before.b <= innerHeight + 0.5;
 v.scrollIntoView({block: 'center'}); const b = box(v); const bar = document.querySelector('.pfoot, .qbar-bottom');
 const bb = bar && vis(bar) ? box(bar) : null;
@@ -627,8 +642,8 @@ def chk_case(rc, lang, theme, size):
             w0 = d.js("document.querySelector('.opts .opt').getBoundingClientRect().width")
             d.tap_sel('[data-act="check"]', 0, 0.3)
             fx = until(d, "document.querySelector('.fx-layer')", 3.0)
-            if not until(d, "document.querySelector('.pverdict')", 5.0):
-                p.append('no .pverdict after Check answer')
+            if not until(d, "document.querySelector('[data-focus=q-verdict]')", 5.0):
+                p.append('no verdict after Check answer')
             else:
                 time.sleep(0.6)
                 r = sjs(d, CHK_JS)
@@ -648,9 +663,9 @@ def chk_case(rc, lang, theme, size):
                     p.append('the checked option does not span the card content (option %s..%s, content %s..%s)' % tuple(r['span'] or ['?'] * 4))
                 v = js(d, VERDICT_JS)
                 if not v or not v['inView']:
-                    p.append('.pverdict cannot be scrolled into the viewport')
+                    p.append('the verdict cannot be scrolled into the viewport')
                 elif not v['clear']:
-                    p.append('.pverdict is covered by the pinned bar')
+                    p.append('the verdict is covered by the pinned bar')
             errs = d.js("window.__errs || []")
             if errs:
                 p.append('console errors: %s' % errs[:2])
@@ -761,10 +776,15 @@ def key_case(rc, lang, theme, size):
         b = row(d, 'B')
         if not b['struck'] or b['picked'] == 'true':
             p.append('Shift+B on the picked B: struck=%s picked=%s (expected struck and un-picked)' % (b['struck'], b['picked']))
-        if 'Shift' not in d.js("(document.querySelector('.keys') || {textContent: ''}).textContent"):
-            p.append('the key hint (.keys) does not mention Shift')
+        # the keys are named where they work: the tip of the "ab", here opened with the keyboard
+        d.js("document.querySelectorAll('.opts > .opt-row .opt')[%d].focus(); 1" % idx_of(d, 'B'))
+        d.key('Tab', 'Tab', 9)
+        time.sleep(0.5)
+        tip = d.js("(() => { const e = document.querySelector('.hold-tip.hold-tip-on'); return document.activeElement.matches('.strike-btn') && e ? e.textContent : '' })()")
+        if tip != cat(lang, 'quiz.key.strike').replace('{k}', 'B') or 'Shift+B' not in tip:
+            p.append('the tip of the "ab" of B reads "%s", expected its key Shift+B' % tip)
     rec_shot(rc, 'W-V34-ST-KEY', 'keyboard', 'riley', size, lang, theme, p, d,
-             'Shift+B crosses out, B picks, Shift+B on a picked B un-picks it, repeats ignored, the hint names Shift')
+             'Shift+B crosses out, B picks, Shift+B on a picked B un-picks it, repeats ignored, the tip names Shift+B')
 
 
 # ------------------------------------------------------------------------------------------------ W-V34-ST-A11Y

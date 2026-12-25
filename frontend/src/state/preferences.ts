@@ -1,10 +1,11 @@
-// Applying and saving the settings (theme, UI language, auto-advance, question language).
+// Applying and saving the settings (theme, hand-written look, UI language, auto-advance, question language).
 // The server (data directory) is the source of truth; see settings-cache.ts for the browser-side first-paint cache.
+import { applyHandMode } from '../components/hand-mode.ts';
 import { fetchSettings, resetSettings as apiResetSettings, saveSettings } from '../api/settings.ts';
-import { barColor } from '../domain/theme-color.ts';
+import { barColor, themeToKeep } from '../domain/theme-color.ts';
 import { localeTag, setUiLang, uiTextsReady } from '../i18n/index.ts';
 import type { Settings, SettingsAnswer } from '../types/api.ts';
-import { cacheSettings, DEFAULT_SETTINGS, normalizeSettings } from './settings-cache.ts';
+import { cachedSettings, cacheSettings, DEFAULT_SETTINGS, keepLook, normalizeSettings, pickedLook, type Look } from './settings-cache.ts';
 import { paths, storageOwner } from './storage-keys.ts';
 import { S } from './store.ts';
 
@@ -17,13 +18,14 @@ export function isDark(s: Settings = S.settings): boolean {
   return s.theme === 'dark' || (s.theme === 'system' && systemDark());
 }
 
-/** Applies theme and UI language to the document (does not re-render). */
+/** Applies theme, UI language and the hand-written look to the document (does not re-render). */
 export function applySettings(s: Settings): void {
   setUiLang(s.uiLang);
   const root = document.documentElement;
   root.lang = localeTag(s.uiLang);
   if (s.theme === 'system') delete root.dataset.theme;
   else root.dataset.theme = s.theme;
+  applyHandMode(s.handMode);
   // index.html has two theme-color metas (light / dark system); every one gets its colour, so a forced theme wins on both
   for (const bar of document.querySelectorAll('meta[name="theme-color"]')) {
     bar.setAttribute('content', barColor(s.theme, bar.getAttribute('media'), systemDark()));
@@ -45,13 +47,31 @@ export function watchSystemTheme(after?: () => void): void {
 
 function adopt(s: Settings): void {
   S.settings = normalizeSettings(s);
-  cacheSettings(S.settings);
+  cacheSettings(S.settings, keysStored);
   applySettings(S.settings);
 }
 
 /** Paints with settings from the browser cache (a user's own cache once they signed in); nothing is saved. */
 export function showCachedSettings(s: Settings): void {
   S.settings = normalizeSettings(s);
+  applySettings(S.settings);
+}
+
+/**
+ * v3.9 (owner): a key of the sign-in pages (Aa, light / dark, language). Nobody is signed in there: it changes these pages as long as this tab
+ * is open, and the account's own settings take over with the sign-in (state/actions.ts, keepFirstLook).
+ */
+export function pickLook(change: Look): void {
+  const own = cachedSettings(), look: Look = { ...pickedLook(), ...change }, next = { ...S.settings, ...change };
+  // back at what it was: nothing was chosen, and a theme that follows the system goes on following it
+  if (look.uiLang === own.uiLang) delete look.uiLang;
+  if (look.handMode === own.handMode) delete look.handMode;
+  if (look.theme && look.theme !== 'system' && !themeToKeep(own.theme, systemDark(), look.theme)) {
+    delete look.theme;
+    if (change.theme) next.theme = own.theme;
+  }
+  keepLook(look);
+  S.settings = next;
   applySettings(S.settings);
 }
 
@@ -87,10 +107,15 @@ function showConfirmed(s: Settings): void {
 /** v3.8: whether the user has a stored interface language, as the server said last (undefined: an older server) */
 let langStored: boolean | undefined;
 export const uiLangStored = (): boolean | undefined => langStored;
+/** v3.9: the settings the user has a stored value of, as the server said last (undefined: an older server) */
+let keysStored: readonly string[] | undefined;
+export const storedSettings = (): readonly string[] | undefined => keysStored;
 
 function noted(a: SettingsAnswer): Settings {
   langStored = a.uiLangSet;
-  return a;
+  keysStored = a.stored;
+  // (a server from before v3.9 does not know the look: the page keeps the one it shows)
+  return { ...a, handMode: a.handMode ?? S.settings.handMode };
 }
 
 /** At the start: also waits for the texts of the interface language, so the first page is never drawn without them */
@@ -145,7 +170,7 @@ export async function updateSettings(patch: Partial<Settings>, rerender: () => v
 }
 
 /**
- * Restores theme, UI language, auto-advance and answer effects to their defaults (the question language is kept). It waits for
+ * Restores theme, UI language, auto-advance, answer effects and the hand-written look to their defaults (the question language is kept). It waits for
  * the changes made before it.
  */
 export async function resetSettings(rerender: () => void): Promise<void> {

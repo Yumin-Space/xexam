@@ -6,6 +6,8 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { beforeEach, test } from 'node:test';
 
+import type { ResultState, Session } from './store.ts';
+
 // The components import their style sheets (vite bundles them)
 registerHooks({
   load: (url, ctx, next) => (url.endsWith('.css') ? { format: 'module', source: '', shortCircuit: true } : next(url, ctx)),
@@ -383,7 +385,8 @@ test('a start that fails in the middle of an exam keeps its address; the network
   calls.length = 0;
   for (const type of ['online', 'focus']) listeners.get(type)?.forEach((f) => f({}));
   await settle();
-  assert.deepEqual([S.phase, S.route.name, S.session?.key, S.session?.answers], ['ready', 'quiz', a, { a1: ['A'] }]);
+  const open = S.session as Session | null;
+  assert.deepEqual([S.phase, S.route.name, open?.key, open?.answers], ['ready', 'quiz', a, { a1: ['A'] }]);
   assert.equal(count('/api/progress'), 1, 'one retry');
 });
 
@@ -574,7 +577,7 @@ test('a slow save that ends while another exam is open leaves that exam alone', 
   assert.deepEqual(S.session?.answers, { b1: ['B'], b2: ['A'] });
   await A.submit();
   await settle();
-  assert.equal(S.result?.key, b);
+  assert.equal((S.result as ResultState | null)?.key, b);
 });
 
 /** Finishes exam A with a slow save, opens exam B meanwhile and lets A's save fail; returns both keys */
@@ -839,6 +842,59 @@ test('answers, marks and strikes are ignored while the exam is being saved, movi
   await A.refreshLibrary();
 });
 
+test('v3.9: what was chosen goes from the start to the record, the result and "Same as last time"', async () => {
+  const { choiceKey } = await import('./storage-keys.ts');
+  const { sheetKey } = await import('./store.ts');
+  const choice = { sheets: [sheetKey(1, 'S1'), sheetKey(2, 'S1'), sheetKey(2, 'S2')], n: 30, weak: false };
+  await A.startExam([q('b1')], 'all', 'practice', { choice });
+  A.pick(q('b1'), 'A');
+  await A.submit();
+  await settle();
+  assert.deepEqual(calls.find((c) => c.path === '/api/attempt')?.body.sheets, ['S1', 'S2'], 'every ticked sheet of the bank that was asked');
+  assert.deepEqual(S.result?.choice, choice);
+  assert.deepEqual(JSON.parse(mem.get(choiceKey(7))!), { ...choice, record: 41 });
+  // earlier questions again: their record names their sheet, the choice goes along, the note stays
+  server.override.set('/api/attempt', () => ({ body: { ...progress(1), recordId: 42, notCounted: [] } }));
+  await A.startExam([q('b1')], 'retry', 'practice', { choice });
+  A.pick(q('b1'), 'A');
+  await A.submit();
+  await settle();
+  assert.deepEqual(calls.filter((c) => c.path === '/api/attempt')[1]?.body.sheets, ['S1']);
+  assert.deepEqual([S.result?.choice, JSON.parse(mem.get(choiceKey(7))!).record], [choice, 41]);
+});
+
+test('v3.9: questions that are gone by now do not start: the rest does, and none of them says so', async () => {
+  const gone = { ...q('a1'), id: 'gone' };
+  await A.startExam([gone, q('a2')], 'retry', 'practice');
+  assert.deepEqual(S.session?.qs.map((x) => x.id), ['a2']);
+  S.session = null;
+  clearSaved();
+  await page('study');
+  await A.startExam([gone], 'retry', 'practice');
+  await settle();
+  assert.deepEqual([S.session, toasts], [null, [t('act.start.gone')]]);
+});
+
+test('v3.9: a bank that was deleted while its result was on the screen: a set started from it ends at once, with the reason', async () => {
+  const all = server.questions;
+  server.questions = all.filter((x) => x.bank !== 2);
+  server.library = 'L-without-2';
+  await A.startExam([q('b1')], 'retry', 'practice');
+  await settle();
+  assert.deepEqual([S.session, S.route.name, storedSessionKey(), toasts], [null, 'study', null, [t('act.start.gone')]]);
+  // not once something was answered: the server says at the end what does not count
+  await A.startExam([q('a1')], 'retry', 'practice');
+  A.pick(q('a1'), 'A');
+  server.questions = all.filter((x) => x.bank === 2);
+  await A.refreshLibrary();
+  assert.equal(S.session?.qs[0]?.id, 'a1');
+  S.session = null;
+  clearSaved();
+  server.questions = all;
+  await A.refreshLibrary();
+  await page('study');
+});
+
 test('a practice question cannot be checked while the practice is being saved', async () => {
   A.startSession([q('a1'), q('a2')], 'all', 'practice');
   await settle();
@@ -976,7 +1032,7 @@ test('the finish dialog: each list is its own paragraph, and the way back goes t
   A.checkAnswer(q('a1'));
   confirms = [];
   await A.submit();
-  assert.deepEqual(confirms[0]?.split('\n').slice(1), [t('quiz.practice.finish.openBody'), t('quiz.dlg.open', { nums: t('quiz.dlg.nums', { list: ['2', '3'].join(t('quiz.dlg.sep')) }) })]);
+  assert.deepEqual(confirms[0]?.split('\n').slice(1), [t('quiz.practice.finish.openBody'), t('quiz.dlg.unchecked', { nums: t('quiz.dlg.nums', { list: ['2', '3'].join(t('quiz.dlg.sep')) }) })]);
 });
 
 test('the way back of the finish dialog goes to the first open question, and stays when the question on screen is open', async () => {

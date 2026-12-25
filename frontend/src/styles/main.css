@@ -116,6 +116,8 @@
   --ai-2: #F7741A;
   --ai-3: #DD4A10;
   --ai-ink: #FFFFFF;
+  /* v3.9: the ground of the tiny "AI" mark on a phone's icon buttons: white on it is 5.2:1 (on --ai-2 it was 2.8:1), in both themes */
+  --ai-mark: #C2410C;
   --ai-glow: rgba(255, 150, 30, .45);
   /* The dark AI+ badge (v0.8 round 2, .ai-badge.off): the user has the AI+ service but cannot use AI now. A neutral dark
      tag, no gradient or glow; white on #4B5563 is 7.6:1. */
@@ -148,7 +150,9 @@
   --tab-h: 40px;
   --seg-h: 30px;
   --check-size: 18px;
-  --page-narrow: 880px; /* single-column form pages (Settings, Users, AI settings, About) */
+  /* Single-column form pages (Settings, Profile, Users, AI settings, About). v3.9: as wide as every other page (1120 px less the page
+     padding), so their title starts at the same line; at 880 px they stood either left of the middle or 100 px further right */
+  --page-narrow: 1080px;
   /* Pop-up menus (nav, AI Chat, viewer, combo lists) share one frame */
   --pop-border: var(--line-soft);
   --pop-radius: 10px;
@@ -370,6 +374,11 @@ input, select, textarea { font: inherit; color: var(--ink); }
 /* User content wraps wherever it must (SH-1): no page scrolls sideways, whatever a question, bank name or username holds */
 .paper, .panel, .callout, .opt, .chip, .props dd, .explain, .mnemo { overflow-wrap: anywhere; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+/* v3.9, for a moment after Aa was pressed (utils/in-place.ts): when something above the screen changes its height the browser holds on to a
+   box on it: to a line, not to a word, whose box gets another height with the letters that are still on their way */
+html[data-anew] :is(a, b, i, small, span) { overflow-anchor: none; }
+/* v3.9: words nobody sees never fetch the hand-written face (a question in them can need its large file, 900 KB) */
+html[data-hand] .sr-only { font-family: system-ui, sans-serif; }
 
 /* ---------- Form fields ----------
    Zero-specificity base (:where), so any page rule still wins. A 1px --field-line border (at least 3:1, so the field is
@@ -422,7 +431,7 @@ input[type="checkbox"]:disabled:is(:checked, :indeterminate) { --ck: var(--ink3)
 /* Loading / fatal error / shut down */
 .solo { max-width: 600px; margin: 0 auto; padding: max(12vh, env(safe-area-inset-top)) 20px 40px; }
 .solo-brand { margin-bottom: 24px; }
-/* index.html, while the script loads: a thin moving bar, only when it takes a moment */
+/* index.html, while the script loads: a thin moving bar, only when it takes a moment (the hand-written look has a pencil there: writing-pencil.css) */
 .boot-bar { position: relative; width: 160px; max-width: 60%; height: 3px; overflow: hidden; border-radius: 2px; background: var(--hover-strong); opacity: 0; animation: boot-in .3s ease .4s forwards; }
 .boot-bar::before { content: ""; position: absolute; inset: 0; width: 40%; border-radius: 2px; background: var(--print); animation: boot-run 1.4s ease-in-out infinite; }
 @keyframes boot-in { to { opacity: 1; } }
@@ -536,6 +545,14 @@ html[data-hand] .brand-name { font-family: 'Xexam Hand', var(--en); font-weight:
 .page-head h1:lang(zh), .page-head h1:lang(ja) { font-size: 28px; }
 .page-acts { display: flex; flex-wrap: wrap; gap: 8px; }
 
+/* v3.9, hand-written mode: --hand is the hand-written face for the language of the page. Titles and what people learn are written by hand,
+   what they fill in and manage stays in the normal face. The titles of all pages and dialogs are here; a page's own style sheet says
+   what else it writes by hand */
+html[data-hand] { --hand: 'Xexam Hand Latin', var(--en); }
+html[data-hand]:lang(zh-CN) { --hand: 'Xexam Hand', var(--zh); }
+html[data-hand]:lang(ja) { --hand: 'Xexam Hand', var(--jp); }
+html[data-hand] :is(.main h1, .auth-card h1, .solo h2, dialog.dlg > h3, dialog.dlg > .dlg-form > h3) { font-family: var(--hand); }
+
 @media (max-width: 900px) {
   .page-head h1, .page-head h1:lang(zh), .page-head h1:lang(ja) { font-size: 26px; }
 }
@@ -615,7 +632,7 @@ html[data-hand] .brand-name { font-family: 'Xexam Hand', var(--en); font-weight:
 .ai-badge {
   display: inline-flex; align-items: center; vertical-align: middle; flex: none; padding: 2px 15px 2px 11px;
   border-radius: 4px; transform: skewX(-12deg); color: var(--ai-ink);
-  position: relative; isolation: isolate; overflow: hidden; overflow: clip;
+  position: relative; isolation: isolate; overflow: hidden;
   box-shadow: 0 0 0 1px var(--ai-glow), 0 0 10px var(--ai-glow);
   /* Its own Latin family (the inherited Chinese / Japanese UI fonts draw Latin letters narrower). Bold, not Black: at this
      size the Black weight and a blurred outline fill the counter of the "A". */
@@ -625,6 +642,8 @@ html[data-hand] .brand-name { font-family: 'Xexam Hand', var(--en); font-weight:
   /* White letters on orange: a crisp dark-orange shadow (no blur, so the letter holes stay open) keeps them readable. */
   text-shadow: 0 1px 0 rgba(110, 32, 0, .7), 1px 0 0 rgba(110, 32, 0, .35);
 }
+/* (a rule of its own: the build keeps only the last of two values in one, and Safari 15 does not know this one) */
+@supports (overflow: clip) { .ai-badge { overflow: clip; } }
 /* The gradient is a layer of its own, twice as wide as the badge, that slides behind the letters: only `transform` moves, so the
    browser never paints it again (a moving background-position repainted the page 60 times a second) */
 .ai-badge:not(.off)::before {
@@ -899,7 +918,8 @@ legend { padding: 0; margin-bottom: 8px; font-weight: 600; }
    correct answers and orange (.w) when it is not (v0.7.5), so a partly right multiple choice shows both; the hotspot
    line ("1 of 2 items correct") colours its number by the whole verdict */
 .verdict { margin: 14px 0 0; padding: 0 2px; font-size: 15px; line-height: 1.7; }
-.verdict b { font-family: var(--num), var(--en); }
+/* (the letters have a face of their own: without a line height of 1 they made the line 1 px higher in the system look than in the hand-written one) */
+.verdict b { font-family: var(--num), var(--en); line-height: 1; }
 .verdict .w { color: var(--answer-wrong); font-weight: 700; }
 .verdict .r { color: var(--answer-right); font-weight: 700; }
 
@@ -1138,16 +1158,16 @@ html:lang(zh-CN) :is(.rec-table th, .ais-table thead th, .bk-cols thead th) { fo
 .saved-ic { width: 14px; height: 14px; flex: none; }
 
 /* ---------- v3.1 (owner): bank category groups ----------
-   A category is a blue folder: the head bar is the solid blue of the Home "Exam & practice" tile (--primary, navy in light, bright blue in dark), the banks of the category
-   hang off a blue rail. Used by the Exam & practice picker (home.css), the Banks page (banks.css) and the bank
+   A category is a blue folder: the head bar is navy in both themes (v3.9: a deeper one in the dark theme, where the bright blue is
+   kept for what can be pressed: Start, Next, Sign in), the banks of the category hang off a blue rail. Used by the Exam & practice picker (home.css), the Banks page (banks.css) and the bank
    choice of User management (users.css). The folder glyph is a mask, so it takes the text colour. */
 :root {
   --cat-head: var(--primary); --cat-ink: var(--on-primary); --cat-edge: var(--primary);
   --cat-rail: rgba(10, 48, 105, .4); --cat-body: rgba(10, 48, 105, .04);
   --cat-folder: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linejoin='round'%3E%3Cpath d='M3 7.5A1.5 1.5 0 0 1 4.5 6h4.6l2 2.2h8.4A1.5 1.5 0 0 1 21 9.7v8.8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z'/%3E%3C/svg%3E");
 }
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --cat-head: var(--primary); --cat-ink: var(--on-primary); --cat-edge: var(--primary); --cat-rail: rgba(60, 108, 240, .6); --cat-body: rgba(60, 108, 240, .07); } }
-:root[data-theme="dark"] { --cat-head: var(--primary); --cat-ink: var(--on-primary); --cat-edge: var(--primary); --cat-rail: rgba(60, 108, 240, .6); --cat-body: rgba(60, 108, 240, .07); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --cat-head: #14254F; --cat-ink: #E6EDFF; --cat-edge: #2B4A9B; --cat-rail: rgba(110, 149, 255, .45); --cat-body: rgba(60, 108, 240, .07); } }
+:root[data-theme="dark"] { --cat-head: #14254F; --cat-ink: #E6EDFF; --cat-edge: #2B4A9B; --cat-rail: rgba(110, 149, 255, .45); --cat-body: rgba(60, 108, 240, .07); }
 /* The tick boxes on the head bar take the bar's text colour: an empty one is an outline on the blue, a ticked or partly ticked one
    is filled with the mark in the bar's blue */
 .home-cathead .home-catbox, .us-cat-row .us-cat-box { --ck: var(--cat-ink); --ck-ink: var(--cat-head); border-color: var(--cat-ink); background-color: transparent; }

@@ -3,7 +3,9 @@
 import './styles/hand-font.css';
 import './styles/main.css';
 import './styles/app.css';
-import { applyHandMode } from './components/hand-mode.ts';
+import './styles/plain-lines.css';
+import { art, installArt } from './art/index.ts';
+import { applyHandMode, handMode } from './components/hand-mode.ts';
 import { studyTransport } from './api/ai.ts';
 import { isTooManyRequests } from './api/client.ts';
 import { installAiPanel, reanchorAiPanel } from './components/ai-panel.ts';
@@ -36,24 +38,28 @@ import { holdReload, installAppUpdate } from './state/app-update.ts';
 import { assessView } from './state/dash-assess.ts';
 import { currentUpload } from './state/ai-gen.ts';
 import { initAppMode } from './utils/app-mode.ts';
-import { boot, isRetryingStart, leaveQuiz, navigate, onRouteChange, refreshAi, retryStartup, setRenderer } from './state/actions.ts';
+import { boot, drawStudyNews, isRetryingStart, leaveQuiz, navigate, onRouteChange, refreshAi, retryStartup, setRenderer } from './state/actions.ts';
+import { noteDrawn, watchDay } from './state/day-watch.ts';
 import { aiStatus, aiStatusMissed, installAiRecheck, onCallBlockChange } from './state/ai.ts';
 import { captureInstallPrompt, gateIsShown, notePushDrawn, pushGateNow, pushGatePending, registerServiceWorker } from './state/push.ts';
 import { closeAllDialogs } from './utils/dialog.ts';
 import { installAiGen } from './state/ai-gen.ts';
 import { applySettings, watchSystemTheme } from './state/preferences.ts';
 import { S, canOpenBanks, isAdmin } from './state/store.ts';
+import { isAppMode } from './utils/app-mode.ts';
 import { h, keepFocus, must } from './utils/dom.ts';
 import { lazyPart, type LazyPart } from './utils/lazy-part.ts';
-import { BAR_MQ, matches } from './utils/media.ts';
+import { BAR_MQ, matches, WIDE_ART_MQ } from './utils/media.ts';
 import { installPointerHold } from './utils/pointer-hold.ts';
 import { toast } from './utils/toast.ts';
 
-// v2.6 preview: the blackboard (hand-written font) mode saved in this browser, before the first paint
-applyHandMode();
+// The hand-written look or the plain one, before the first paint
+applyHandMode(S.settings.handMode);
+installArt(() => import('./art/pack.ts'), render);
 
 function solo(...kids: Array<HTMLElement | null>): HTMLElement {
-  return h('div', { class: 'solo' }, h('div', { class: 'solo-brand' }, brand()), kids);
+  const pic = art().waiting?.() ?? null;
+  return h('div', { class: 'solo' }, h('div', { class: 'solo-brand' }, brand()), pic ? h('div', { class: 'solo-art', 'aria-hidden': 'true' }, pic) : null, kids);
 }
 
 /** The two buttons under "could not be loaded": try again, and load the whole page again */
@@ -133,8 +139,9 @@ function page(): { el: HTMLElement; title: string } {
         : { el: renderForbidden('forbidden.logs'), title: t('forbidden.title') };
     case 'records':
     case 'record':
-    case 'wrong':
       return { el: renderRecords(r), title: t('nav.records') };
+    case 'wrong':
+      return { el: renderRecords(r), title: t('records.wrong.title') };
     case 'result':
       return { el: renderResult(), title: t('title.result') };
     case 'settings':
@@ -218,6 +225,9 @@ function render(): void {
   noteBackState();
 }
 
+/** The route that is on the screen */
+let shownAt: string | null = null;
+
 function draw(): void {
   if (S.timer != null) window.clearInterval(S.timer);
   S.timer = null;
@@ -298,6 +308,12 @@ function draw(): void {
     return;
   }
   const p = page();
+  noteDrawn();
+  // v3.9: another page comes in softly (once: a page that is only drawn again stays still). Not in the iPhone app: there it slides in, and after
+  // a swipe back it is under the finger already
+  const at = JSON.stringify(S.route);
+  if (shownAt !== null && shownAt !== at && !isAppMode('ios')) p.el.classList.add('page-in');
+  shownAt = at;
   app.replaceChildren(shell(p.el));
   // The bar's measured height (`--top-h`) and the menu's height first: the AI+ panel's scroll rule reads them
   afterShellRender();
@@ -358,7 +374,8 @@ installAiRecheck(() => { if (!document.hidden) void refreshAi(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && aiStatusMissed()) void refreshAi(); });
 window.addEventListener('online', () => { if (aiStatusMissed()) void refreshAi(true); });
 // v1.0: under BAR_MQ the practice action bar sits under the AI+ panel, above it otherwise (spec 2.6): the quiz page is
-// drawn again when the width crosses that line. Nothing else depends on the width in code (the rest is CSS).
+// drawn again when the width crosses that line. v3.9: so is Home, whose drawings have a small and a wide picture of the hour (a tablet that is
+// turned). Nothing else depends on the width in code (the rest is CSS).
 if (typeof window.matchMedia === 'function') {
   const barQuery = window.matchMedia(BAR_MQ);
   let barShown = matches(BAR_MQ);
@@ -367,6 +384,7 @@ if (typeof window.matchMedia === 'function') {
     barShown = barQuery.matches;
     if (S.route.name === 'quiz' && S.session) render();
   });
+  window.matchMedia(WIDE_ART_MQ).addEventListener('change', () => { if (S.route.name === 'home' && handMode()) drawStudyNews(); });
 }
 // v1.0 (SH-15): the AI+ badge's animation stops while the tab is hidden (`html.is-hidden`, styles/main.css)
 document.addEventListener('visibilitychange', () => {
@@ -395,6 +413,7 @@ installQuizKeys();
 // v3.8: a new version on the server: a reload at a harmless moment, or a line that offers it
 holdReload(() => currentUpload() != null || assessView().run.phase === 'streaming');
 installAppUpdate(render);
+watchDay(drawStudyNews);
 // v3.1: the install prompt is kept for the guide, and the push-only service worker is registered (secure contexts only)
 captureInstallPrompt();
 registerServiceWorker();

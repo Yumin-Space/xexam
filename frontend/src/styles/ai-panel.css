@@ -6,9 +6,12 @@
    buttons (.ibtn) are in icon-button.css. Colour tokens only.
    PHONE = (max-width: 600px), (orientation: landscape) and (max-height: 500px), as in every stylesheet. */
 
+/* v3.9: what the AI wrote has a paper of its own: a very light warm ground (--aip-ground, ai-plus.css) and an amber line at the
+   left edge, the same for the bar of a card, the open panel and the summary window */
 .aip-panel {
-  background: var(--card); border: 1px solid var(--line-soft); border-radius: 10px; box-shadow: var(--shadow-xs); overflow: hidden;
+  position: relative; background: var(--aip-ground); border: 1px solid var(--line-soft); border-radius: 10px; box-shadow: var(--shadow-xs); overflow: hidden;
 }
+.aip-panel::before { content: ""; position: absolute; z-index: 2; inset: 0 auto 0 0; width: 3px; background: var(--ai-1); pointer-events: none; }
 
 /* ---------- Head: [badge] [title] [state] [AI 解析] [chevron] ----------
    Practice: badge · visible title · state · chevron. Result / detail card (.aip-card): the title is only a name for screen
@@ -81,18 +84,36 @@
 @media (max-width: 600px) {
   .aip-panel-body { height: auto; min-height: 72px; max-height: clamp(160px, 38vh, 300px); }
 }
+/* v3.9: an answer starts as high as the page the pencil wrote on (78 px and the padding), so its first words move nothing */
+.aip-panel-body.aip-written { min-height: calc(78px + 2 * var(--aip-pad-y)); }
 @media (orientation: landscape) and (max-height: 500px) { /* short landscape */
   .aip-panel-body { height: auto; min-height: 72px; max-height: max(120px, calc(100dvh - 220px - env(safe-area-inset-bottom))); }
 }
 .aip-panel-empty { margin: 0; color: var(--ink2); font-size: 14px; }
 
-/* The waiting looks (.aip-pending, .aip-wait) are shared with the summary window: ai-plus.css */
+/* The waiting looks (.aip-wait and the pencil's empty page) are shared with the summary window: ai-plus.css and writing-pencil.css */
 
-/* Footer: one row of fixed slots, Copy · Regenerate / 正在回答… · Stop, then the muted "saved in AI Chat" text at the right end. All slots are always
-   there; what cannot be used now is disabled, so nothing moves when an answer starts or ends. */
+/* ---------- The note before the analysis of a question that is not checked yet (v3.9) ----------
+   A slip of paper on the panel: what the analysis would give away, and two ways to go on. The body is only as high as the note. */
+.aip-panel-body.aip-covered { height: auto; min-height: 0; max-height: none; padding-block: 14px 16px; }
+.aip-cover {
+  max-width: 420px; margin: 0 auto; padding: 14px 14px 12px; border: 1px solid var(--aip-paper-line); border-radius: 3px 3px 14px 3px;
+  background: var(--aip-paper); box-shadow: var(--shadow-xs); text-align: center;
+}
+.aip-cover-t { margin: 0 0 12px; font-size: 16px; line-height: 1.5; text-wrap: balance; }
+.aip-cover-acts { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.aip-cover-acts .btn { flex: 1 1 auto; min-width: 120px; min-height: 44px; padding-inline: 12px; font-family: inherit; font-size: 15px; white-space: nowrap; }
+@media (prefers-reduced-motion: no-preference) {
+  .aip-cover { animation: aip-cover-in .22s ease-out; }
+  @keyframes aip-cover-in { from { opacity: 0; transform: translateY(6px) rotate(-1deg); } }
+}
+
+/* Footer: one row, Copy · Regenerate · Stop, then the muted "saved in AI Chat" text at the right end. What cannot be used now is
+   disabled; v3.9: while an answer is awaited or written the row starts with Stop, alone until there is text to copy. */
 .aip-panel-foot {
   display: flex; flex-wrap: nowrap; align-items: center; gap: 4px; padding: 6px 8px 8px 10px; border-top: 1px solid var(--line-soft);
 }
+.aip-panel-foot[hidden] { display: none; }
 .aip-slot { font-size: 13px; }
 .aip-slot .lbl { white-space: nowrap; }
 .aip-chat { margin-left: auto; flex: none; }
@@ -105,29 +126,27 @@
   .aip-saved::after { content: ""; position: absolute; inset: -8px -4px; }
 }
 .aip-gone { visibility: hidden; }
-/* The Regenerate slot holds both labels in one grid cell, so it is as wide as the wider one */
-.aip-two { display: inline-grid; }
-.aip-two > span { grid-area: 1 / 1; white-space: nowrap; }
-.aip-two > .off { visibility: hidden; }
-/* Writing: the slot is disabled but not faded away, its icon turns */
-.aip-panel .aip-slot.aip-busy:disabled { opacity: .75; cursor: progress; }
-.aip-slot.aip-busy .ibtn-ic { animation: aip-spin 1s linear infinite; }
 /* A phone: icon-only slots (the label is the accessible name and the tap-and-hold tip); same DOM, no re-render on a resize */
 @media (max-width: 600px), (orientation: landscape) and (max-height: 500px) { /* PHONE */
-  .aip-slot .lbl { display: none; }
-  .aip-panel .aip-slot { width: 36px; min-width: 36px; padding: 0; }
+  .aip-slot:not(.aip-alone) .lbl { display: none; }
+  .aip-panel .aip-slot:not(.aip-alone) { width: 36px; min-width: 36px; padding: 0; }
   .aip-panel-foot { padding-left: 8px; }
 }
 @media (max-width: 600px) and (pointer: coarse), (orientation: landscape) and (max-height: 500px) and (pointer: coarse) { /* PHONE, touch */
   /* 44 px boxes: the shared .ibtn has no hit margin any more (v2.2 consistency pass) */
-  .aip-panel .aip-slot { width: var(--ibtn-size); min-width: var(--ibtn-size); }
+  .aip-panel .aip-slot:not(.aip-alone) { width: var(--ibtn-size); min-width: var(--ibtn-size); }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .aip-chev-i { transition: none; }
   .aip-dot { animation: none; }
-  .aip-slot.aip-busy .ibtn-ic { animation: none; }
 }
 @media (forced-colors: active) {
   .aip-panel { border: 1px solid CanvasText; }
 }
+
+/* v3.9: nothing asked yet: one line and the button that asks */
+.aip-idle { display: grid; justify-items: start; gap: 10px; }
+.aip-idle .aip-panel-empty { margin: 0; }
+.btn.aip-idle-btn { min-height: 44px; gap: 6px; }
+.btn.aip-idle-btn .aip-mi { color: var(--ai-3); }

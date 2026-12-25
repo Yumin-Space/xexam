@@ -68,6 +68,9 @@ export function stateText(v: EntryView): string {
   }
 }
 
+/** Beside the writing pencil, before the first words: the saved answer is read, or the AI is thinking (v3.9) */
+export const waitText = (v: EntryView): string => (v.phase === 'loading' ? stateText(v) : t('ai.thinking'));
+
 /** The note for an answer that was cut off; administrators also learn which limit to raise */
 export function truncatedText(): string {
   return isAdmin() ? `${t('aiplus.truncated')} ${t('aiplus.truncatedAdmin')}` : t('aiplus.truncated');

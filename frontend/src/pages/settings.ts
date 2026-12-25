@@ -6,11 +6,10 @@
 // changed for 2 s, the heading status stays for screen readers (ST-4). v1.1 (A-OWNER-21): the AI chat mode moved to AI settings >
 // AI+ users (one free-mode switch per administrator row).
 // Every change goes through updateSettings(): applied at once (optimistic), saved on the server (Xexam's data directory),
-// and rolled back with a toast when saving fails. The page is redrawn by render(); the focused control keeps the focus.
+// and rolled back with a toast when saving fails. The page is redrawn where it stands; the focused control keeps the focus.
 // v3.1: three sections after "Answering": Notifications (the account switch, this device's state, Enable and Test), Install as an
 // app (phones and tablets only) and Signed-in devices (the list of components/device-list.ts and "Sign out all other devices").
 // The browser side (permission, subscription, install prompt) is state/push.ts; what each state allows is domain/push-env.ts.
-import { handMode, setHandMode } from '../components/hand-mode.ts';
 import '../styles/settings.css';
 import { fetchDevices, signOutDevice, signOutOtherDevices } from '../api/devices.ts';
 import { deviceList } from '../components/device-list.ts';
@@ -22,7 +21,7 @@ import { devicePushState, installView, notifyActions } from '../domain/push-env.
 import { localeTag, t, tn, uiLang, type MsgKey } from '../i18n/index.ts';
 import { UI_LANGS } from '../i18n/define.ts';
 import { errorText } from '../i18n/errors.ts';
-import { navigate, onRouteChange, onSignedIn, render } from '../state/actions.ts';
+import { navigate, onRouteChange, onSignedIn, redrawInPlace, redrawOnChange, render } from '../state/actions.ts';
 import { resetSettings, updateSettings } from '../state/preferences.ts';
 import { enablePush, onPushChange, promptInstall, pushFeatureOn, pushReady, pushRequired, pushView, reconfirmPush, reopenGuide, sendTestPush } from '../state/push.ts';
 import { DEFAULT_SETTINGS } from '../state/settings-cache.ts';
@@ -40,7 +39,7 @@ const THEME_SEG: ReadonlyArray<{ theme: Theme; icon: 'sun' | 'moon' | 'auto'; na
   { theme: 'system', icon: 'auto', name: 'settings.theme.systemShort' },
 ];
 /** The sections that can show "Saved" next to their heading */
-type SavedSection = 'appearance' | 'language' | 'answering' | 'notify';
+type SavedSection = 'appearance' | 'language' | 'text' | 'answering' | 'notify';
 
 const THEME_NAME: Record<Theme, MsgKey> = {
   system: 'settings.theme.system',
@@ -137,7 +136,7 @@ function showStatus(): void {
 
 /** The section a changed setting belongs to */
 function sectionOf(patch: Partial<Settings>): SavedSection {
-  return 'theme' in patch ? 'appearance' : 'uiLang' in patch || 'questionLang' in patch ? 'language' : 'push' in patch ? 'notify' : 'answering';
+  return 'theme' in patch ? 'appearance' : 'uiLang' in patch || 'questionLang' in patch ? 'language' : 'handMode' in patch ? 'text' : 'push' in patch ? 'notify' : 'answering';
 }
 
 /** The data-focus key of the focused control, so it gets the focus back after the page is redrawn */
@@ -157,7 +156,7 @@ function restoreFocus(root: HTMLElement, key: string | null): void {
 
 const atDefaults = (s: Settings): boolean =>
   s.theme === DEFAULT_SETTINGS.theme && s.uiLang === DEFAULT_SETTINGS.uiLang && s.autoAdvance === DEFAULT_SETTINGS.autoAdvance
-  && s.answerFx === DEFAULT_SETTINGS.answerFx;
+  && s.answerFx === DEFAULT_SETTINGS.answerFx && s.handMode === DEFAULT_SETTINGS.handMode;
 
 // ---------------------------------------------------------------- actions
 
@@ -167,7 +166,7 @@ async function save(patch: Partial<Settings>): Promise<void> {
   window.clearTimeout(savedTimer);
   let ok = false;
   try {
-    await updateSettings(patch, render); // redraws at once (optimistic) and again when the server answered
+    await updateSettings(patch, redrawOnChange()); // at once (optimistic), and again when the server answers something else
     ok = true;
   } catch (e) {
     toast(t('act.settings.saveFailed', { reason: errorText(e) }), 6000);
@@ -280,6 +279,7 @@ async function reset(): Promise<void> {
     title: t('settings.reset.confirmTitle'),
     body: t('settings.reset.confirmBody', {
       theme: t(THEME_NAME[DEFAULT_SETTINGS.theme]),
+      text: t(DEFAULT_SETTINGS.handMode ? 'settings.text.hand' : 'settings.text.normal'),
       lang: t(LANG_NATIVE[DEFAULT_SETTINGS.uiLang]),
       auto: t(DEFAULT_SETTINGS.autoAdvance ? 'settings.on' : 'settings.off'),
       fx: t(DEFAULT_SETTINGS.answerFx ? 'settings.on' : 'settings.off'),
@@ -292,7 +292,7 @@ async function reset(): Promise<void> {
   render();
   let ok = false;
   try {
-    await resetSettings(render);
+    await resetSettings(redrawInPlace);
     ok = true;
   } catch (e) {
     toast(t('settings.reset.failed', { reason: errorText(e) }), 6000);
@@ -552,20 +552,15 @@ export function renderSettings(): HTMLElement {
       },
     }))));
 
-  // v2.6 preview (owner): normal or hand-written text; hand-written is the default. Kept in this browser (domain/hand-mode.ts)
-  // and the same switch as the top bar's "Aa"
-  const hand = handMode();
-  const textSec = section('set-text', t('settings.text'), t('settings.text.desc'), undefined,
+  // v2.6 (owner): normal or hand-written text; hand-written is the default. The same switch as the top bar's "Aa"
+  const textSec = section('set-text', t('settings.text'), t('settings.text.desc'), 'text',
     h('div', { class: 'set-cards set-langs set-texts', role: 'group', 'aria-labelledby': 'set-text' }, [false, true].map((isHand) => card({
       focus: `set-text-${isHand ? 'hand' : 'normal'}`,
-      pressed: hand === isHand,
+      pressed: s.handMode === isHand,
       isDefault: isHand,
-      name: h('span', { class: isHand ? 'set-text-hand' : 'set-text-normal' }, t(isHand ? 'settings.text.hand' : 'settings.text.normal')),
+      name: h('span', null, t(isHand ? 'settings.text.hand' : 'settings.text.normal')),
       onPick: () => {
-        if (handMode() !== isHand) {
-          setHandMode(isHand);
-          render();
-        }
+        if (S.settings.handMode !== isHand) void save({ handMode: isHand });
       },
     }))));
 

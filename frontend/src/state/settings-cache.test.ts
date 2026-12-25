@@ -2,8 +2,8 @@
 // across the reload that follows a sign-in after someone else's sign-out.
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
-import { DEFAULT_SETTINGS, cacheSettings, cachedSettings, carryLanguage, firstPaintSettings, langToStore, normalizeSettings, rememberUser } from './settings-cache.ts';
-import { setStorageOwner } from './storage-keys.ts';
+import { DEFAULT_SETTINGS, cacheSettings, cachedSettings, cachedSettingsOf, carryLanguage, dropLegacyHand, firstPaintSettings, keepLook, langToStore, legacyHand, lookToStore, normalizeSettings, oldHandOf, pickedLook, rememberUser } from './settings-cache.ts';
+import { paths, setStorageOwner, settingsKey } from './storage-keys.ts';
 
 function memStorage(): { store: Storage; mem: Map<string, string> } {
   const mem = new Map<string, string>();
@@ -12,8 +12,10 @@ function memStorage(): { store: Storage; mem: Map<string, string> } {
     setItem: (k: string, v: string) => void mem.set(k, String(v)),
     removeItem: (k: string) => void mem.delete(k),
     clear: () => mem.clear(),
-    key: () => null,
-    length: 0,
+    key: (i: number) => [...mem.keys()][i] ?? null,
+    get length() {
+      return mem.size;
+    },
   } as Storage;
   return { store, mem };
 }
@@ -25,8 +27,8 @@ const session = memStorage();
 // A Japanese browser
 Object.defineProperty(globalThis, 'navigator', { value: { language: 'ja-JP', languages: ['ja-JP', 'en'] }, configurable: true });
 
-const ZH = { theme: 'dark', uiLang: 'zh', autoAdvance: true, questionLang: 'zh', answerFx: false, push: false, tz: 'UTC' } as const;
-const EN = { theme: 'light', uiLang: 'en', autoAdvance: false, questionLang: 'ja', answerFx: true, push: true, tz: 'auto' } as const;
+const ZH = { theme: 'dark', uiLang: 'zh', autoAdvance: true, questionLang: 'zh', answerFx: false, push: false, tz: 'UTC', handMode: false } as const;
+const EN = { theme: 'light', uiLang: 'en', autoAdvance: false, questionLang: 'ja', answerFx: true, push: true, tz: 'auto', handMode: true } as const;
 
 beforeEach(() => {
   local.mem.clear();
@@ -35,7 +37,7 @@ beforeEach(() => {
 });
 
 test('nobody signed in on this browser yet: the browser language', () => {
-  assert.deepEqual(firstPaintSettings(), { theme: 'system', uiLang: 'ja', autoAdvance: false, questionLang: 'en', answerFx: true, push: true, tz: 'auto' });
+  assert.deepEqual(firstPaintSettings(), { theme: 'system', uiLang: 'ja', autoAdvance: false, questionLang: 'en', answerFx: true, push: true, tz: 'auto', handMode: true });
 });
 
 test('the cache of the user who signed in last paints the page', () => {
@@ -119,4 +121,68 @@ test('langToStore: an account with a language keeps it in every browser; one wit
   assert.equal(langToStore('zh', s, undefined), 'zh');
   assert.equal(langToStore('zh', { ...s, theme: 'dark' }, undefined), null);
   assert.equal(langToStore(null, s, undefined), null);
+});
+
+test('v3.9: what was chosen on the sign-in page paints this tab until somebody signs in', () => {
+  setStorageOwner(3);
+  rememberUser(3);
+  cacheSettings(ZH);
+  setStorageOwner(null);
+  keepLook({ theme: 'light', handMode: true });
+  assert.deepEqual(firstPaintSettings(), { ...ZH, theme: 'light', handMode: true });
+  assert.deepEqual(pickedLook(), { theme: 'light', handMode: true }, 'a reload does not forget it');
+  assert.deepEqual(cachedSettings(), ZH, 'the cache of the user stays as it is');
+  keepLook({});
+  assert.deepEqual(firstPaintSettings(), ZH);
+  assert.equal(session.mem.size, 0);
+  for (const bad of ['{broken', 'null', '7', '{"theme":"purple","uiLang":"fr","handMode":"yes","tz":"UTC"}']) {
+    session.mem.set(paths.pendingLook, bad);
+    assert.deepEqual(pickedLook(), {}, bad);
+  }
+});
+
+test('v3.9: the account has the last word, one without own settings takes along what was chosen before the sign-in', () => {
+  const picked = { theme: 'light', uiLang: 'zh', handMode: false } as const;
+  assert.deepEqual(lookToStore(picked, null, ['theme', 'uiLang', 'handMode']), {});
+  assert.deepEqual(lookToStore(picked, null, []), { theme: 'light', handMode: false }, 'the language has its own rule: langToStore');
+  assert.deepEqual(lookToStore(picked, null, ['theme']), { handMode: false });
+  assert.deepEqual(lookToStore({}, null, []), {}, 'nothing was pressed');
+  assert.deepEqual(lookToStore(picked, null, undefined), {}, 'an older server does not say what the account has');
+});
+
+test('v3.9: the look a browser kept for itself moves to the account once', () => {
+  assert.deepEqual(lookToStore({}, false, ['theme']), { handMode: false });
+  assert.deepEqual(lookToStore({}, true, []), { handMode: true });
+  assert.deepEqual(lookToStore({}, false, ['handMode']), {}, 'another device was first');
+  assert.deepEqual(lookToStore({ handMode: true }, false, []), { handMode: true }, 'pressed just now');
+  // until then the first paint goes by it, also with a cache of the version before
+  assert.equal(legacyHand(), null);
+  assert.equal(firstPaintSettings().handMode, true);
+  local.mem.set(paths.legacyHand, '0');
+  assert.equal(firstPaintSettings().handMode, false);
+  rememberUser(3);
+  local.mem.set(settingsKey(3), '{"theme":"dark"}');
+  assert.deepEqual([cachedSettings().theme, cachedSettings().handMode], ['dark', false]);
+  local.mem.set(settingsKey(3), '{"theme":"dark","handMode":true}');
+  assert.equal(cachedSettings().handMode, true);
+});
+
+test('v3.9: everybody who used a browser before takes its look along, a new person does not', () => {
+  local.mem.set(paths.legacyHand, '0');
+  for (const id of [3, 4]) local.mem.set(settingsKey(id), '{"theme":"dark"}');
+  assert.deepEqual([oldHandOf(3), oldHandOf(4), oldHandOf(9)], [false, false, null]);
+  // user 3 signs in, and the save fails: nothing is lost, the next start tries again
+  setStorageOwner(3);
+  cacheSettings(EN, ['theme']);
+  dropLegacyHand();
+  assert.deepEqual([cachedSettingsOf(3)?.theme, oldHandOf(3)], ['light', false]);
+  // then it is in the account; the other one still waits
+  cacheSettings({ ...EN, handMode: false }, ['theme', 'handMode']);
+  dropLegacyHand();
+  assert.deepEqual([oldHandOf(3), oldHandOf(4), legacyHand()], [null, false, false]);
+  setStorageOwner(4);
+  cacheSettings(ZH, ['handMode']);
+  dropLegacyHand();
+  assert.deepEqual([oldHandOf(4), legacyHand()], [null, null], 'nobody waits any more');
+  assert.equal(cachedSettingsOf(4)?.handMode, false);
 });

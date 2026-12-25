@@ -4,7 +4,7 @@
 
 > 数据库是 SQLite，**只有一个文件 `xexam.db`**。Rust 后端从旧 Python 版的数据库起步：原来的建表语句（schema v1）一字不差地保留，之后的每个 schema 都只是往上加东西（新表和新列）；schema 11 还把九张表带外键重建了一遍。已有的数据库会在新版本第一次启动时自动迁移，迁移前先写一份备份（第 6 节）。从 v0.7 起数据库运行在 **WAL 模式**（第 2 节）。schema 编号存在 `meta`（`schema`）里；哪个版本带来哪个 schema，见下表。
 > 从 v0.8 起，ai-service 有**第二个、独立的数据库** `xexam-ai.db`，放在它自己的卷里（第 8 节）；从 v3.8 起它的 schema 是 **12**。两个服务从不打开对方的数据库。
-> 依据：[audit/database.md](history/audit/database.md)；黄金测试：`backend/tests/db_golden.rs`（对着 `tests/baseline/fixtures/sample.db`（由旧的 Python 实现生成）和已提交的快照运行）。迁移和它们的备份在 `backend/tests/v05_banks_records_settings.rs`（v2）、`v06_users_and_sign_in.rs`（v3）、`v065_bank_access_and_practice.rs`（v4）、`v07_bank_access_and_layouts.rs`（v4 的题库权限、发布前数据库的转换、旧版式题目的下架）、`v07_wal_and_logs.rs`（WAL 模式）、`v08_ai_link.rs`（v5）、`v09_ai_study.rs`（v6，后端的学习路由）、`v20_db.rs`（v11 的整理，以及所有旧 schema 最后都升到当前版本）、`v31_migrate.rs`（v13）、`v37_pictures.rs`（v14）和 `v38_db.rs`（v15）里测试；AI 数据库在 `ai-service/tests/`（`v09_store.rs` 测 schema 3，`v20_schema.rs` 测 schema 10，`v38_answer_key.rs` 测 schema 12）和 `ai-service/src/store/` 的单元测试里测试。**第 3、8.2、9 节的每一张图都由 `backend/tests/docs_diagrams.rs` 和 `ai-service/tests/docs_diagrams.rs` 对着全新的数据库检查**（表、列、类型、主键和外键，以及三种语言一致），所以图不会和代码脱节。
+> 依据：[audit/database.md](history/audit/database.md)；黄金测试：`backend/tests/db_golden.rs`（对着 `tests/baseline/fixtures/sample.db`（由旧的 Python 实现生成）和已提交的快照运行）。迁移和它们的备份在 `backend/tests/v05_banks_records_settings.rs`（v2）、`v06_users_and_sign_in.rs`（v3）、`v065_bank_access_and_practice.rs`（v4）、`v07_bank_access_and_layouts.rs`（v4 的题库权限、发布前数据库的转换、旧版式题目的下架）、`v07_wal_and_logs.rs`（WAL 模式）、`v08_ai_link.rs`（v5）、`v09_ai_study.rs`（v6，后端的学习路由）、`v20_db.rs`（v11 的整理，以及所有旧 schema 最后都升到当前版本）、`v31_migrate.rs`（v13）、`v37_pictures.rs`（v14）、`v38_db.rs`（v15）和 `v39_days.rs`（v16）里测试；AI 数据库在 `ai-service/tests/`（`v09_store.rs` 测 schema 3，`v20_schema.rs` 测 schema 10，`v38_answer_key.rs` 测 schema 12）和 `ai-service/src/store/` 的单元测试里测试。**第 3、8.2、9 节的每一张图都由 `backend/tests/docs_diagrams.rs` 和 `ai-service/tests/docs_diagrams.rs` 对着全新的数据库检查**（表、列、类型、主键和外键，以及三种语言一致），所以图不会和代码脱节。
 
 | Schema | 应用版本 | 新增了什么 |
 |---|---|---|
@@ -23,6 +23,7 @@
 | 13 | v3.1 | 分类、设备、推送、暂存会话的标记 |
 | 14 | v3.7 | 题目和解析的图片 |
 | 15 | v3.8 | 账户没做完的考试或练习，每台设备上都能接着做；六个让读取更快的索引 |
+| 16 | v3.9 | 学习日 |
 
 ## 1. 文件在哪里
 
@@ -80,7 +81,7 @@
 
 ## 3. 表
 
-共十九张表，分五个区域画图。每张图都画出**每一列，和 `sqlite_master` 里存的完全一致**（声明的类型；`PK` 主键，`FK` 外键，`UK` 唯一），图后面跟一张键和索引的表，因为图画不出部分索引、唯一索引和 `COLLATE NOCASE`。图里用到的别的区域的表画成空盒子。实线是外键（`|o--o{` 表示外键可以是 NULL）；虚线是故意不加外键的软引用。大多数表还带有限定范围和枚举的 `CHECK` 约束，完整的语句在 `backend/src/database/schema.rs` 里。列清单说不清的事在第 4 节；每个 schema 的历史在第 6 节；整个数据库的关系合在一页上的图在第 9.1 节。
+共二十张表，分五个区域画图。每张图都画出**每一列，和 `sqlite_master` 里存的完全一致**（声明的类型；`PK` 主键，`FK` 外键，`UK` 唯一），图后面跟一张键和索引的表，因为图画不出部分索引、唯一索引和 `COLLATE NOCASE`。图里用到的别的区域的表画成空盒子。实线是外键（`|o--o{` 表示外键可以是 NULL）；虚线是故意不加外键的软引用。大多数表还带有限定范围和枚举的 `CHECK` 约束，完整的语句在 `backend/src/database/schema.rs` 里。列清单说不清的事在第 4 节；每个 schema 的历史在第 6 节；整个数据库的关系合在一页上的图在第 9.1 节。
 
 ### 3.1 题库与分类
 
@@ -157,7 +158,7 @@ erDiagram
 
 ### 3.2 学习
 
-学习记录（`attempts`，每道题的作答在 `attempt_items`）、错题本背后每个用户的统计（`user_stats`），以及没做完的练习和考试（`saved_sessions`；从 v3.1 起是给提醒用的标记，从 v3.8 起是整场会话；第 4.13 节）。
+学习记录（`attempts`，每道题的作答在 `attempt_items`）、错题本背后每个用户的统计（`user_stats`）、学习日（`study_days`，v3.9），以及没做完的练习和考试（`saved_sessions`；从 v3.1 起是给提醒用的标记，从 v3.8 起是整场会话；第 4.13 节）。
 
 ```mermaid
 erDiagram
@@ -212,10 +213,18 @@ erDiagram
         TEXT ended "finished · discarded，NULL = 未完成（v15）"
         INTEGER ended_at "结束时间，Unix 秒（v15）"
     }
+    study_days {
+        INTEGER user_id PK,FK "users.id（v16）"
+        TEXT day PK "YYYY-MM-DD，服务器时间"
+        INTEGER rounds "那天的记录数"
+        INTEGER answered "其中答过的题数"
+        INTEGER correct "其中答对的题数"
+    }
     users |o--o{ attempts : "user_id"
     attempts ||--o{ attempt_items : "attempt_id"
     users ||--o{ user_stats : "user_id"
     users ||--o{ saved_sessions : "user_id"
+    users ||--o{ study_days : "user_id"
     devices |o--o{ saved_sessions : "device_id"
     questions |o..o{ attempt_items : "question_id (软引用，没有外键)"
     questions |o..o{ user_stats : "question_id (软引用，没有外键)"
@@ -229,6 +238,7 @@ erDiagram
 | `attempt_items` | PK `(attempt_id, seq)` | `attempt_id` → `attempts(id)` | `idx_attempt_items_question (question_id)` |
 | `user_stats` | PK `(user_id, question_id)` | `user_id` → `users(id)` | `idx_user_stats_question (question_id)`<br>`idx_user_stats_totals (user_id, attempts, correct)` |
 | `saved_sessions` | PK `(user_id, session_key)` | `device_id` → `devices(id)`; `user_id` → `users(id)` | `idx_saved_sessions_device (device_id)`<br>`idx_saved_sessions_remind (remind_at) WHERE remind_at IS NOT NULL`<br>`idx_saved_sessions_open (user_id, session_key, rev) WHERE state IS NOT NULL AND ended IS NULL` |
+| `study_days` | PK `(user_id, day)`，`WITHOUT ROWID` | `user_id` → `users(id)` **ON DELETE CASCADE** | — |
 
 ### 3.3 用户与权限
 
@@ -301,7 +311,7 @@ erDiagram
     }
     user_settings {
         INTEGER user_id PK,FK "users.id（v3）"
-        TEXT key PK "theme · uiLang · autoAdvance · questionLang · answerFx · push · tz"
+        TEXT key PK "theme · uiLang · autoAdvance · questionLang · answerFx · push · tz · handMode"
         TEXT value "值的 JSON 文本"
     }
     users ||--o{ sessions : "user_id"
@@ -415,7 +425,7 @@ erDiagram
 
 ### 3.6 外键，以及每个 schema 新增了什么
 
-从 schema 14 起共十九张表（schema 13 是十八张，再之前是十三张）；schema 15 只加列和索引，不加表，也不加外键。从 schema 11（v2.0）起其中九张声明了**外键**，全部明确写成 `ON DELETE NO ACTION`（会留下子行的删除会失败；代码照旧先在同一个事务里删子行）：`sessions.user_id`、`user_stats.user_id`、`user_settings.user_id`、`user_banks.user_id`、`attempts.user_id`（可为空）和 `banks.owner_id`（可为空）→ `users(id)`；`attempt_items.attempt_id` → `attempts(id)`；`questions.bank_id`（可为空）、`imports.bank_id`（可为空）和 `user_banks.bank_id` → `banks(id)`。特意**不加**外键的（建表语句里也有注释）：`attempt_items.question_id` 和 `user_stats.question_id`（记录比被删的题目活得久，v0.5 之前的题库用的是不分题库的 id）、`activity_log.user_id`（日志是审计快照）和 `system_settings.updated_by`（只写不读的审计字段：加了外键，就删不掉曾经改过站点开关的管理员）。旧表 `stats`（v0.5 及更早版本的每道题统计）和 `settings`（v0.5 的设置）从 schema 11 起不再存在；它们的行在 v3 迁移时已经复制给第一个管理员（`user_stats`、`user_settings`）。重建的九张表以带引号的名字存成 `CREATE TABLE "banks" (…)`，这是 SQLite 记录改过名的表的方式。 Schema 13（v3.1）又新增七个外键，同样全部是 `ON DELETE NO ACTION`，所以删除时要先删子行（第 4.16 节）：`banks.category_id` 指向 `bank_categories(id)`，`devices.user_id` 指向 `users(id)`，`sessions.device_id` 指向 `devices(id)`，`push_subscriptions.device_id` 指向 `devices(id)`，`saved_sessions.user_id` 指向 `users(id)`，`saved_sessions.device_id`（可为 NULL）指向 `devices(id)`，`push_outbox.subscription_id` 指向 `push_subscriptions(id)`。Schema 14（v3.7）又加了一个规则不同的外键：`bank_figures.bank_id` 指向 `banks(id)`，是本数据库里唯一的 `ON DELETE CASCADE`。这样回退之后，不认识这张表的 v3.6 仍然可以删除带图片的题库。因此以后如果有哪一步要重建 `banks`，必须像升级那样先关掉外键再执行，否则删掉旧表时所有图片都会一起被删。这样 14 张表上共有 18 个外键。`banks` 和 `sessions` 是用 `ALTER TABLE … ADD COLUMN` 扩展的，所以它们存下来的文本是原来的文本加上新增的列。
+从 schema 16 起共二十张表（从 schema 14 起是十九张，schema 13 是十八张，再之前是十三张）；schema 15 只加列和索引，不加表，也不加外键。从 schema 11（v2.0）起其中九张声明了**外键**，全部明确写成 `ON DELETE NO ACTION`（会留下子行的删除会失败；代码照旧先在同一个事务里删子行）：`sessions.user_id`、`user_stats.user_id`、`user_settings.user_id`、`user_banks.user_id`、`attempts.user_id`（可为空）和 `banks.owner_id`（可为空）→ `users(id)`；`attempt_items.attempt_id` → `attempts(id)`；`questions.bank_id`（可为空）、`imports.bank_id`（可为空）和 `user_banks.bank_id` → `banks(id)`。特意**不加**外键的（建表语句里也有注释）：`attempt_items.question_id` 和 `user_stats.question_id`（记录比被删的题目活得久，v0.5 之前的题库用的是不分题库的 id）、`activity_log.user_id`（日志是审计快照）和 `system_settings.updated_by`（只写不读的审计字段：加了外键，就删不掉曾经改过站点开关的管理员）。旧表 `stats`（v0.5 及更早版本的每道题统计）和 `settings`（v0.5 的设置）从 schema 11 起不再存在；它们的行在 v3 迁移时已经复制给第一个管理员（`user_stats`、`user_settings`）。重建的九张表以带引号的名字存成 `CREATE TABLE "banks" (…)`，这是 SQLite 记录改过名的表的方式。 Schema 13（v3.1）又新增七个外键，同样全部是 `ON DELETE NO ACTION`，所以删除时要先删子行（第 4.16 节）：`banks.category_id` 指向 `bank_categories(id)`，`devices.user_id` 指向 `users(id)`，`sessions.device_id` 指向 `devices(id)`，`push_subscriptions.device_id` 指向 `devices(id)`，`saved_sessions.user_id` 指向 `users(id)`，`saved_sessions.device_id`（可为 NULL）指向 `devices(id)`，`push_outbox.subscription_id` 指向 `push_subscriptions(id)`。Schema 14（v3.7）又加了一个规则不同的外键：`bank_figures.bank_id` 指向 `banks(id)`，是 `ON DELETE CASCADE`。这样回退之后，不认识这张表的 v3.6 仍然可以删除带图片的题库。因此以后如果有哪一步要重建 `banks`，必须像升级那样先关掉外键再执行，否则删掉旧表时所有图片都会一起被删。Schema 16（v3.9）出于同样的原因加了第二个这样的外键：`study_days.user_id` 指向 `users(id)`，是 `ON DELETE CASCADE`，所以 v3.8 仍然可以删除用户；重建 `users` 时同样必须先关掉外键。例外只有这两个。这样 15 张表上共有 19 个外键。`banks` 和 `sessions` 是用 `ALTER TABLE … ADD COLUMN` 扩展的，所以它们存下来的文本是原来的文本加上新增的列。
 
 每个 schema 新增了什么：
 
@@ -430,8 +440,9 @@ erDiagram
 - **v13**（v3.1）：表 `bank_categories`、`devices`、`push_subscriptions`、`saved_sessions` 和 `push_outbox`；列 `banks.category_id`、`banks.sort` 和 `sessions.device_id`；索引 `idx_banks_category`、`idx_sessions_device`、`idx_saved_sessions_device`、`idx_push_outbox_sub` 和 `idx_push_outbox_due`；六个索引 `idx_activity_refused`、`idx_saved_sessions_remind`、`idx_activity_action_ts`、`idx_devices_cookie`、`idx_push_outbox_done` 和（v3.3）`idx_questions_bank_of`（第 6.21 节）；并删除 `idx_questions_sheet`（第 6.21 节）。
 - **v14**（v3.7）：表 `bank_figures`（第 6.23 节）。
 - **v15**（v3.8）：列 `saved_sessions.rev`、`state`、`ended` 和 `ended_at`；索引 `idx_saved_sessions_open`、`idx_user_stats_totals`、`idx_activity_placeless`、`idx_activity_anon` 和 `idx_activity_fail`；`idx_questions_bank` 重新建立，第三列是 `seq`（第 6.25 节）。
+- **v16**（v3.9）：表 `study_days`（第 6.27 节）。
 
-v1 的建表语句作为历史保存在 `backend/src/database/schema.rs`（`SCHEMA`）里，后来新增的部分放在它旁边（`MIGRATE_V2_TABLES`、`V2_COLUMNS`、……、`MIGRATE_V4_INDEXES`、`V5_COLUMNS`、`V6_COLUMNS`，v2.0 起还有 `V11_REBUILDS`：九张表的定义和它们的索引）。`SCHEMA` 只在文件是新的或比 schema 11 旧时才在启动时执行（所以不会再在每次打开时重新建出 `stats`），然后执行升级的各步。全部用 `IF NOT EXISTS` 或先检查，所以打开一个已经是最新的数据库**什么都不写**（有测试：数据库文件连同它的 `-wal` 文件一字节都不变）。因为 SQLite 记录 `ALTER TABLE … ADD COLUMN` 的方式是把新列追加到已存的 `CREATE TABLE` 文本末尾，所以 `users` 存的文本是 v3 的文本加上后来加的列，而重建的九张表来自 `V11_REBUILDS` 里的常量，列顺序已规整；全新的数据库和升级来的数据库 schema 完全相同（在 `db_golden.rs` 里测试，从每个更老的 schema 升级的情形在 `v20_db.rs` 里测试）。 v13 的语句是 `MIGRATE_V13_CATEGORIES`、`V13_BANK_COLUMNS`、`V13_BANK_INDEX`、`MIGRATE_V13_DEVICES`、`V13_SESSION_COLUMNS`、`V13_SESSION_INDEX`、`MIGRATE_V13_PUSH` 和 `V13_DROP_INDEXES`；v14 的语句是 `MIGRATE_V14_FIGURES`，v15 的是 `V15_COLUMNS`、`V15_SAVED_INDEX` 和 `V15_INDEXES`。
+v1 的建表语句作为历史保存在 `backend/src/database/schema.rs`（`SCHEMA`）里，后来新增的部分放在它旁边（`MIGRATE_V2_TABLES`、`V2_COLUMNS`、……、`MIGRATE_V4_INDEXES`、`V5_COLUMNS`、`V6_COLUMNS`，v2.0 起还有 `V11_REBUILDS`：九张表的定义和它们的索引）。`SCHEMA` 只在文件是新的或比 schema 11 旧时才在启动时执行（所以不会再在每次打开时重新建出 `stats`），然后执行升级的各步。全部用 `IF NOT EXISTS` 或先检查，所以打开一个已经是最新的数据库**什么都不写**（有测试：数据库文件连同它的 `-wal` 文件一字节都不变）。因为 SQLite 记录 `ALTER TABLE … ADD COLUMN` 的方式是把新列追加到已存的 `CREATE TABLE` 文本末尾，所以 `users` 存的文本是 v3 的文本加上后来加的列，而重建的九张表来自 `V11_REBUILDS` 里的常量，列顺序已规整；全新的数据库和升级来的数据库 schema 完全相同（在 `db_golden.rs` 里测试，从每个更老的 schema 升级的情形在 `v20_db.rs` 里测试）。 v13 的语句是 `MIGRATE_V13_CATEGORIES`、`V13_BANK_COLUMNS`、`V13_BANK_INDEX`、`MIGRATE_V13_DEVICES`、`V13_SESSION_COLUMNS`、`V13_SESSION_INDEX`、`MIGRATE_V13_PUSH` 和 `V13_DROP_INDEXES`；v14 的语句是 `MIGRATE_V14_FIGURES`，v15 的是 `V15_COLUMNS`、`V15_SAVED_INDEX` 和 `V15_INDEXES`，v16 的是 `MIGRATE_V16_DAYS`。
 
 ## 4. 决定学习记录命运的细节
 
@@ -455,9 +466,9 @@ sha1( 工作表名 + "\n" + 去空白(题干)[:300] + "|" + 去空白(第一个�
 
 **旧格式（v0.7）。** 后端每次启动时，以及打开数据库的命令行命令每次运行时，都会在第 6 节的迁移和修正之后，下架每一道不是六列格式的上架题目（它的 `data` 里没有 `"lang": "en"`，第 4.7 节）：`active = 0`，`updated_at` = 现在，`seq` 排在这个题库其他题的后面（保持它们的顺序），和导入时下架一道从文件里消失的题完全一样。题库、导入记录、`user_stats`、`attempts` 和 `attempt_items` 都保留；没有上架题目的题库也保留，这样以后可以用六列格式的文件更新它，或者删除它。它在一个事务里运行，每个题库记一条警告（`retired 12 questions of bank "Kitchen basics": they use the old 3- / 4-column layout; import the six-column version of the workbook`）；没有要下架的题时什么都不写。这样的题永远不会被导入恢复上架，因为三列或四列格式的文件不能导入。
 
-题目只有两种方式离开数据库：跟着题库一起删，或者跟着工作表一起删。**删除题库**（`POST /api/banks/delete`）在一个事务里删除这个题库的题目（上架的和已下架的）、它的 `imports` 行、它的 `user_banks` 行（谁能看到它）、它的 `bank_figures` 行（它的图片，v3.7）以及它的 `banks` 行。带 `withRecords` 时，这些题的学习数据也一起删除：它们的 `user_stats` 和 `attempt_items` 行，以及所有 `banks` 快照里写着这个题库、又没有任何现存题库的 `attempts` 行（连同剩下的详情）。*（v3.8）* 还包含其他题库的题的记录会保留，它的题数、答对数和百分比按剩下的题重新计算。管理员这样删除的是**所有**用户的学习数据；可管理题库的用户删除自己的题库时，只删除**他自己**在这个题库的学习数据，其他用户的记录保留（里面的题显示为已删除）。不带 `withRecords` 时，`user_stats`、`attempts` 和 `attempt_items` 都原样保留。
+题目只有两种方式离开数据库：跟着题库一起删，或者跟着工作表一起删。**删除题库**（`POST /api/banks/delete`）在一个事务里删除这个题库的题目（上架的和已下架的）、它的 `imports` 行、它的 `user_banks` 行（谁能看到它）、它的 `bank_figures` 行（它的图片，v3.7）以及它的 `banks` 行。带 `withRecords` 时，这些题的学习数据也一起删除：它们的 `user_stats` 和 `attempt_items` 行，以及所有 `banks` 快照里写着这个题库、又没有任何现存题库的 `attempts` 行（连同剩下的详情）。*（v3.8）* 还包含其他题库的题的记录会保留，它的题数、答对数和百分比按剩下的题重新计算。管理员这样删除的是**所有**用户的学习数据；可管理题库的用户删除自己的题库时，只删除**他自己**在这个题库的学习数据，其他用户的记录保留（里面的题显示为已删除）。*（v3.9）* 带 `withRecords` 时，学习日减去这些记录失去的部分；不再保留的记录在某一天做过的题仍然算在那一天。不带 `withRecords` 时，`user_stats`、`attempts`、`attempt_items` 和 `study_days` 都原样保留。
 
-**删除工作表**（`POST /api/banks/sheets/delete`）对勾选的工作表里的题按同样的规则处理，题库本身保留。*（v3.8）* 不带 `withRecords` 时，所有用户的答题统计也都保留（v3.7 及以前会替所有人删掉）：把同一个工作表再导入同一个题库时，题目的 id 不变，错题本里的条目也会回来。带 `withRecords` 时，这些题的统计行和详情行都删除（管理员删的是所有人的，可管理题库的用户只删自己的）；一道题都不剩的记录整条删除，其他记录重新计算，并去掉被删工作表的名字。
+**删除工作表**（`POST /api/banks/sheets/delete`）对勾选的工作表里的题按同样的规则处理，题库本身保留。*（v3.8）* 不带 `withRecords` 时，所有用户的答题统计也都保留（v3.7 及以前会替所有人删掉）：把同一个工作表再导入同一个题库时，题目的 id 不变，错题本里的条目也会回来。带 `withRecords` 时，这些题的统计行和详情行都删除（管理员删的是所有人的，可管理题库的用户只删自己的）；一道题都不剩的记录整条删除，其他记录重新计算，并去掉被删工作表的名字。学习日的规则和删除题库时相同。
 
 ### 4.3 错题本
 每个用户在 `user_stats` 里有自己的错题本。一道题在 `wrong > 0` 且 `streak < 2` 时在错题本里；连续答对 2 次后移出。考试和练习以同样的方式更新它，没有作答的题从不计入：考试里是留空的题（v1.1），练习里是从没核对过的题（v3.8；以前算答错）。这样的题仍然算进这条记录的题数和百分比。v3.8 之前留下的条目不会改正。只能看到部分题库的用户（第 4.17 节）只看到这些题库里的题的统计。
@@ -469,7 +480,8 @@ sha1( 工作表名 + "\n" + 去空白(题干)[:300] + "|" + 去空白(第一个�
 - 从 v0.9 起，一条记录还保存它是从哪次练习或考试会话保存的，即那次会话的 key 和开始时间（`session_key`、`started_at`；旧记录为 NULL）。`POST /api/attempt` 的回答里带新记录的 id（`recordId`，始终是最后一个键），`GET /api/record` 把这两个值作为 `sessionKey` 和 `startedAt` 返回（列表 `GET /api/records` 没有变）。它们只用来把一条记录和它那次会话的 AI 对话关联起来（第 8.2 节）；别的东西都不读它们。v0.9 的 AI 路由通过后端带令牌的路由读取它们以及记录的题目和答案，从不直接读这个文件（见 [architecture.md](architecture.md) 第 5 节）。
 - 只计入还存在、而且用户能看到的题（v0.7）：考试期间所在题库被删除的题，或者属于用户范围以外的题库的题，不写统计、不写详情行，也不算进 `total`、`correct` 和 `percent`。这时 `sheets` 只列出计入的题所在的工作表。一道题都不剩时，什么都不保存。
 - *（v3.8）* **每场会话只有一条记录。** 同一场会话第二次保存时什么都不写，返回第一次的记录，从另一台设备发来或者答案不同时也一样；`started_at` 用的是服务器随这场会话的第一份状态收到的时间，所以两台设备时钟不同也不会变成两条记录。离线时留下的成绩会说明这场会话是多久以前结束的（`ago`），`at` 就是那个时间。这期间某道题又答过一次时，只增加它的计数；`user_stats` 的 `last`、`streak` 和 `at` 仍然以较新的那次为准。一次保存最多 10,000 道题。
-- 删除一条记录（`POST /api/records/delete`）删掉它和它的详情，但不动统计；删除全部记录时还可以清空这个用户的统计（`withStats`），等于 `POST /api/reset`。带 `upTo` 时（v3.8）只删除 id 不大于它的记录，所以这期间在另一台设备上保存的记录会留下。
+- 删除一条记录（`POST /api/records/delete`）删掉它和它的详情，但不动统计和学习日；删除全部记录时还可以清空这个用户的统计和学习日（`withStats`），等于 `POST /api/reset`。带 `upTo` 时（v3.8）只删除 id 不大于它的记录，所以这期间在另一台设备上保存的记录会留下；带 `withStats` 时，学习日再根据留下的记录重新统计。
+- *（v3.9）* **学习日**（`study_days`）：保存一条记录时，它在 `at` 的那一天计入一次：一条记录、它答过的题数和答对的题数，和记录列表里显示的一样（没有详情的记录，把 `total` 当作答过的题数）。记录因为 500 条的上限或被人删除而消失时，这一行仍然留着。`GET /api/records` 用 `days` 返回这些日子（[api.md](api.md)）。
 
 ### 4.5 设置
 `user_settings` 里每个用户、每个改过的设置一行；`value` 是值的 JSON 文本（`"dark"`、`true`）。键、默认值和 **恢复默认设置** 的作用见第 4.14 节。没有的行表示默认值；保存的值无效时忽略它。浏览器保存一份副本，只用来画第一屏；数据库才是准的，所以更新容器、清除浏览器缓存和换浏览器后设置都还在。
@@ -539,26 +551,27 @@ sha1( 工作表名 + "\n" + 去空白(题干)[:300] + "|" + 去空白(第一个�
 ### 4.14 `user_settings` 的键
 | 键 | 值 | 默认 | **恢复默认设置** | 起始 |
 |---|---|---|---|---|
-| `theme` | `system`、`light`、`dark` | `system` | 恢复 | v0.6 |
-| `uiLang` | `en`、`zh`、`ja` | `en` | 恢复（v3.8 起存入 `en`，不再只是删掉这一行） | v0.6 |
+| `theme` | `system`、`light`、`dark` | `system` | 恢复（v3.9 起存入默认值） | v0.6 |
+| `uiLang` | `en`、`zh`、`ja` | `en` | 恢复（v3.8 起存入默认值，不再只是删掉这一行） | v0.6 |
 | `autoAdvance` | 布尔值 | `false` | 恢复 | v0.6 |
 | `questionLang` | `ja`、`zh`、`en` | `en`（v2.6 之前是 `ja`） | 保留 | v2.6 之前 |
 | `answerFx` | 布尔值 | `true` | 恢复 | v3.0 |
 | `push` | 布尔值：这个账号的通知 | `true` | 保留 | v3.1 |
 | `tz` | `auto` 或 IANA 时区名（最多 64 个字符） | `auto` | 保留 | v3.1 |
+| `handMode` | 布尔值：手写风格，`false` = 普通文字 | `true` | 恢复（存入默认值） | v3.9 |
 
-没有 `push` 这一行表示**开启**：服务器端的每个筛选都问“不是 `false`”，从不问“是 `true`”。`tz` 在个人资料里设置，`push` 在设置里设置。`GET /api/settings` 的返回按这个顺序列出七个键。
+没有 `push` 这一行表示**开启**：服务器端的每个筛选都问“不是 `false`”，从不问“是 `true`”。`tz` 在个人资料里设置，`push` 在设置里设置。*(v3.9)* `handMode` 不需要新的 schema。v3.8 及以前，风格由每个浏览器自己保存；以前用过这个浏览器的每个用户，在更新后第一次登录或启动时，账户还没有这一行的话，就把浏览器里的选择写进去。**恢复默认设置** 会写入 `theme`、`uiLang` 和 `handMode` 的默认值，并删除 `autoAdvance` 和 `answerFx` 的行。v3.8 会忽略 `handMode` 这一行。`GET /api/settings` 的返回按这个顺序列出八个键。
 
 ### 4.15 `meta` 和 `system_settings` 的键
 - **`meta`** 里是数据库层面的标记，只在值变化时才写，所以闲置的文件保持字节不变：`schema`（schema 编号）、`legacy_migrated`、`users_known` 和 `banks_known`（第 6.6 节），以及从 v3.1 起的 `app_version`（推送已经通知过的最高版本）、`push_imports_seen` 和 `push_banks_seen`（已经通知过的最大 `imports.id` 和 `banks.id`）。
 - **`system_settings`** 里是全站开关：`activity.retention_days`（默认 90，7 到 3650）、`activity.user_visits`（`0` 或 `1`，默认 `0`）、`users.signin_info`（`0` 或 `1`，默认 `0`：那只眼睛）、`push.enabled`（`0` 或 `1`，默认 `1`：通知功能；v3.1）、`push.required`（`0` 或 `1`，默认 `0`：对普通用户强制开启通知，只在 `push.enabled` 开启时有效，随它一起关闭；v3.1；不改表结构）`push.kind.<kind>.enabled`（`0` 或 `1`，默认 `1`）和 `push.kind.<kind>.window`（`H-H`，用户时区的整点 `from`-`to`，`from` 0-23、`to` 1-24、不能相同、`from` > `to` 表示跨过午夜；`remind` 默认 `8-24`，`bank`、`grant`、`version` 默认 `0-24`；v3.2；不改表结构），对应这四类（测试从不存储：始终开启、全天发送），以及 `geo.source`（`cloudflare`，默认；或 `api`）。`updated_by` 是只用于审计的用户 id，没有外键。
 
 ### 4.16 删除的顺序（先删子行）
-除了 `bank_figures` 的那一个（第 3.6 节），每个外键都是 `ON DELETE NO ACTION`，所以每次删除都在一个事务里，先删子行再删父行：
+除了 `bank_figures` 和 `study_days` 的那两个（第 3.6 节），每个外键都是 `ON DELETE NO ACTION`，所以每次删除都在一个事务里，先删子行再删父行：
 
 | 操作 | 顺序 |
 |---|---|
-| 删除用户 | `user_banks`，然后是该用户的推送行（他订阅的发件箱、订阅、`saved_sessions`）、`sessions`、`devices`、学习行（`attempt_items`、`attempts`）、`user_stats`、`user_settings`，最后是用户 |
+| 删除用户 | `user_banks`，然后是该用户的推送行（他订阅的发件箱、订阅、`saved_sessions`）、`sessions`、`devices`、学习行（`attempt_items`、`attempts`）、`user_stats`、`study_days`、`user_settings`，最后是用户 |
 | 让一台设备退出 | 这台设备的 `sessions`，它的推送订阅（先删发件箱），然后设置 `signed_out_at` |
 | 让一个用户的所有设备退出 | 该用户的 `sessions`，然后对每台设备：它的推送订阅（先删发件箱）和 `signed_out_at` |
 | 删除设备（30 天没用且没有会话） | 它的推送订阅（先删发件箱）、把它的 `saved_sessions` 行的 `device_id` 和 `remind_at` 设为 NULL（v3.7 及以前是删掉这些行）、`devices` 这一行 |
@@ -570,7 +583,7 @@ sha1( 工作表名 + "\n" + 去空白(题干)[:300] + "|" + 去空白(第一个�
 - **管理员**能看到并管理所有题库。
 - **普通用户**正好能看到 `user_banks` 里为他列出的题库（管理员为他勾选的已有题库）。`users.new_banks = 1`（**包括以后导入的题库**）只会添加行：每当新建一个题库（任何人作为新题库导入，或者命令行 `import` 创建旧题库），每个带这个标记的用户都会在同一个事务里得到这个题库的一行。它从不添加已有的题库，取消勾选一个题库也只删掉那一行。新用户一开始没有任何行，标记也是关的。迁移到 v4 时已经存在的每个用户，都得到了每个已有题库的一行和这个标记，所以升级时没有人失去题库。
 - **可管理题库的用户**（`users.can_manage_banks = 1`）在拥有这个权限期间，还能看到自己拥有的题库（`banks.owner_id`），也只能更新和删除这些题库。作为新题库导入的题库属于导入它的用户；v0.7 之前的题库，以及没有登录用户时新建的题库（命令行的 `import`），属于第一个管理员。
-- 删除用户会删除他的会话、设备（连同推送订阅和暂存会话的标记）、学习记录（含详情）、统计、设置和 `user_banks` 行；他拥有的题库转到删除他的那位管理员名下。他的 AI 对话和记忆在 AI 数据库里：AI 服务会在下一次对账时删除它们（第 8.3 节）。
+- 删除用户会删除他的会话、设备（连同推送订阅和暂存会话的标记）、学习记录（含详情）、统计、学习日、设置和 `user_banks` 行；他拥有的题库转到删除他的那位管理员名下。他的 AI 对话和记忆在 AI 数据库里：AI 服务会在下一次对账时删除它们（第 8.3 节）。
 
 ### 4.18 图片（v3.7）
 `bank_figures` 保存题目和解析的图片，和工作簿里的完全一样。`questions.data` 写明每道题用哪几张（第 4.7 节），`GET /api/figure` 负责发送图片（[api.md](api.md) 第 4 节）。
@@ -639,10 +652,10 @@ docker compose start
 
 ## 6. schema 迁移和回退
 
-`meta.schema` 表示一个数据库是哪个 schema（v0.4 及以前是 `1`，v0.5 是 `2`，v0.6 是 `3`，v0.7 和 v0.7.5 是 `4`，v0.8 是 `5`，从 v0.9 起是 `6`，v1.1 是 `7`，v1.3 是 `8`，v1.4 是 `9`，v1.6 是 `10`，v2.0 是 `11`，v2.6 是 `12`，v3.1 是 `13`，v3.7 是 `14`，v3.8 是 `15`；见第 6.12 到 6.25 节）。一个版本打开 schema 更旧的数据库时，会一次性把它升级到自己的 schema：
+`meta.schema` 表示一个数据库是哪个 schema（v0.4 及以前是 `1`，v0.5 是 `2`，v0.6 是 `3`，v0.7 和 v0.7.5 是 `4`，v0.8 是 `5`，从 v0.9 起是 `6`，v1.1 是 `7`，v1.3 是 `8`，v1.4 是 `9`，v1.6 是 `10`，v2.0 是 `11`，v2.6 是 `12`，v3.1 是 `13`，v3.7 是 `14`，v3.8 是 `15`，v3.9 是 `16`；见第 6.12 到 6.27 节）。一个版本打开 schema 更旧的数据库时，会一次性把它升级到自己的 schema：
 
 1. **备份。** 如果数据库里有任何数据，就用 SQLite 的 `VACUUM INTO` 往 `xexam.db` 旁边的 `backups/xexam-schema<N>-<YYYYmmdd-HHMMSS>.db` 写一份一致的副本，`<N>` 是这次启动之前文件的 schema（已有的文件永远不会被覆盖，而是依次加上 `-2`、`-3`……）。即使后面有好几步，也总是只写**一份**备份。副本是一个独立的、旧 schema 的文件；当时还在 `-wal` 文件里的修改也包含在内。*（v3.8）* 副本先写成 `….db.unfinished`，写完整并且落到磁盘上之后才改名，所以中途停止或断电，绝不会留下一个看起来像备份的文件；这样的残留由下一次升级删掉。升级之后有不止一份副本时，日志会写出它们占多少空间：`<n> copies of older versions use <size> MB in <dir>; you can delete the ones you no longer need.`。`VACUUM INTO` 写的是一个完整的文件，所以升级之前请**留出大约和数据库一样大的可用磁盘空间**（升到 schema 11 还要重建表，要**大约两倍**，6.17）；副本不会随时间清理（只有再次失败的升级重复写出的那一份会被删掉，6.17），而且它会保留你以后删除的东西（记录、题库、用户），所以在这有关系时请自己删掉旧副本。**副本写不出来时**（磁盘满、没有权限），程序拒绝启动，什么都不改；日志里写明原因。
-2. **迁移**，在**一个** `BEGIN IMMEDIATE` 事务里完成：从旧 schema 到当前 schema 的每一步（6.1、6.4、6.5、6.8、6.10、6.12 到 6.25，以及预发布版 v4 数据库的转换），然后设置 `meta.schema`。
+2. **迁移**，在**一个** `BEGIN IMMEDIATE` 事务里完成：从旧 schema 到当前 schema 的每一步（6.1、6.4、6.5、6.8、6.10、6.12 到 6.27，以及预发布版 v4 数据库的转换），然后设置 `meta.schema`。
 3. **日志模式。** 这之后，后端才把文件切换到 WAL（第 2.1 节）。
 
 **这需要时间。** 写副本和迁移都在后端开始响应之前进行。数据库很大、磁盘又慢时，可能要几分钟；从 v3.8 起，容器的健康检查为此留出 10 分钟（见 [deployment.md](deployment.md) 第 7 节）。
@@ -699,7 +712,8 @@ v2 的文件仍然可以被 v0.4 和旧的 Python 版打开：新的列都可以
 
 - **旧版本重新建出的旧表**（schema 11 或更新）：v1.9 的后端每次打开都会执行 v1 的 `SCHEMA`，所以回退之后会重新建出一张空的 `stats` 表。空的 `stats` 或 `settings` 会再次删掉；里面有行的就保留，日志里有 `Warning: the legacy table <t> was re-created by an older version and holds <n> rows; it was kept.`。
 - **`users.uid` 上的唯一索引**：如果缺 `idx_users_uid`（因为有重复而跳过了，6.17），并且已经没有重复的标记，就把它建出来。
-- **缺少的索引**：schema 13 或更新的文件缺 6.21 里的某个额外索引时，会补上（v3.1）。schema 15 的文件缺 6.25 里的某个新索引时，这几个索引会全部重新建立（v3.8）。*(v3.4)* 文件缺 schema 8 里 `activity_log` 的四个非唯一索引（`idx_activity_ts`、`idx_activity_user`、`idx_activity_action`、`idx_activity_prune`）中的任何一个时，会补上，SQL 文本和新建的数据库相同。v8 这一步只执行一次，之后的步骤也不重建这张表，所以由 v1.3 发布前的构建升到 schema 8 的数据库从来没有 `idx_activity_prune`；从 v3.1.1 到 v3.3，活动日志的保留清理在 `INDEXED BY` 里指定了这个索引，于是因 `no such index` 失败，50 万行的上限和被拒绝登录记录的删除都没有运行。补索引失败时写一条警告，启动照常继续；没有这个索引时保留清理也会运行，只是慢一些。schema 不变，不写备份副本，索引齐全的文件不会被写入。
+- **缺少的索引**：schema 13 或更新的文件缺 6.21 里的某个额外索引时，会补上（v3.1）。schema 15 或更新的文件缺 6.25 里的某个新索引时，这几个索引会全部重新建立（v3.8）。*(v3.4)* 文件缺 schema 8 里 `activity_log` 的四个非唯一索引（`idx_activity_ts`、`idx_activity_user`、`idx_activity_action`、`idx_activity_prune`）中的任何一个时，会补上，SQL 文本和新建的数据库相同。v8 这一步只执行一次，之后的步骤也不重建这张表，所以由 v1.3 发布前的构建升到 schema 8 的数据库从来没有 `idx_activity_prune`；从 v3.1.1 到 v3.3，活动日志的保留清理在 `INDEXED BY` 里指定了这个索引，于是因 `no such index` 失败，50 万行的上限和被拒绝登录记录的删除都没有运行。补索引失败时写一条警告，启动照常继续；没有这个索引时保留清理也会运行，只是慢一些。schema 不变，不写备份副本，索引齐全的文件不会被写入。
+- **学习日**（schema 16，v3.9）：某一天计入的记录数比那天实际有的记录少时（回退之后由旧版本保存的记录），根据那天的记录重新统计；任何数字都不会变小。
 - 每次启动不做完整的 `foreign_key_check`：强制外键已经防止出现新的孤儿，而记录越多这个检查越费时间。已是最新的文件不会被写入。
 
 然后下架旧格式的题（第 4.2 节）。
@@ -845,7 +859,7 @@ v2.5 的后端能原样打开 schema 12 的文件：它把更新的 schema 当�
 
 不改动任何一行：每个题库的 `category_id` 是 NULL、`sort` 是 0，每个会话的 `device_id` 是 NULL。以后每次打开 schema 13 的文件，启动检查都会把被 v1.9 程序重新建出来的 `idx_questions_sheet` 再删掉一次；已经是最新的文件保持字节不变（有测试）。日志行是 `system.migrate`，内容 `{"from": 12, "to": 13}`（一行，用存储层时钟的时间写入，只在文件里有数据时才写；从更旧的 schema 升级时也是 `"to": 13`），日志里会写 `Upgraded the database to schema 13. A copy of the previous version was saved first: <路径> …`。和每次升级一样，它在一个事务里执行；出了意外，文件会停在 schema 12，备份已经写好。新的设置键 `push` 和 `tz` 以及 `meta` 的标记不需要迁移（第 4.14、4.15 节）。
 
-测试：`backend/tests/v31_migrate.rs`（全新的 schema 13 文件和从 schema 12 升上来的文件，连存储的 SQL 都相同；备份和日志行；第二次打开字节不变；更新的 schema 编号的文件原样打开；被删除的索引再次被删除；按 sheet 查询的执行计划；第 4.16 节的删除顺序）、`backend/tests/db_golden.rs`（schema 对象的清单，从 schema 15 起是 69 个）、`backend/tests/v33_db.rs`（v3.3：查询计划把 `idx_questions_bank_of` 当覆盖索引使用；没有它的 13 文件下次打开时补上；排行缓存跟随每次写入；`PRAGMA cache_size`）、`backend/tests/v34_activity_heal.rs`（v3.4：缺 `idx_activity_prune` 的 schema 13 文件补回索引并且保留清理能运行；每个补上的索引单独缺失时都能补回；缺索引时保留清理照样运行；最新的文件不会被写入；补索引的清单和 schema 8 的脚本一致）、`backend/tests/v20_db.rs`（所有更旧的 schema 都升到当前版本，从 schema 14 起是 18 个外键）和 `tests/integration/migrate_check.py`（CI 里，从每一种旧形态升级）。
+测试：`backend/tests/v31_migrate.rs`（全新的 schema 13 文件和从 schema 12 升上来的文件，连存储的 SQL 都相同；备份和日志行；第二次打开字节不变；更新的 schema 编号的文件原样打开；被删除的索引再次被删除；按 sheet 查询的执行计划；第 4.16 节的删除顺序）、`backend/tests/db_golden.rs`（schema 对象的清单，从 schema 16 起是 70 个）、`backend/tests/v33_db.rs`（v3.3：查询计划把 `idx_questions_bank_of` 当覆盖索引使用；没有它的 13 文件下次打开时补上；排行缓存跟随每次写入；`PRAGMA cache_size`）、`backend/tests/v34_activity_heal.rs`（v3.4：缺 `idx_activity_prune` 的 schema 13 文件补回索引并且保留清理能运行；每个补上的索引单独缺失时都能补回；缺索引时保留清理照样运行；最新的文件不会被写入；补索引的清单和 schema 8 的脚本一致）、`backend/tests/v20_db.rs`（所有更旧的 schema 都升到当前版本，从 schema 16 起是 19 个外键）和 `tests/integration/migrate_check.py`（CI 里，从每一种旧形态升级）。
 
 ### 6.22 回到 v3.0
 
@@ -896,6 +910,20 @@ v3.8 的后端第一次启动时，先写一份备份副本 `backups/xexam-schem
 **AI 数据库要做两件事中的一件**，因为 v3.7 的 ai-service 不接受 schema 12：恢复它的副本，或者把新加的那一列去掉（第 8.2l 节）。两种做法都写在 [migration.md](migration.md) 里。
 
 恢复 `backups/xexam-schema14-….db` 也可以，会回到升级前的状态，但之后写入的一切都会丢掉。
+
+### 6.27 Schema v16（v3.9）
+
+v3.9 的后端第一次启动时，先写一份备份副本 `backups/xexam-schema15-<日期时间>.db`，然后把主数据库从 schema 15 升到 **schema 16**，只做一次（没有数据的文件不写备份；从更旧的 schema 升级时，只有那个旧 schema 的一份备份，前面的各步先在同一个事务里执行）。这一步新增表 `study_days`，每个用户每天一行，并根据已有的学习记录填好。保存的每条记录在它时间所在的那一天计入一次；记录不再保留时，这一行仍然留着。日志行 `system.migrate` 写 `{"from": 15, "to": 16}`，日志里写 `Upgraded the database to schema 16. A copy of the previous version was saved first: <path> …`。
+
+记录在升级之前就已经删除的日子找不回来。
+
+测试：`backend/tests/v39_days.rs`（填好的日子；升级来的文件与全新文件相同；v3.8 的程序怎样处理这个文件；保存；删除；删除题库或工作表；回答里带哪些日子）、`backend/tests/db_golden.rs`、`backend/tests/v20_db.rs` 和 `tests/integration/migrate_check.py`。
+
+### 6.28 回到 v3.8
+
+v3.8 的后端会原样打开 schema 16 的文件，忽略这张表，所以**不需要恢复数据**。它保存的记录所在的日子，在下次启动 v3.9 时补上。用 v3.8 把全部记录连同统计一起删除时，学习日不会清空。
+
+恢复 `backups/xexam-schema15-….db` 也可以，会回到升级前的状态，但之后写入的一切都会丢掉。
 
 ## 7. 旧的 `progress.json`
 
@@ -1440,19 +1468,19 @@ docker compose start
 
 ## 9. 两个数据库的表结构图（v3.1）
 
-一份阅读指南：有哪些表、每张表做什么、它们怎么关联。这里描述的是 schema 15 的主数据库和 schema 12 的 AI 数据库；表名和列名与存储的完全一致。第 3 节和第 8.2 节画出每一列，这一节只在一页上画每个数据库的关系。这里的任何内容都不会改变任何表。
+一份阅读指南：有哪些表、每张表做什么、它们怎么关联。这里描述的是 schema 16 的主数据库和 schema 12 的 AI 数据库；表名和列名与存储的完全一致。第 3 节和第 8.2 节画出每一列，这一节只在一页上画每个数据库的关系。这里的任何内容都不会改变任何表。
 
 ### 9.1 主数据库 `xexam.db`（backend）
 
 | 区域 | 表 | 说明 |
 |---|---|---|
 | 题库 | `bank_categories`（v3.1）、`banks`、`questions`、`imports`、`bank_figures`（v3.7） | 一个题库就是一个导入的工作簿；从工作簿里消失的题目是下架（`active = 0`），不是删除；一个题库最多属于一个分类 |
-| 学习记录和错题本 | `attempts`、`attempt_items`、`user_stats`、`saved_sessions`（v3.1） | `attempts` 就是应用里说的学习记录（考试或练习）；`saved_sessions` 保存没做完的会话（v3.8 起连同答案） |
+| 学习记录和错题本 | `attempts`、`attempt_items`、`user_stats`、`study_days`（v3.9）、`saved_sessions`（v3.1） | `attempts` 就是应用里说的学习记录（考试或练习）；`saved_sessions` 保存没做完的会话（v3.8 起连同答案） |
 | 用户和权限 | `users`、`sessions`、`devices`（v3.1）、`user_banks`、`user_settings` | 会话属于设备，设备属于用户 |
 | 通知 | `push_subscriptions`、`push_outbox`（v3.1） | users → devices → 订阅 → 发件箱 |
 | 系统 | `meta`、`system_settings`、`activity_log` | |
 
-从 schema 11 起主数据库声明了外键，除了 `bank_figures` 的那一个（`CASCADE`，第 3.6 节）全部是 `ON DELETE NO ACTION`，用实线表示（会留下子行的删除会失败；代码照旧先删子行：第 4.16 节）。虚线是故意不加外键的关系（见 `attempt_items`、`user_stats`、`system_settings`、`activity_log` 和 `saved_sessions` 的说明）。每张表的每一列在第 3 节。
+从 schema 11 起主数据库声明了外键，除了 `bank_figures` 和 `study_days` 的那两个（`CASCADE`，第 3.6 节）全部是 `ON DELETE NO ACTION`，用实线表示（会留下子行的删除会失败；代码照旧先删子行：第 4.16 节）。虚线是故意不加外键的关系（见 `attempt_items`、`user_stats`、`system_settings`、`activity_log` 和 `saved_sessions` 的说明）。每张表的每一列在第 3 节。
 
 ```mermaid
 erDiagram
@@ -1463,6 +1491,7 @@ erDiagram
   push_subscriptions ||--o{ push_outbox : "subscription_id"
   users |o--o{ attempts : "user_id"
   users ||--o{ user_stats : "user_id"
+  users ||--o{ study_days : "user_id"
   users ||--o{ user_settings : "user_id"
   users ||--o{ user_banks : "user_id"
   users ||--o{ saved_sessions : "user_id"
@@ -1492,6 +1521,7 @@ erDiagram
 | `attempts` | 学习记录：每次考试或练习一行 | PK `id`；`user_id` → `users`（NULL = 还没人认领的旧记录） | `sheets` 和 `banks` 故意是 JSON 快照；`mode` 没有 `CHECK`（旧记录里可能是任意 JSON） |
 | `attempt_items` | 记录里每道题的作答 | PK `(attempt_id, seq)`；`attempt_id` → `attempts`；`question_id` → `questions`（软关联，**没有外键**） | 记录可能比题目活得更久，遗留题库用的是不分题库的 id |
 | `user_stats` | 每个用户每道题的作答、答对、答错、连对次数（错题本） | PK `(user_id, question_id)`；`user_id` → `users`；`question_id` 是软关联，**没有外键** | 从 schema 11 起有 `idx_user_stats_question`（删题库时按题目查行）；从 schema 15 起有 `idx_user_stats_totals`（每个用户的合计） |
+| `study_days` | 每个用户每天：记录数、答过的题数、答对的题数（v3.9） | PK `(user_id, day)`；`user_id` → `users`，`ON DELETE CASCADE` | `WITHOUT ROWID`；行比它们的记录留得更久 |
 | `saved_sessions` | 用户的一场没做完的练习或考试，连同答案，所有设备共用，以及它的提醒计划；已结束的作为墓碑再留 60 天（v3.1；状态从 v3.8 起） | PK `(user_id, session_key)`；`user_id` 指向 `users`；`device_id` 指向 `devices`（可为 NULL） | `session_key` 是之后 `attempts.session_key` 得到的 key：软引用，没有外键 |
 | `users` | 账号、角色、权限、AI+ 开关、身份戳 `uid`、显示名、最近登录和最近活动（IP、所在地、User-Agent） | PK `id`；`username` 唯一，忽略大小写 | 账号数据和登录遥测混在一起；`uid` 在非空值里唯一（`idx_users_uid`），`display_name` 在已设置的名字里唯一（`idx_users_display_name`） |
 | `sessions` | 登录会话 | PK `token_hash`；`user_id` 指向 `users`；`device_id` 指向 `devices`（可为 NULL，v3.1） | 时间是 Unix 秒；`device_id` 为 NULL = v3.1 之前创建，在下次请求时关联 |
@@ -1580,8 +1610,9 @@ erDiagram
 - 时间一律 `*_at INTEGER`（unix 秒，UTC）；布尔一律 `INTEGER NOT NULL DEFAULT x CHECK (col IN (0, 1))`；枚举一律带 `CHECK`。
 - 指向本库的 id 一律 `*_id` 并加外键、写明 `ON DELETE`；不加外键时在注释里写理由。
 - 新的 `updated_by` 用用户 id；语言代码用 `en`、`zh-CN`、`ja`。
-- 主数据库的外键一律明确写成 `ON DELETE NO ACTION`：先删子行才能删父行（不用 `CASCADE`，也不用 `SET NULL`；唯一的例外是 `bank_figures`，见第 3.6 节）。AI 数据库按 9.2 所列使用 `CASCADE` 和 `SET NULL`。
+- 主数据库的外键一律明确写成 `ON DELETE NO ACTION`：先删子行才能删父行（不用 `CASCADE`，也不用 `SET NULL`；例外只有 `bank_figures` 和 `study_days` 这两个，见第 3.6 节）。AI 数据库按 9.2 所列使用 `CASCADE` 和 `SET NULL`。
 - 已有的名字和主数据库较老的文本时间列保持不变。
 - **有意保留的不一致**（只做了记录，v2.0 没有改）：主数据库的时间存成文本（`YYYY-MM-DD HH:MM:SS`），AI 数据库存 unix 秒；`updated_by` 在 `system_settings` 里是用户 id，在 AI 数据库里是用户名（TEXT）；`study_shared.lang` 用 `zh`，`messages.lang` 用 `zh-CN`；有些名字是历史遗留（`attempts` 在程序里叫学习记录，`legacy_ids`，`banks.filename`）。
 - schema 13 的新表遵守同样的规则：每个时间列都是 `INTEGER` 的 Unix 秒，每个布尔值都有 `CHECK (… IN (0, 1))`，每个枚举都有 `CHECK`，每个外键都明确写成 `ON DELETE NO ACTION`。
 - `bank_figures`（schema 14）的时间和 `questions`、`imports` 一样存成文本，也没有 `CHECK`：只有导入会写它，后端也只发送三种固定的图片格式。
+- `study_days`（schema 16）的日期存成文本（`YYYY-MM-DD`），即 `attempts.at` 的前十个字符；`CHECK` 限定日期的格式和每个数字的范围。

@@ -11,6 +11,9 @@
 //   · openAiPanel(args)      from the AI 提示 / AI 解析 / AI 解析 buttons;
 //   · reanchorAiPanel()      from main.ts right after every redraw: moves the panel into the new dock, follows a question change;
 //   · closeAiPanel(), clearAiPanelData(), forgetStudyChats()
+// v3.9: while the first words are awaited a pencil writes in the body (hand-written look) and the footer holds only Stop; and the AI 解析 of a
+// practice question that is not checked yet starts with a note ("the analysis gives the answer away"): nothing is asked and
+// no saved analysis is shown until the reader says so, once per practice.
 import { t } from '../i18n/index.ts';
 import { entryView, emptyEntry, CALL_LIMIT, type AnswerKey, type EntryView } from '../domain/ai-study.ts';
 import { createRunner, type Runner, type RunSpec } from '../domain/ai-run.ts';
@@ -24,7 +27,7 @@ import type { BadgeState } from '../domain/badge-state.ts';
 import '../styles/ai-md.css';
 import '../styles/ai-panel.css';
 import { callBlock, noteCallBlock, onCallBlockChange, recheckCallBlock } from '../state/ai.ts';
-import { onClearUserData } from '../state/store.ts';
+import { S, onClearUserData } from '../state/store.ts';
 import { copyText } from '../utils/clipboard.ts';
 import { h, scrollToY } from '../utils/dom.ts';
 import { BAR_MQ, PHONE_MQ, TOUCH_MQ, matches } from '../utils/media.ts';
@@ -34,7 +37,9 @@ import { fillMarkdown } from './ai-render.ts';
 import { miniIcon, type MiniIcon } from './mini-icons.ts';
 import { withReason } from './icon-button.ts';
 import { holdTip } from './tooltip.ts';
-import { announce, focusOpener, noteIsAlert, noteText, phaseKey, truncatedText, replaceKeepingFocus, stateText, type StudyUiDeps } from './ai-study-ui.ts';
+import { handMode } from './hand-mode.ts';
+import { pencilPage, pencilTail, setPencilText } from './writing-pencil.ts';
+import { announce, focusOpener, noteIsAlert, noteText, phaseKey, truncatedText, replaceKeepingFocus, stateText, waitText, type StudyUiDeps } from './ai-study-ui.ts';
 
 /** What the page hands over when a button is clicked */
 export interface PanelOpenArgs {
@@ -109,6 +114,14 @@ const stopFollow = (): void => {
   follow = null;
 };
 
+/** The practices (`PanelOpenArgs.sessionPrefix`) whose reader chose "show the analysis" on a question not checked yet */
+const uncovered = new Set<string>();
+/** The analysis gives the answer away: a question of the running practice that is not checked yet gets the cover note first */
+const isCovered = (a: PanelOpenArgs | null): boolean => {
+  if (!a || a.kind !== 'explain' || a.source !== 'practice' || uncovered.has(a.sessionPrefix)) return false;
+  return S.session?.kind === 'practice' && !S.session.checked.has(a.qid);
+};
+
 const nowSec = (): number => Math.floor(Date.now() / 1000);
 const viewFor = (a: PanelOpenArgs | null): EntryView =>
   entryView((a && runner?.entry(a.cacheKey)) || emptyEntry(), replyLang(deps ? deps.uiLang() : 'en'), nowSec(), a?.answerKey() ?? null);
@@ -133,6 +146,8 @@ function resetView(): void {
   bodyKey = '';
   noteActsSig = '';
   actsSig = '';
+  // The next text is another answer: neither the pencil of this one nor its height
+  ui.body?.classList.remove('wp-on', 'wp-off', 'aip-written');
 }
 
 // ---------------------------------------------------------------- install / open / close
@@ -179,9 +194,12 @@ export function openAiPanel(args: PanelOpenArgs): void {
   fillStubs();
   markOpeners();
   if (plan.switchTo) deps.refreshAi(false);
-  if (plan.action === 'open') void runner.open(args.cacheKey, args.spec);
+  const covered = isCovered(cur);
+  // Under the cover note only a saved analysis is looked up (it shows once the question is checked); nothing is asked
+  if (plan.action === 'open' && !covered) void runner.open(args.cacheKey, args.spec);
   else void runner.peek(args.cacheKey, args.spec);
   paint();
+  if (covered && sr) sr.textContent = t('aiplus.cover.text');
   if (plan.scroll) afterPress(args.byKeyboard, stubFocus);
 }
 
@@ -207,6 +225,7 @@ export function closeAiPanel(returnFocus: boolean): void {
 /** Sign-out / another user: aborts streams, stops polling, forgets every answer, closes the panel */
 export function clearAiPanelData(): void {
   closeAiPanel(false);
+  uncovered.clear();
   runner?.clearAll();
 }
 
@@ -238,6 +257,8 @@ export function reanchorAiPanel(): void {
         if (next) cur = next;
         if (plan.change === 'follow') {
           resetView();
+          // v3.9: the analysis of the last question was open: the next one starts with a closed panel, not with the note
+          if (isCovered(cur)) collapsed = true;
           if (plan.peek && cur) void runner.peek(cur.cacheKey, cur.spec);
         }
       }
@@ -310,7 +331,7 @@ function refreshStubs(key: string): void {
     const el = stub.querySelector<HTMLElement>('.aip-head-state');
     const dot = stub.querySelector<HTMLElement>('.aip-dot');
     const v = viewForKey(key);
-    if (el) el.textContent = v ? stateText(v) : '';
+    if (el) el.textContent = v ? stateLine(v) : '';
     if (dot) dot.hidden = !(v && (v.phase === 'requesting' || v.phase === 'streaming'));
   }
 }
@@ -328,7 +349,7 @@ function buildStub(dock: AipDockEl, args: PanelOpenArgs): HTMLElement {
   const busy = v != null && (v.phase === 'requesting' || v.phase === 'streaming');
   const head = h('div', { class: 'aip-panel-head', onclick: (e: MouseEvent) => { if (!onButton(e)) onChevron(fresh()); } },
     badge(),
-    h('span', { class: 'aip-head-state' }, v ? stateText(v) : ''),
+    h('span', { class: 'aip-head-state' }, v ? stateLine(v) : ''),
     h('span', { class: 'aip-dot', 'aria-hidden': 'true', hidden: !busy }),
     askButton(fresh).el,
     chevButton(true, () => onChevron(fresh())));
@@ -448,7 +469,7 @@ function onChevron(target: PanelOpenArgs | null): void {
 function markOpeners(): void {
   const shown = cur != null && !collapsed ? pairOf(cur) : null;
   // The pressed look only when this question's answer exists or is being asked: a panel that followed to a never-asked question shows none
-  const asked = shown != null && !isNotAsked(viewOf());
+  const asked = shown != null && !isCovered(cur) && !isNotAsked(viewOf());
   for (const el of document.querySelectorAll<HTMLElement>(OPENER)) {
     const on = shown != null && el.getAttribute('data-aip-pair') === shown;
     el.setAttribute('aria-expanded', String(on));
@@ -533,7 +554,9 @@ function paint(): void {
     ui.ask.setAttribute('data-focus', cur.anchorKey);
   }
 
-  const v = cur ? viewOf() : null;
+  const covered = isCovered(cur);
+  const v = cur && !covered ? viewOf() : null;
+  const busy = v != null && isBusy(v);
   markOpeners();
   const title = cur ? t(popTitleKey(cur.kind, cur.source), { n: cur.no }) : t('aiplus.panel.idleTitle');
   // The visible title is the kind plus a number span, which hides on phones (the top row already shows the position)
@@ -547,7 +570,8 @@ function paint(): void {
   ui.title.classList.toggle('sr-only', card);
   ui.body.setAttribute('aria-label', title);
   ui.body.setAttribute('aria-busy', String(!!v && (v.phase === 'streaming' || v.phase === 'requesting')));
-  ui.state.textContent = v ? stateText(v) : '';
+  // The pencil in the open body says that an answer is being written; the closed bar, and the system look, say it in words
+  ui.state.textContent = v && (collapsed || !busy || !handMode()) ? stateLine(v) : '';
   ui.dot.hidden = !(v && (v.phase === 'requesting' || v.phase === 'streaming'));
 
   paintNote(v);
@@ -608,20 +632,42 @@ function paintBody(v: EntryView | null): void {
     bodyKey = key;
     body.replaceChildren(node);
   };
+  const writing = v != null && v.phase === 'streaming' && v.waiting !== true && v.text.trim() !== '';
+  pencilTail(body, writing);
+  // It was written before the reader's eyes: it keeps the height of the pencil's page (ai-panel.css)
+  if (writing) body.classList.add('aip-written');
+  body.classList.toggle('aip-covered', cur != null && !v);
+  if (cur && !v) {
+    // no height and no scrolling of its own: the note is the whole body
+    set(`cover|${deps.uiLang()}|${hintOpener() ? 'hint' : ''}`, coverNote());
+    body.classList.remove('aip-wait');
+    body.removeAttribute('data-wait');
+    return;
+  }
   if (!cur || !v) {
     set('empty', h('p', { class: 'aip-panel-empty' }, t('aiplus.panel.empty')));
     body.classList.remove('aip-wait');
     body.removeAttribute('data-wait');
     return;
   }
-  const busy = v.phase === 'loading' || v.phase === 'requesting' || v.phase === 'streaming';
   const notAsked = isNotAsked(v);
   if (notAsked) {
-    set(`notAsked|${labelOf(cur)}`, h('p', { class: 'aip-panel-empty' }, t('aiplus.panel.notAsked', { label: labelOf(cur) })));
-  } else if (v.text.trim() === '' && busy) {
-    // Asked, nothing written yet (a reasoning model may think for a while): say so in the panel, not only in the head
-    const line = stateText(v);
-    set(`pending|${line}`, h('p', { class: 'aip-pending' }, miniIcon('refresh', 'aip-ami'), line));
+    // v3.9: with the button that asks: on a phone the one in the bar is only a small picture
+    const usable = cur.dock !== 'practice' || document.querySelector<AipOpenerEl>(`[data-focus="${cur.anchorKey}"]`)?.__aipArgs?.() != null;
+    set(`notAsked|${cur.kind}|${labelOf(cur)}|${usable}`, h('div', { class: 'aip-idle' },
+      h('p', { class: 'aip-panel-empty' }, t('aiplus.panel.notAsked', { label: labelOf(cur) })),
+      usable ? h('button', {
+        class: 'btn aip-idle-btn', type: 'button', 'data-idle': 'ask',
+        onclick: (e: MouseEvent) => {
+          if (!cur) return;
+          openAiPanel({ ...cur, byKeyboard: e.detail === 0 });
+          if (!document.activeElement || document.activeElement === document.body) ui.title?.focus({ preventScroll: true });
+        },
+      }, miniIcon('sparkle', 'aip-mi'), t('aiplus.panel.ask', { label: labelOf(cur) })) : null));
+  } else if (awaited(v)) {
+    // Asked, nothing written yet (a reasoning model may think for a while): the pencil writes on an empty page (system look: a turning icon)
+    const line = waitText(v), key = handMode() ? 'pending' : 'pending plain';
+    if (bodyKey !== key || !setPencilText(body, line)) set(key, pencilPage(line));
   } else if (v.text !== lastText || bodyKey !== 'text') {
     bodyKey = 'text';
     lastText = v.text;
@@ -638,12 +684,43 @@ function paintBody(v: EntryView | null): void {
   else body.removeAttribute('data-wait');
 }
 
+/** Something is on its way: the saved answer is read, or a new one is asked for or written */
+const isBusy = (v: EntryView): boolean => v.phase === 'loading' || v.phase === 'requesting' || v.phase === 'streaming';
+/** ... and there is no word to read yet */
+const awaited = (v: EntryView): boolean => v.text.trim() === '' && isBusy(v);
+/** The state in the head of an open or closed panel: before the first word it says what the page of the pencil says */
+const stateLine = (v: EntryView): string => (awaited(v) ? waitText(v) : stateText(v));
+
+/** The practice bar's AI 提示 button while it can be used (null: the hint is switched off) */
+const hintOpener = (): AipOpenerEl | null => document.querySelector<AipOpenerEl>('.aip-bar-btn[data-slot="hint"][data-aip-opener]');
+
+/** The note that stands before the analysis of a question not checked yet: the hint instead, or the analysis all the same */
+function coverNote(): HTMLElement {
+  const go = (e: MouseEvent, args: PanelOpenArgs | null | undefined): void => {
+    if (!args) return;
+    openAiPanel({ ...args, byKeyboard: e.detail === 0 });
+    // The pressed button is gone with the note
+    if (!document.activeElement || document.activeElement === document.body) ui.title?.focus({ preventScroll: true });
+  };
+  return h('div', { class: 'aip-cover' },
+    h('p', { class: 'aip-cover-t' }, t('aiplus.cover.text')),
+    h('div', { class: 'aip-cover-acts' },
+      hintOpener() ? h('button', { class: 'btn', type: 'button', 'data-cover': 'hint', onclick: (e: MouseEvent) => go(e, hintOpener()?.__aipArgs?.()) }, t('aiplus.cover.hint')) : null,
+      h('button', {
+        class: 'btn', type: 'button', 'data-cover': 'show',
+        onclick: (e: MouseEvent) => {
+          if (cur) uncovered.add(cur.sessionPrefix);
+          go(e, cur);
+        },
+      }, t('aiplus.cover.show'))));
+}
+
 /** A footer slot: icon + label (`span.lbl`, hidden by the PHONE CSS) on one button; the label is always the accessible name */
-function slotButton(o: { icon: MiniIcon; label: string; slot: string; disabled?: boolean; kids?: HTMLElement; onClick?: () => void; extra?: string }): HTMLButtonElement {
+function slotButton(o: { icon: MiniIcon; label: string; slot: string; disabled?: boolean; onClick?: () => void; extra?: string }): HTMLButtonElement {
   const btn = h('button', {
     class: `ibtn ibtn-quiet ibtn-label aip-slot${o.extra ? ` ${o.extra}` : ''}`, type: 'button', 'data-slot': o.slot, 'aria-label': o.label, disabled: o.disabled,
     onclick: o.onClick,
-  }, miniIcon(o.icon, 'ibtn-ic'), h('span', { class: 'lbl', 'aria-hidden': 'true' }, o.kids ?? o.label));
+  }, miniIcon(o.icon, 'ibtn-ic'), h('span', { class: 'lbl', 'aria-hidden': 'true' }, o.label));
   tipFor(btn, o.label);
   if (o.slot === 'regenerate' && !o.disabled) {
     // v1.3: a regenerate replaces what everybody sees and counts as an AI request
@@ -695,18 +772,22 @@ function runRegenerate(): void {
 const askSpec = (a: PanelOpenArgs): RunSpec => askSpecFor(runner?.entry(a.cacheKey), a.spec, replyLang(deps ? deps.uiLang() : 'en'), a.answerKey());
 
 /**
- * The footer, fixed slots (spec 2.5): Copy · Regenerate / 正在回答… · Stop, then the muted "saved in AI Chat" text at the right end (a tip names the chat; no navigation). All are always
+ * The footer, fixed slots (spec 2.5): Copy · Regenerate · Stop, then the muted "saved in AI Chat" text at the right end (a tip names the chat; no navigation). All are always
  * there; what cannot be used now is disabled. Rebuilt only when what they show changes (a signature), never on a streaming repaint:
  * a rebuilt Stop would lose focus and a press straddling the repaint would lose its click. Handlers read the current state when clicked.
+ * v3.9: while an answer is awaited or written, only what can be used is there: Stop first (with its word on phones too), and Copy
+ * once there is text. The cover note has no footer.
  */
 function paintActions(v: EntryView | null): void {
   if (!ui.acts || !deps || !runner) return;
   const entry = cur ? runner.entry(cur.cacheKey) : undefined;
   const chatTitle = entry?.chatTitle ?? null;
   const block = callBlock();
+  const busy = v != null && isBusy(v);
+  ui.acts.hidden = cur != null && v == null;
   const slots = footerSlots({ idle: !cur, view: v, blocked: block != null, hasChat: savedInChat(entry), chatTitle });
   const sig = [
-    deps.uiLang(), cur ? cur.cacheKey : '-', slots.copy.disabled, slots.regenerate.disabled, slots.regenerate.ariaDisabled, slots.regenerate.writing,
+    deps.uiLang(), cur ? cur.cacheKey : '-', busy, slots.copy.disabled, slots.regenerate.disabled, slots.regenerate.ariaDisabled,
     slots.stop.disabled, slots.chat.visible, slots.chat.title ?? '', block ? `${block.cap}:${block.retryAt}` : '-',
   ].join('|');
   if (sig === actsSig) return;
@@ -717,14 +798,8 @@ function paintActions(v: EntryView | null): void {
   ui.copy = slotButton({ icon: 'copy', label: t('ai.copy'), slot: 'copy', disabled: slots.copy.disabled, onClick: () => { void doCopy(); } });
   btns.push(ui.copy);
 
-  // The Regenerate slot holds both labels in one grid cell, so it is as wide as the wider one; while writing it says 正在回答… and spins
-  const writing = slots.regenerate.writing;
-  const regenLabel = t(writing ? 'ai.writing' : 'aiplus.regenerate');
   const regen = slotButton({
-    icon: 'refresh', label: regenLabel, slot: 'regenerate', disabled: slots.regenerate.disabled, extra: writing ? 'aip-busy' : '',
-    kids: h('span', { class: 'aip-two' },
-      h('span', { class: writing ? 'off' : 'on' }, t('aiplus.regenerate')),
-      h('span', { class: writing ? 'on' : 'off' }, t('ai.writing'))),
+    icon: 'refresh', label: t('aiplus.regenerate'), slot: 'regenerate', disabled: slots.regenerate.disabled,
     ...(slots.regenerate.ariaDisabled ? {} : { onClick: runRegenerate }),
   });
   if (slots.regenerate.ariaDisabled) {
@@ -744,10 +819,12 @@ function paintActions(v: EntryView | null): void {
     btns.push(regen);
   }
 
-  btns.push(slotButton({
-    icon: 'stop', label: t('ai.stop'), slot: 'stop', disabled: slots.stop.disabled,
+  const stop = slotButton({
+    icon: 'stop', label: t('ai.stop'), slot: 'stop', disabled: slots.stop.disabled, extra: busy ? 'aip-alone' : '',
     onClick: () => { const a = cur; if (a) void r.stop(a.cacheKey, a.spec); },
-  }));
+  });
+  if (busy) btns.splice(0, btns.length, stop, ...(slots.copy.disabled ? [] : [ui.copy]));
+  else btns.push(stop);
   btns.push(savedNote(slots.chat.visible, slots.chat.title, cur?.sessionPrefix.startsWith('exam|') ? 'exam' : 'practice'));
   replaceKeepingFocus(ui.acts, btns);
   paintCopy();

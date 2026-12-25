@@ -5,15 +5,17 @@ use super::super::pyjson;
 use super::{invalid_input, run_tx, Store};
 use crate::error::DbError;
 use crate::models::{
-    setting_default, setting_valid, RESETTABLE_SETTINGS, SETTING_KEYS, SETTING_UI_LANG,
+    setting_default, setting_valid, RESETTABLE_SETTINGS, SETTING_HAND_MODE, SETTING_KEYS,
+    SETTING_THEME, SETTING_UI_LANG,
 };
 use rusqlite::{params, Connection};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 
-/// `{"theme", "uiLang", "autoAdvance", "questionLang", "answerFx", "push", "tz", "uiLangSet"}` in that order: the seven keys
-/// of `SETTING_KEYS` (v3.1 appended `push` and `tz`), then (v3.8) whether the user has a stored interface language. Without
-/// one the page may go on with the language the visitor chose before signing in.
+/// `{"theme", "uiLang", "autoAdvance", "questionLang", "answerFx", "push", "tz", "handMode", "uiLangSet", "stored"}` in that
+/// order: the eight keys of `SETTING_KEYS` (v3.1 appended `push` and `tz`, v3.9 `handMode`), then (v3.8) whether the user has a
+/// stored interface language, then (v3.9) every key the user has a stored value of. What an account has not stored yet, the page
+/// may take from what the visitor chose before signing in; what it has always counts.
 fn settings_json(c: &Connection, user: i64) -> Result<Value, DbError> {
     let stored: HashMap<String, String> = {
         let mut st = c.prepare("SELECT key, value FROM user_settings WHERE user_id=?1")?;
@@ -21,19 +23,23 @@ fn settings_json(c: &Connection, user: i64) -> Result<Value, DbError> {
         rows.collect::<Result<_, _>>()?
     };
     let mut out = Map::new();
-    let mut lang_set = false;
+    let mut set: Vec<Value> = Vec::new();
     for key in SETTING_KEYS {
         let known = stored
             .get(key)
             .and_then(|text| serde_json::from_str::<Value>(text).ok())
             .filter(|v| setting_valid(key, v));
-        lang_set |= key == SETTING_UI_LANG && known.is_some();
+        if known.is_some() {
+            set.push(Value::from(key));
+        }
         let value = known
             .or_else(|| setting_default(key))
             .unwrap_or(Value::Null);
         out.insert(key.to_string(), value);
     }
+    let lang_set = set.iter().any(|k| k == SETTING_UI_LANG);
     out.insert("uiLangSet".to_string(), Value::Bool(lang_set));
+    out.insert("stored".to_string(), Value::Array(set));
     Ok(Value::Object(out))
 }
 
@@ -75,8 +81,10 @@ impl Store {
         settings_json(&g, user)
     }
 
-    /// `POST /api/settings/reset`: back to the defaults for theme, UI language, auto-advance and answer effects (`questionLang` is kept).
+    /// `POST /api/settings/reset`: back to the defaults for theme, UI language, auto-advance, answer effects and the
+    /// hand-written look (`questionLang`, `push` and `tz` are kept).
     /// v3.8: the default language is stored, not only the choice removed: the person asked for it, so it is their language now.
+    /// v3.9: so are the default theme and look. An account without them would take what the next visitor chooses on the sign-in page.
     pub fn reset_settings(&self, user: i64) -> Result<Value, DbError> {
         let g = self.lock();
         run_tx(&g, |c| {
@@ -85,11 +93,13 @@ impl Store {
             for key in RESETTABLE_SETTINGS {
                 del.execute(params![user, key])?;
             }
-            if let Some(lang) = setting_default(SETTING_UI_LANG) {
-                c.execute(
-                    "INSERT INTO user_settings(user_id, key, value) VALUES(?1, ?2, ?3)",
-                    params![user, SETTING_UI_LANG, pyjson::to_string(&lang)?],
-                )?;
+            for key in [SETTING_THEME, SETTING_UI_LANG, SETTING_HAND_MODE] {
+                if let Some(value) = setting_default(key) {
+                    c.execute(
+                        "INSERT INTO user_settings(user_id, key, value) VALUES(?1, ?2, ?3)",
+                        params![user, key, pyjson::to_string(&value)?],
+                    )?;
+                }
             }
             Ok(())
         })?;

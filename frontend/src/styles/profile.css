@@ -1,8 +1,9 @@
 /* Profile page (v2.6): the account, the username (edited in place) and the collapsed "Change password" row. It reuses the
    section look of Settings (settings.css); the password rules moved here from there. Colour tokens only (see main.css). */
 
-/* Centred like the other narrow pages (the main column is wider than the page) */
-.page-profile { max-width: var(--page-narrow, 880px); margin-inline: auto; }
+.page-profile { max-width: var(--page-narrow, 1080px); margin-inline: auto; }
+
+html[data-hand] .page-profile h2 { font-family: var(--hand); }
 
 /* ---------- Username: the field and its Save button side by side, stacked on a phone ---------- */
 .pf-name-row { display: flex; align-items: flex-start; gap: 12px; }

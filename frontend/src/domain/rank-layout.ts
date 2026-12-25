@@ -126,10 +126,11 @@ const toRect = (r: Rect, p: Pt): number => Math.hypot(Math.max(r.x0 - p.x, 0, p.
 
 /**
  * The plot frame: the last place at (left, *), place 1 at (right, *); values between bottom (last) and top (first). Top and
- * bottom stay one tap target (44 px) inside the board, so a dot always has room for a target above and below it.
+ * bottom stay one tap target (44 px) inside the board, so a dot always has room for a target above and below it (v3.9: 4 px more at the
+ * bottom: a name line then fits between the last dot and the axis, under a line that rises steeply).
  */
 function frame(w: number, h: number): { left: number; right: number; top: number; bottom: number } {
-  return { left: RANK_PAD + 16, right: w - 30, top: MIN_TARGET, bottom: h - MIN_TARGET };
+  return { left: RANK_PAD + 16, right: w - 30, top: MIN_TARGET, bottom: h - MIN_TARGET - 4 };
 }
 
 /** The height share of a value: (v - last) / (first - last); every value the same gives 0.5 (one value alone gives 1) */
@@ -315,13 +316,19 @@ export function rankLayout(input: readonly RankLayoutInput[], w: number, h: numb
       : fitName(it.name, px, room / 1.05 + 0.6 * labelWidth(markOf(it.name), px));
     const bh = form === 'full' ? BLOCK_H : form === 'name' ? NAME_H : TAG_H;
     const lw = Math.ceil(Math.max(labelWidth(text, px) * 1.05, form === 'full' ? labelWidth(it.sub, 12) : 0));
-    const grid = form === 'rank' ? 2 : 4;
+    // (a name line on the fine grid too, v3.9: beside a steep line its place is only a few px wide)
+    const grid = form === 'full' ? 4 : 2;
     const out: LabelCand[] = [];
-    for (let y0 = Math.floor(p.y - bh - reach); y0 <= p.y + reach; y0 += grid) {
-      for (let x0 = Math.floor(p.x - lw - reach); x0 <= p.x + reach; x0 += grid) {
+    // Only where a block can stand at all: on the board, and as near to its dot as attachedTo wants it (half of the places are not)
+    const from = (start: number, least: number): number => start + Math.max(0, Math.ceil((least - start) / grid)) * grid;
+    const yMin = from(Math.floor(p.y - bh - reach), Math.max(bounds.y0, p.y - p.r - ATTACH_GAP - bh));
+    const yMax = Math.min(p.y + reach, bounds.y1 - bh, p.y + p.r + ATTACH_GAP);
+    const xMin = from(Math.floor(p.x - lw - reach), Math.max(bounds.x0, p.x - (attached ? -2 : ATTACH_X) - lw));
+    const xMax = Math.min(p.x + reach, bounds.x1 - lw, p.x + (attached ? -2 : ATTACH_X));
+    for (let y0 = yMin; y0 <= yMax; y0 += grid) {
+      for (let x0 = xMin; x0 <= xMax; x0 += grid) {
         const rect: Rect = { x0, y0, x1: x0 + lw, y1: y0 + bh };
-        if (attached && (rect.x0 > p.x - 2 || rect.x1 < p.x + 2)) continue;
-        if (!attachedTo(rect, i, pts) || !cleanAt(rect)) continue;
+        if (dotBoxes.some((q) => hit(rect, q)) || !attachedTo(rect, i, pts) || onLine(rect)) continue;
         const own = toRect(rect, p) - p.r;
         let near = Infinity;
         pts.forEach((q, j) => { if (j !== i) near = Math.min(near, toRect(rect, q) - q.r); });
@@ -373,7 +380,10 @@ export function rankLayout(input: readonly RankLayoutInput[], w: number, h: numb
   if (n <= 5) {
     const keepN = n <= 3 ? 24 : n <= 4 ? 14 : 9;
     chosen = search(pts.map((_, i) => {
-      const words = [fullRoom, fullRoom * 0.7].flatMap((room, k) =>
+      // (a name that fits the shorter room too gives the same places again)
+      const it = items[i]!, px = i === 0 ? 16 : 14, short = fullRoom * 0.7;
+      const cut = (room: number): string => fitName(it.name, px, room / 1.05 + 0.6 * labelWidth(markOf(it.name), px));
+      const words = (cut(short) === cut(fullRoom) ? [fullRoom] : [fullRoom, short]).flatMap((room, k) =>
         [...candidates(i, 'full', room, keepN, 40), ...candidates(i, 'name', room, keepN, 40)]
           .map((c) => ({ ...c, score: c.score + k * 40 })));
       const named = words.filter((c) => !cutAway(c));

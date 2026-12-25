@@ -2,10 +2,11 @@
 // viewer's most missed questions. One calm column. The data is one read-only request per visit (state/dashboard.ts); the
 // stems are resolved from the loaded bank, so no question text travels over the API. The old Home (exam setup) is the
 // "Exam & practice" page (pages/study.ts).
-import { planeDoodle } from '../components/doodle.ts';
 import { guideCard } from '../components/guide.ts';
 import { rankBoard, rankBoardSkeleton, rankPoints } from '../components/rank-board.ts';
 import '../styles/dashboard.css';
+import { art, emptyArt } from '../art/index.ts';
+import type { TileKind } from '../art/types.ts';
 import { AI_BADGE_TEXT } from '../components/ai-badge.ts';
 import { aiPlusNow } from '../components/ai-plus-controls.ts';
 import { boardSkeleton, chalkBoard, emptyBoard, keepPick } from '../components/chalk-board.ts';
@@ -17,17 +18,22 @@ import { assessExtra, controlState, newestRecordAt, replyLang } from '../domain/
 import type { AskError } from '../domain/ai-study.ts';
 import { assessDay, assessOtherLang, capsuleAction, capsuleVisible, remainingNote } from '../domain/dash-assess.ts';
 import { boardBank, greetName, rankNote, wrongBanks, wrongRows, type BoardChoice, type WrongRow } from '../domain/dash.ts';
+import { daysOf, weekOf } from '../domain/week.ts';
 import { studyErrorText } from '../i18n/errors.ts';
-import { t, uiLang } from '../i18n/index.ts';
+import { t, tn, uiLang } from '../i18n/index.ts';
 import { routeHash, type Route } from '../router.ts';
 import { navigate, onRouteChange } from '../state/actions.ts';
 import { navAllowed } from '../state/bank-access.ts';
 import { aiStatus } from '../state/ai.ts';
 import { assessView, ensureAssess, generateAssess, stopAssess } from '../state/dash-assess.ts';
 import { dashView, ensureDashboard, retryDashboard } from '../state/dashboard.ts';
+import { pickDay } from '../state/picked-day.ts';
 import { guideReopened } from '../state/push.ts';
+import { serverNow } from '../state/server-clock.ts';
 import { S, bankById, onClearUserData } from '../state/store.ts';
 import { h, type Child } from '../utils/dom.ts';
+import { quickStart } from '../components/quick-start.ts';
+import { contribGraph } from '../components/contrib-graph.ts';
 import { resumeCards } from './study.ts';
 
 const CHEVRON = [{ d: 'M9.5 6l6 6-6 6' }];
@@ -46,7 +52,7 @@ function tile(route: Route, cls: string, ...kids: Child[]): HTMLAnchorElement {
 
 function tiles(): HTMLElement {
   const small = (route: Route, ico: (typeof ICONS)[keyof typeof ICONS], label: string): HTMLAnchorElement =>
-    tile(route, 'dash-tile', icon(ico, 'ico dash-ico'), h('span', { class: 'dash-tile-label' }, label));
+    tile(route, 'dash-tile', art().tileIcon?.(route.name as TileKind) ?? icon(ico, 'ico dash-ico'), h('span', { class: 'dash-tile-label' }, label));
   // Owner's order: study records, wrong-answer notebook, AI Chat, bank management, settings, profile
   const row: HTMLElement[] = [small({ name: 'records' }, ICONS.records, t('nav.records')), small({ name: 'wrong' }, ICONS.notebook, t('dash.tile.wrong'))];
   if (navAllowed('ai', S.user, aiStatus())) row.push(small({ name: 'ai' }, ICONS.sparkle, t('nav.aiChat')));
@@ -55,12 +61,13 @@ function tiles(): HTMLElement {
   row.push(small({ name: 'settings' }, ICONS.gear, t('nav.settings')), small({ name: 'profile' }, ICONS.user, t('nav.profile')));
   return h('nav', { class: 'dash-tiles', 'aria-label': t('dash.tiles') },
     tile({ name: 'study' }, 'dash-tile dash-hero',
-      icon(ICONS.study, 'ico dash-ico'),
+      art().tileIcon?.('study') ?? icon(ICONS.study, 'ico dash-ico'),
       h('span', { class: 'dash-hero-text' },
         h('span', { class: 'dash-hero-label' }, t('nav.study')),
         h('span', { class: 'dash-hero-sub' }, t('dash.hero.sub'))),
-      h('span', { class: 'dash-doodle-box' }, planeDoodle()),
+      h('span', { class: 'dash-doodle-box' }, art().heroArt?.() ?? null),
       icon(CHEVRON, 'ico dash-chev')),
+    quickStart(),
     // data-n lets the stylesheet lay the tiles out in rows of three (four: two by two on phones)
     h('div', { class: 'dash-row', 'data-n': String(row.length) }, ...row));
 }
@@ -68,11 +75,26 @@ function tiles(): HTMLElement {
 function hello(): HTMLElement {
   // The same newest time the AI study assessment uses (the largest `at`, not the first row by id)
   const at = newestRecordAt(S.records);
-  const sub = S.records == null ? null : at !== null
-    ? h('p', { class: 'dash-sub' }, t('dash.last', { at }))
-    : h('p', { class: 'dash-sub' }, t('dash.new'));
+  // v3.9: one line, the same in both looks: today, the days in a row, the last time (without this year's number). It stands from
+  // the start, so nothing moves when the records arrive; the parts that have no room are left out from the end (dashboard.css)
+  const now = serverNow();
+  const { today, streak } = weekOf(daysOf(S.records ?? [], S.days), now);
+  // (every record can be deleted while the days stay)
+  const line = S.records == null ? [] : [
+    today > 0 ? tn('dash.week.today', today) : null,
+    streak >= 2 ? t('dash.week.streak', { n: streak }) : null,
+    at !== null ? t('dash.last', { at: at.startsWith(`${now.getFullYear()}-`) ? at.slice(5) : at }) : null,
+  ].filter((x) => x !== null);
+  if (S.records && !line.length) line.push(t('dash.new'));
+  const sub = h('p', { class: 'dash-sub' }, line.map((x) => h('span', null, x)));
   return h('header', { class: 'dash-hello' }, h('h1', null, t('dash.hello', { name: S.user ? greetName(S.user) : '' })), sub);
 }
+
+/** The study days: the drawn calendar of the hand-written look, else the graph of the system look; both in a `.days-box` */
+const studyDays = (): HTMLElement => art().days?.(S.records) ?? contribGraph(S.records);
+// The sentence of a day that was picked stays while the page is drawn again; the next visit begins with the sum
+onRouteChange((from, to) => { if (to.name === 'home' && from.name !== 'home') pickDay(null); });
+onClearUserData(() => pickDay(null));
 
 // ---------------------------------------------------------------- the AI study assessment card
 
@@ -204,7 +226,7 @@ onClearUserData(() => { choice = null; });
 /** Owner (v3.5): one bank at a time, the one practised last unless another is chosen in the box beside the title */
 function wrongCard(): HTMLElement {
   const v = dashView();
-  const card = (right: string | HTMLElement | null, body: HTMLElement): HTMLElement =>
+  const card = (right: string | HTMLElement | null, body: Child): HTMLElement =>
     h('section', { class: 'panel dash-wrong', 'aria-labelledby': 'dash-wrong-h' }, head('dash-wrong-h', t('dash.wrong.title'), right), body);
   if (v.error) return card(null, failed());
   // The stems come from the loaded bank: keep the skeleton until it arrives
@@ -213,7 +235,7 @@ function wrongCard(): HTMLElement {
   // A bank that is gone from the list (deleted, or access taken away) is left out even while an older answer is on the page
   const banks = wrongBanks(v.data.wrongTop).filter((b) => bankById(b.bankId));
   const shown = boardBank(banks, choice);
-  if (!shown) return card(t('dash.wrong.meta'), h('p', { class: 'empty' }, t('dash.wrong.empty')));
+  if (!shown) return card(t('dash.wrong.meta'), [h('p', { class: 'empty' }, t('dash.wrong.empty')), emptyArt('missed')]);
   const latest = banks[0]!.bankId;
   let known: Set<string> | null = null;
   const picker = bankPicker({
@@ -225,11 +247,11 @@ function wrongCard(): HTMLElement {
     },
     onPick: (bankId) => {
       choice = { bankId, latest };
-      // Only this card changes; the box keeps the focus. An opened question goes with its bank, on a touch screen its room too:
+      // Only this card changes; the box keeps the focus. A picked question goes with its bank, on a touch screen its room too:
       // the card keeps its height, so nothing under it moves and the page never gets too short for where it is scrolled to
       const old = document.querySelector<HTMLElement>('.dash-wrong');
       const next = wrongCard();
-      if (old && (old.style.minHeight || old.querySelector('.dash-pt.on'))) next.style.minHeight = `${old.getBoundingClientRect().height}px`;
+      if (old && (old.style.minHeight || old.querySelector('.dash-pt[aria-pressed="true"]'))) next.style.minHeight = `${old.getBoundingClientRect().height}px`;
       old?.replaceWith(next);
       document.getElementById('dash-bank-btn')?.focus({ preventScroll: true });
     },
@@ -250,7 +272,8 @@ export function renderDashboard(): HTMLElement {
   const guide = guideCard({ fromSettings: false });
   const asked = guideReopened();
   return h('div', { class: 'page page-dash' },
-    hello(),
+    // v3.9: the greeting and the study days under it; side by side on a phone held sideways
+    h('div', { class: 'dash-top' }, hello(), studyDays()),
     asked ? guide : null,
     resumeCards(),
     tiles(),
@@ -258,5 +281,6 @@ export function renderDashboard(): HTMLElement {
     h('section', { class: 'panel dash-rank', 'aria-labelledby': 'dash-rank-h' },
       head('dash-rank-h', t('dash.rank.title'), t('dash.rank.basis')), rankBody()),
     wrongCard(),
-    aiCard());
+    aiCard(),
+    art().end?.() ?? null);
 }

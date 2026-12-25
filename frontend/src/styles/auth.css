@@ -1,16 +1,21 @@
 /* The sign-in page and the "choose a new password" page: one calm card in the middle of the sheet (logo, title, a short
-   line, the fields, the primary button), the language switch and the version under it. No illustrations.
+   line, the fields, the primary button), the language switch and the version under it. v3.9: the hand-written look
+   adds drawings into the free room round it (art/signin.css); the layout below is the same for both looks.
    Colours come only from the tokens in main.css, so both pages follow the light and dark themes. */
 
 .auth {
   min-height: 100vh; min-height: 100dvh;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px;
-  padding: max(24px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(12px, calc(6px + env(safe-area-inset-bottom))) max(16px, env(safe-area-inset-left));
+  --auth-top: 24px; /* the least room above the page; the status bar may need more */
+  padding: max(var(--auth-top), env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(12px, calc(6px + env(safe-area-inset-bottom))) max(16px, env(safe-area-inset-left));
 }
 /* Owner (v1.1, SI-1): the card stays in the middle of the free space, the language switch right under it (the flex gap, 16 px),
-   and only the GitHub line at the screen bottom */
-.auth > .auth-card, .auth > .auth-bottom { margin-top: auto; }
+   and only the GitHub line at the screen bottom.
+   v3.9: the free space is two rooms of the same height, above the card and under the language row (they are there in both looks, so
+   nothing moves with the Aa key). Each is a size container: a drawing in it takes the height that is left, or stays away */
+.auth-room { position: relative; flex: 1 1 0; align-self: stretch; display: grid; place-content: center; margin-bottom: -16px; container-type: size; }
 .auth-card {
+  position: relative;
   width: 100%; max-width: 400px; padding: 32px 32px 28px;
   background: var(--card); border: 1px solid var(--line-soft); border-radius: 10px; box-shadow: var(--shadow-xs);
 }
@@ -20,6 +25,8 @@
 .auth-app { align-self: end; font: 700 13px/1.3 var(--num), var(--en); letter-spacing: .02em; color: var(--ink3); }
 .auth-card h1 { margin: 0; font-size: 22px; font-weight: 700; line-height: 1.3; overflow-wrap: anywhere; }
 .auth-card h1:lang(en) { letter-spacing: -.01em; }
+/* v3.9: a long Japanese title (14 letters at most) keeps to one line in every face, so the card has the same height in both looks */
+.auth-card h1.auth-long:lang(ja) { font-size: 20px; }
 .auth-lead { margin-bottom: 16px; font-size: 14.5px; line-height: 1.6; color: var(--ink2); overflow-wrap: anywhere; }
 .auth-name { font-weight: 600; color: var(--ink); }
 .auth-msg { margin: 0 0 16px; font-size: 14px; line-height: 1.6; }
@@ -32,18 +39,25 @@
 
 /* Under the card: the language of these two pages; at the bottom of the screen: the GitHub line and the version */
 .auth-lang { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; font-size: 12.5px; color: var(--ink3); }
+.auth-lang { gap: 8px 4px; }
+.auth-lang .icon-btn { width: 44px; height: 44px; border-radius: 8px; }
+.auth-lang .auth-langs { margin-left: 4px; }
 .auth-bottom { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 16px; font-size: 12.5px; color: var(--ink3); }
 .auth-langs button { position: relative; min-height: var(--seg-h, 30px); padding: 2px 10px; font-size: 13.5px; }
 /* compact to look at; an invisible margin makes the tap area 44 px */
 @media (pointer: coarse) { .auth-langs button { min-height: var(--seg-h, 36px); padding-inline: 14px; } .auth-langs button::after { content: ""; position: absolute; inset: -4px -1px; } }
+/* the narrowest phones: the two keys and the three languages stay in one row */
+@media (max-width: 359px) { .auth-lang { column-gap: 0; } .auth-langs button { padding-inline: 9px; } }
 
 @media (max-width: 480px) {
   /* Phones: the card starts near the top (the keyboard takes the lower half) */
-  .auth { justify-content: flex-start; padding-top: max(32px, env(safe-area-inset-top)); }
+  .auth { --auth-top: 32px; justify-content: flex-start; }
   .auth-card { padding: 20px 16px 18px; }
   .auth-head { margin-bottom: 10px; }
   .auth-head .auth-logo { width: 32px; height: 32px; border-radius: 9px; }
   .auth-card h1 { font-size: 20px; }
+  /* 112 px: the paddings of the page and the card, the logo and its gap */
+  .auth-card h1.auth-long:lang(ja) { font-size: min(20px, (100vw - 112px) / 14); }
   .auth-lead { margin-bottom: 12px; font-size: 14px; }
   .auth-form { gap: 12px; }
 }
@@ -52,4 +66,17 @@
 .auth-remember { display: grid; gap: 4px; }
 .auth-remember-l { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 15px; color: var(--ink); cursor: pointer; }
 .auth-remember-l input { width: 20px; height: 20px; flex: none; margin: 0; }
-.auth-remember-h { margin: 0; font-size: 13px; line-height: 1.5; color: var(--ink3); }
+.auth-remember-h { margin: 0; font-size: 13px; line-height: 1.5; color: var(--ink3); text-wrap: pretty; }
+/* v3.9: the line under the tick is short; the full text folds out under it. A small word to look at, 44 px to tap (the tick row above
+   and the button below keep their own room) */
+.auth-times { justify-self: start; }
+.auth-times summary {
+  position: relative; display: inline-flex; align-items: center; gap: 6px; min-height: 28px; list-style: none; cursor: pointer;
+  border-radius: 4px; font-size: 13px; color: var(--ink2); transition: color .12s ease;
+}
+.auth-times summary::-webkit-details-marker { display: none; }
+.auth-times summary::before { content: ""; width: 5px; height: 5px; margin: 0 2px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); }
+.auth-times[open] summary::before { transform: translateY(-2px) rotate(45deg); }
+.auth-times summary::after { content: ""; position: absolute; inset: -8px -12px; }
+@media (hover: hover) { .auth-times summary:hover { color: var(--ink); } }
+.auth-times .auth-remember-h { margin-top: 4px; }

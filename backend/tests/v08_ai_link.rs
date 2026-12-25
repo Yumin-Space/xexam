@@ -1949,7 +1949,8 @@ async fn the_state_route_says_whether_ai_plus_is_available() {
                         "session",
                         "logVisits",
                         "push",
-                        "version"
+                        "version",
+                        "now"
                     ],
                     "{label}"
                 );
@@ -1971,6 +1972,7 @@ async fn the_state_route_says_whether_ai_plus_is_available() {
                         "logVisits",
                         "push",
                         "version",
+                        "now",
                         "aiService"
                     ],
                     "{label}"
@@ -2089,7 +2091,8 @@ async fn the_state_route_says_whether_ai_plus_is_available() {
             "session",
             "logVisits",
             "push",
-            "version"
+            "version",
+            "now"
         ]
     );
 }

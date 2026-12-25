@@ -70,6 +70,26 @@ test('normal round trip: reads back exactly what was saved', () => {
   assert.equal(r.dropped, 0);
 });
 
+test('v3.9: the choice of a set is read back; from the server, which keeps only its sheets, as good as they tell it', () => {
+  const base = { answers: {}, flags: new Set<string>(), idx: 0, elapsedSeconds: 0, sheets: ['S'], kind: 'practice' as const, checked: new Set<string>(), key: K1, startedAt: T1 };
+  const keys = bank.questions.map((x) => `${x.bank}\u0001${x.sheet}`).slice(0, 1);
+  const choice = { sheets: [...keys, '99\u0001Other'], n: 20, weak: false };
+  const names = [...new Set(bank.questions.map((x) => x.sheet))];
+  for (const mode of ['all', 'retry'] as const) {
+    saveSession({ ...base, qs: bank.questions, mode, choice });
+    const r = loadSaved(bank)!;
+    assert.deepEqual([r.choice, r.sheets], [choice, names], mode);
+  }
+  const d = JSON.parse(mem.get(KEY)!);
+  delete d.pick;
+  put({ ...d, mode: 'weak' });
+  assert.deepEqual(loadSaved(bank)!.choice, { ...choice, n: 3, weak: true });
+  put({ ...d, mode: 'retry' });
+  assert.equal(loadSaved(bank)!.choice, null, 'the size of the set before is not known');
+  saveSession({ ...base, qs: bank.questions, mode: 'all' });
+  assert.deepEqual([loadSaved(bank)!.choice, loadSaved(bank)!.sheets], [null, ['S']]);
+});
+
 test('some questions are no longer in the question bank: skipped and counted', () => {
   put({ ids: ['s', 'gone', 'm'], answers: {}, idx: 0, elapsed: 0, mode: 'all', sheets: [] });
   const r = loadSaved(bank);

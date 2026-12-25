@@ -10,12 +10,14 @@
    position: fixed tips (the saved-in-AI-Chat tip, the hold tips), which would then sit off by the window's offset and be
    clipped by its overflow: hidden. */
 dialog.aip-sum {
-  max-width: none; max-height: none; padding: 0; margin: 0 auto; overflow: hidden; color: var(--ink);
+  max-width: none; max-height: none; padding: 0; margin: 0 auto; overflow: hidden; color: var(--ink); background: var(--aip-ground);
   position: fixed; top: var(--aip-top, 16px); left: 0; right: 0;
   width: min(960px, calc(100% - 32px)); height: calc(100dvh - var(--aip-top, 16px) - 16px - env(safe-area-inset-bottom, 0px));
 }
 dialog.aip-sum[open] { display: flex; flex-direction: column; }
 dialog.aip-sum::backdrop { background: var(--scrim-soft); }
+/* v3.9: the amber line of the AI+ panel */
+dialog.aip-sum::before { content: ""; position: absolute; z-index: 2; inset: 0 auto 0 0; width: 3px; background: var(--ai-1); pointer-events: none; }
 .aip-sum-in { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 
 /* Header: the title and the buttons in one row, the meta line under the title (spans both columns) */

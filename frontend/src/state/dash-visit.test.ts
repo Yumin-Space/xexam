@@ -34,7 +34,7 @@ test('the dashboard visit refreshes S.records through loadVisit, only when the s
   const s = src('./dashboard.ts');
   assert.match(s, /const records = takeRecordsRead\(\) \|\| studyKnown\(\) \? async \(\) => null : fetchRecords;/);
   assert.match(s, /loadVisit\(\{\s*dashboard:\s*fetchDashboard,\s*records\s*\}\)/);
-  assert.match(s, /S\.records = records\.records;/);
+  assert.match(s, /if \(records\) setRecords\(records\);/);
 });
 
 test('v3.5: the records the start has just read count once and only for a few seconds', () => {

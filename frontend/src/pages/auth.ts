@@ -3,12 +3,18 @@
 // the fields, the primary button). No shell: nothing else of the app is reachable before signing in.
 // Their language is the cached settings of the user who signed in last on this browser, else the browser's language; the
 // small language switch under the card changes it for this page only (after signing in, the user's own settings apply).
+// v3.9 (owner): left of it the two keys of the top bar, Aa and light / dark, under the same rule: they change this page. Only an account that
+// has nothing of its own yet takes along what was chosen here (state/settings-cache.ts, lookToStore).
 // v1.0 (AU-1): the brand row is compact (the 32 px logo beside the app name and the title), the lead is short (two lines at most
 // on a phone), the focused field and the submit button stay in view while the on-screen keyboard is up (keepInView), the language
 // segments are 44 px on touch, and the page ends with the GitHub line under the language switch.
+import { handButton, refreshThemeButton, themeButton } from '../components/shell.ts';
+import { toggledTheme } from '../domain/theme-color.ts';
 import { signInNameOk } from '../domain/user-name.ts';
 import '../styles/auth.css';
+import { art } from '../art/index.ts';
 import { ApiError, MSG_NAME_BAD, MSG_NAME_EMPTY } from '../api/client.ts';
+import { handMode } from '../components/hand-mode.ts';
 import { githubLine } from '../components/github-line.ts';
 import { field, passwordLengthOk } from '../components/fields.ts';
 import { UI_LANGS } from '../i18n/define.ts';
@@ -16,9 +22,10 @@ import { cleanDisplayName, displayNameProblem } from '../domain/user-name.ts';
 import { errorText } from '../i18n/errors.ts';
 import { localeTag, t, type MsgKey } from '../i18n/index.ts';
 import { authEpoch, render, saveFirstName, saveNewPassword, signIn, signOut } from '../state/actions.ts';
-import { applySettings } from '../state/preferences.ts';
+import { isDark, pickLook } from '../state/preferences.ts';
 import { paths } from '../state/storage-keys.ts';
 import { S } from '../state/store.ts';
+import type { SigninPlace } from '../art/types.ts';
 import type { UiLang } from '../types/api.ts';
 import { h, keepInView, type Child } from '../utils/dom.ts';
 
@@ -48,6 +55,8 @@ function saveRemember(on: boolean): void {
     // not remembered: the box is ticked again next time
   }
 }
+/** v3.9: the full text of the sign-in time is open (kept while the page is drawn again) */
+let timesOpen = false;
 /** "Choose a new password": each field remembers its own show / hide state */
 const choose = { name: '', password: '', repeat: '', shownNew: false, shownRepeat: false, busy: false, error: null as Child | null };
 /** "Set a username" (v2.6) */
@@ -67,14 +76,24 @@ function forgetForOtherPerson(): void {
   signin.shown = false;
 }
 
+/** The language and the look of the last draw; v3.9: `resting` = they were changed on a form that stood there with no field in use. The first
+ *  field does not take the focus then (a phone would open its keyboard), also not when the texts of the language arrive a little later */
+let lastLook = '';
+let resting = false;
+
 function focusLater(root: HTMLElement, fallback: string): void {
   const wanted = focusNext;
   focusNext = null;
+  const look = `${S.settings.uiLang} ${handMode()}`;
+  if (wanted || !document.getElementById(fallback)) resting = false;
+  else if (look !== lastLook) resting = true;
+  lastLook = look;
   queueMicrotask(() => {
     if (!root.isConnected) return;
     // An error points at its field; otherwise keep the focus where the user is, or start on the first field to fill
     const free = document.activeElement === null || document.activeElement === document.body || !root.contains(document.activeElement);
-    if (!wanted && !free) return;
+    if (!free) resting = false;
+    if (!wanted && (resting || !free)) return;
     const el = document.getElementById(wanted ?? fallback);
     if (!el || el === document.activeElement) return;
     el.focus({ preventScroll: true });
@@ -86,31 +105,39 @@ function errorBox(error: Child | null): HTMLElement | null {
   return error ? h('div', { class: 'err auth-msg', role: 'alert' }, h('p', null, error)) : null;
 }
 
-/** The language of these pages only (not saved: nobody is signed in yet) */
+/** The language of these pages only (nobody is signed in yet) */
 function langSwitch(): HTMLElement {
   return h('div', { class: 'seg auth-langs', role: 'group', 'aria-label': t('auth.lang.label') }, UI_LANGS.map((code) =>
     h('button', {
-      type: 'button', lang: localeTag(code), 'aria-pressed': String(S.settings.uiLang === code),
+      type: 'button', lang: localeTag(code), 'aria-pressed': String(S.settings.uiLang === code), 'data-focus': `auth-lang-${code}`,
       onclick: () => {
         if (S.settings.uiLang === code) return;
-        S.settings = { ...S.settings, uiLang: code };
-        applySettings(S.settings);
+        pickLook({ uiLang: code });
         render();
       },
     }, t(LANG_NATIVE[code]))));
 }
 
 function card(title: string, lead: Child, ...body: Child[]): HTMLElement {
+  // v3.9 (owner): the same page in both looks, the card stays where it is; the hand-written look only draws into the free room round it
+  const draw = (place: SigninPlace): Element | null => art().signin?.(place) ?? null;
   return h('div', { class: 'auth' },
+    draw('sky'),
+    h('div', { class: 'auth-room' }, draw('shelf')),
     h('main', { class: 'auth-card', id: 'main', 'aria-labelledby': 'auth-title' },
       h('div', { class: 'auth-head' },
         h('img', { class: 'logo auth-logo', src: '/icon.svg', alt: '', width: '32', height: '32', 'aria-hidden': 'true' }),
         h('span', { class: 'auth-app' }, t('app.name')),
-        h('h1', { id: 'auth-title' }, title)),
+        h('h1', { id: 'auth-title', class: title.length > 10 ? 'auth-long' : null }, title)),
       h('p', { class: 'auth-lead' }, lead),
-      body),
+      body,
+      draw('left'), draw('right')),
     // v1.1 (SI-1): the language switch sits right under the card; only the GitHub line is pushed to the screen bottom
-    h('div', { class: 'auth-lang' }, langSwitch()),
+    // v3.9 (owner): left of it the keys of the top bar: Aa (the plain look or the hand-written one) and light / dark. Nothing is drawn anew
+    // for the theme, so what was typed and the focus stay
+    h('div', { class: 'auth-lang' }, handButton(() => { pickLook({ handMode: !handMode() }); render(); }),
+      themeButton('', () => { pickLook({ theme: toggledTheme(S.settings.theme, isDark()) }); refreshThemeButton(); }), langSwitch()),
+    h('div', { class: 'auth-room' }, draw('foot')),
     h('div', { class: 'auth-bottom' }, githubLine()));
 }
 
@@ -196,9 +223,14 @@ export function renderSignIn(): HTMLElement {
       saveRemember(signin.remember);
     },
   });
+  const times = h('details', { class: 'auth-times', open: timesOpen, ontoggle: () => { timesOpen = times.open; } },
+    h('summary', { id: 'auth-times' }, t('auth.remember.more')),
+    h('p', { class: 'auth-remember-h' }, t('auth.remember.hint')));
   const rememberRow = h('div', { class: 'auth-remember' },
     h('label', { class: 'auth-remember-l', for: 'auth-remember' }, rememberBox, h('span', null, t('auth.remember'))),
-    h('p', { class: 'auth-remember-h', id: 'auth-remember-h' }, t('auth.remember.hint')));
+    h('p', { class: 'auth-remember-h', id: 'auth-remember-h' }, t('auth.remember.short')),
+    // v3.9: one line for everybody; the exact times, and the rule for administrators, are one tap away
+    times);
   const submit = h('button', { class: 'btn primary big auth-submit', type: 'submit', disabled: signin.busy }, t(signin.busy ? 'auth.signin.busy' : 'auth.signin.submit'));
   keepInView(user.input, submit);
   keepInView(pass.input, submit);

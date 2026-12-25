@@ -7,7 +7,8 @@ Settings switch. Made-up accounts and data only. The overlay is a fixed element 
           it off and on again (the server value follows). zh / en / ja, light and dark.
   W-FX-2  practice (sam), switch on: checking a right answer creates a fixed, pointer-events none fx-layer with a canvas that does
           not block the next tap and is gone within about 8 s; checking a wrong answer creates the claw overlay (a canvas that is
-          painted as a wipe); the Next tap during the effect still advances and ends it.
+          painted as a wipe); the Next tap during the effect still advances and ends it. v3.9: claw marks that are left alone are off the
+          explanation after about 2 s.
   W-FX-3  practice, switch off: neither a right nor a wrong answer creates an overlay.
   W-FX-4  practice, prefers-reduced-motion emulated: no overlay for either verdict.
 
@@ -48,7 +49,7 @@ RESET_JS = """(async () => { const r = await fetch('/api/settings/reset', {metho
 FX_JS = """
 const l = [...document.querySelectorAll('.fx-layer:not(.fx-out)')].pop(); const cs = l ? getComputedStyle(l) : null;
 const cv = l ? [...l.querySelectorAll('canvas')] : [];
-const v = document.querySelector('.pverdict');
+const v = document.querySelector('[data-focus="q-verdict"]');   // .pverdict, drawn in the hand-written look: .a-verdict
 return {layer: !!l, pe: cs ? cs.pointerEvents : null, pos: cs ? cs.position : null, canvases: cv.length,
   wipes: cv.filter((c) => c.classList.contains('fx-wipe')).length, plain: cv.filter((c) => !c.classList.contains('fx-wipe')).length,
   cls: l ? l.className : '', verdict: v ? (v.classList.contains('ok') ? 'ok' : v.classList.contains('ng') ? 'ng' : '?') : null};"""
@@ -89,7 +90,7 @@ def pick_and_check(d, idx):
     if not d.js("!!document.querySelector('.pfoot [data-act=\"check\"]:not([disabled])')"):
         return False
     d.tap_sel('.pfoot [data-act="check"]', 0, 0.2)
-    return until(d, "document.querySelector('.pverdict')", 3.0, 0.1)
+    return until(d, "document.querySelector('[data-focus=q-verdict]')", 3.0, 0.1)
 
 
 def next_question(d):
@@ -120,6 +121,14 @@ def reach(d, want):
             return None
         wait_no_layer(d, 2.0)
     return None
+
+
+# How long an effect layer is on the page (ms), measured in the page: from the first one that comes after the call until it is gone
+CLOCK_JS = """(() => { const t = window.__fxTime = {}; new MutationObserver((list, me) => { for (const m of list) {
+  if (t.in === undefined && [...m.addedNodes].some((n) => n.classList && n.classList.contains('fx-layer'))) t.in = performance.now();
+  if (t.in !== undefined && t.out === undefined && [...m.removedNodes].some((n) => n.classList && n.classList.contains('fx-layer'))) { t.out = performance.now(); me.disconnect(); }
+} }).observe(document.body, {childList: true}); return 1 })()"""
+CLAWS_MAX = 2600          # 1.9 s, and some room for a busy computer (until v3.8 it was 3 s)
 
 
 # ---------------------------------------------------------------------------------------------------- W-FX-1
@@ -176,7 +185,7 @@ def fx1_case(rc, lang, theme, size):
 
 def fx2_case(rc, lang, theme, size):
     d = rc.dev('sam', lang, theme, size)
-    p = []
+    p, took = [], None
     try:
         d.save_settings(answerFx=True)
         start_quiz(d, 'practice')
@@ -221,10 +230,24 @@ def fx2_case(rc, lang, theme, size):
                     p.append('wrong answer: Next did not advance while the effect was on')
                 elif not wait_no_layer(d, 2.0):
                     p.append('wrong answer: the tap on Next did not end the effect')
+            # left alone the claw marks are gone soon: they lie on the explanation the user wants to read now
+            for attempt in range(8):
+                d.js(CLOCK_JS)
+                if pick_and_check(d, attempt) and fx(d)['verdict'] == 'ng':
+                    until(d, 'window.__fxTime.out', 6.0, 0.1)
+                    t = d.js('window.__fxTime')
+                    took = t['out'] - t['in'] if 'out' in t else None
+                    break
+                time.sleep(ARMED)
+                if not next_question(d):
+                    break
+            if took is None or took > CLAWS_MAX:
+                p.append('wrong answer: the claw marks stayed %s ms (at most %d)' % (round(took) if took else 'more than 6000', CLAWS_MAX))
     finally:
         d.save_settings()
     verdict(rc, 'W-FX-2', 'quiz', 'effects', 'sam', lang, theme, size, d, p,
-            'right answer: fixed click-through canvas layer, Next still works, gone within 8 s; wrong answer: claw overlay')
+            'right answer: fixed click-through canvas layer, Next still works, gone within 8 s; wrong answer: claw overlay%s'
+            % (', gone after %d ms' % took if took else ''))
 
 
 # ---------------------------------------------------------------------------------------------------- W-FX-3 / W-FX-4

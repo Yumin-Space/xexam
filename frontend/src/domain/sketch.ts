@@ -26,6 +26,11 @@ export function rng(seed: number): () => number {
   };
 }
 
+let drawn = true;
+/** v3.9 (owner): the hand-drawn look belongs to the hand-written mode; without it the same pictures get plain, regular lines
+ *  (components/hand-mode.ts says which) */
+export const setHandDrawn = (on: boolean): void => { drawn = on; };
+
 /** A number in [-1, 1) */
 const sym = (rnd: () => number): number => rnd() * 2 - 1;
 
@@ -72,6 +77,7 @@ export interface CurveOptions {
  * stroke moves less than the second (the second is the "quick retrace").
  */
 export function sketchCurve(pts: readonly Pt[], rnd: () => number, box: Box, opts: CurveOptions = {}): [string, string] {
+  if (!drawn) return [smooth(pts, box), ''];
   const j = opts.jitter ?? 1.2;
   const pass = (k: number): string => smooth(pts.map((q) => ({ x: q.x + sym(rnd) * j * k, y: q.y + sym(rnd) * j * k })), box);
   return [pass(0.6), pass(1)];
@@ -82,6 +88,7 @@ export function sketchCurve(pts: readonly Pt[], rnd: () => number, box: Box, opt
  * few percent of its length) and its ends move slightly.
  */
 export function sketchLine(a: Pt, b: Pt, rnd: () => number, box: Box): [string, string] {
+  if (!drawn) return [`M${n1(a.x)} ${n1(a.y)} L${n1(b.x)} ${n1(b.y)}`, ''];
   const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
   const nx = -(b.y - a.y) / len, ny = (b.x - a.x) / len;
   const pass = (): string => {
@@ -101,6 +108,7 @@ export function sketchLine(a: Pt, b: Pt, rnd: () => number, box: Box): [string, 
  * start (the circle does not close perfectly).
  */
 export function sketchCircle(c: Pt, r: number, rnd: () => number, box: Box): [string, string] {
+  if (!drawn) return [`M${n1(c.x - r)} ${n1(c.y)} a${n1(r)} ${n1(r)} 0 1 0 ${n1(2 * r)} 0 a${n1(r)} ${n1(r)} 0 1 0 ${n1(-2 * r)} 0 Z`, ''];
   const steps = Math.max(8, Math.min(16, Math.round(r * 0.9)));
   const pass = (): string => {
     const start = rnd() * Math.PI * 2;
@@ -124,6 +132,7 @@ export function sketchCircle(c: Pt, r: number, rnd: () => number, box: Box): [st
  */
 export function hachure(poly: readonly Pt[], gap: number, angle: number, rnd: () => number, box: Box): string {
   if (poly.length < 3 || gap <= 0) return '';
+  if (!drawn) return `M${poly.map((p) => `${n1(p.x)} ${n1(p.y)}`).join(' L')} Z`;
   const rad = (angle * Math.PI) / 180;
   const cos = Math.cos(rad), sin = Math.sin(rad);
   // Rotate the polygon so the strokes are horizontal, scan, rotate the segments back

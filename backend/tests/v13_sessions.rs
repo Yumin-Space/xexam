@@ -332,6 +332,7 @@ async fn state_carries_the_session_and_the_visit_switch() {
     let a = app();
     let ac = signed_in(&a, "admin").await;
     let kc = signed_in(&a, "kim").await;
+    let before = a.state.0.store.local_now();
     let v = get(&a, "/api/auth/state", &ac).await.json();
     assert_eq!(v["session"]["rule"], "admin");
     assert_eq!(v["logVisits"], true, "an administrator is always reported");
@@ -340,6 +341,12 @@ async fn state_carries_the_session_and_the_visit_switch() {
     assert_eq!(
         v["version"],
         get(&a, "/api/info", &ac).await.json()["version"]
+    );
+    // v3.9: the clock of the records, so the page's "today" is the server's day (a minute may end in between)
+    let said = v["now"].as_str().expect("now");
+    assert!(
+        before.as_str() <= said && said <= a.state.0.store.local_now().as_str(),
+        "{before} <= {said}"
     );
     set_times(&a, &ac, now() - 7 * DAY + 300, now() - 60);
     let left = get(&a, "/api/auth/state", &ac).await.json()["session"]["hardEndsIn"]

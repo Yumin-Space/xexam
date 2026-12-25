@@ -63,8 +63,8 @@ What is checked:
   9. Volumes (v0.8): the AI volume holds secret.key (mode 600, uid 10001) and xexam-ai.db; the main volume holds no AI
      secret and no AI table, and users has ai_enabled and uid; the ai_auth volume holds internal.token (mode 600)
   D. Database shape (v2.0, the last step): backend and ai-service are stopped and both volumes are read through a throw-away
-     python container (immutable=1, read-only): main meta.schema 15, foreign_key_check empty, the foreign keys of the nine
-     rebuilt tables, the v13 tables (all ON DELETE NO ACTION) and bank_figures (CASCADE) and of no other table, no stats / settings table, idx_users_uid /
+     python container (immutable=1, read-only): main meta.schema 16, foreign_key_check empty, the foreign keys of the nine
+     rebuilt tables, the v13 tables (all ON DELETE NO ACTION) and bank_figures and study_days (CASCADE) and of no other table, no stats / settings table, idx_users_uid /
      idx_users_display_name / idx_user_stats_question / idx_imports_bank and the indexes of schema 15 present; AI meta.schema 12, no secrets table, settings and limits hold none
      of the retired columns (settings columns exactly id, enabled, retention_days, updated_at, updated_by, features_off)
 """
@@ -1909,12 +1909,13 @@ try:
                 'push_subscriptions': [['device_id', 'devices', 'id', NA]],
                 'saved_sessions': [['device_id', 'devices', 'id', NA], ['user_id', 'users', 'id', NA]],
                 'push_outbox': [['subscription_id', 'push_subscriptions', 'id', NA]],
-                # v3.7 (schema 14): the only CASCADE, so an older version can still delete a bank with pictures
-                'bank_figures': [['bank_id', 'banks', 'id', 'CASCADE']]}
-    ok(main_db.get('schema') == '15', 'D. The main database is schema 15 (v3.8). Actual %r' % main_db)
+                # v3.7 (schema 14) and v3.9 (schema 16): CASCADE, so an older version can still delete a bank with pictures and a user
+                'bank_figures': [['bank_id', 'banks', 'id', 'CASCADE']],
+                'study_days': [['user_id', 'users', 'id', 'CASCADE']]}
+    ok(main_db.get('schema') == '16', 'D. The main database is schema 16 (v3.9). Actual %r' % main_db)
     ok(main_db.get('fk_check') == [], 'D. PRAGMA foreign_key_check on the main database is empty. Actual %r' % main_db.get('fk_check'))
     ok(main_db.get('fks') == want_fks,
-       'D. The nine rebuilt tables, the v13 tables and bank_figures have exactly the expected foreign keys (all ON DELETE NO ACTION, bank_figures CASCADE) and no other table has one. Actual %r' % main_db.get('fks'))
+       'D. The nine rebuilt tables, the v13 tables, bank_figures and study_days have exactly the expected foreign keys (all ON DELETE NO ACTION, the last two CASCADE) and no other table has one. Actual %r' % main_db.get('fks'))
     ok('stats' not in main_db.get('tables', ['stats']) and 'settings' not in main_db.get('tables', ['settings']),
        'D. The legacy tables stats and settings are gone from the main database. Actual %r' % main_db.get('tables'))
     want_indexes = ('idx_users_uid', 'idx_users_display_name', 'idx_user_stats_question', 'idx_imports_bank',

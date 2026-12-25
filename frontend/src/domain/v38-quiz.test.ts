@@ -33,14 +33,23 @@ test('wide screens: the action bar stays in the window, and the answer sheet fit
 });
 
 test('taking the exam again keeps its time limit, on the result page and in the record', () => {
-  assert.match(read('../pages/result.ts'), /startExam\(shuffle\(R\.results\.map\(\(r\) => r\.q\)\), R\.mode, R\.kind, \{ limit: R\.limit \}\)/);
-  assert.match(read('../pages/records.ts'), /startExam\(shuffle\(retakeQs\), mode, kind, \{ limit: rec\.limit \?\? null \}\)/);
+  assert.match(read('../pages/result.ts'), /startExam\(shuffle\(R\.results\.map\(\(r\) => r\.q\)\), R\.mode, R\.kind, \{ limit: R\.limit, choice \}\)/);
+  assert.match(read('../pages/records.ts'), /startExam\(shuffle\(retakeQs\), mode, kind, \{ limit: rec\.limit \?\? null[ ,]/);
 });
 
-test('the key hints name Enter, and the finish dialog says that unchecked questions stay out of the notebook', () => {
+test('a set started from a record or from the notebook page takes its choice along (v3.9)', () => {
+  const c = read('../pages/records.ts');
+  const starts = [...c.matchAll(/void startExam\(.*/g)].map((m) => m[0]);
+  assert.equal(starts.length, 4);
+  for (const s of starts) assert.match(s, /choice/, s);
+  assert.match(c, /wholeNotebook\(wrongBank === 'all' \? S\.banks : S\.banks\.filter\(\(b\) => b\.id === wrongBank\), primary \? WEAK_ROUND : qs\.length\)/);
+});
+
+test('the keys stand on their buttons (v3.9), and the finish dialog says that unchecked questions stay out of the notebook', () => {
+  const page = read('../pages/quiz.ts');
+  for (const cap of ["keyCap('⏎')", "keyCap('→')", "cap: '←'", "cap: 'M'"]) assert.ok(page.includes(cap), cap);
   for (const c of [quiz.en, quiz.zh, quiz.ja]) {
-    assert.match(c['quiz.keys.pickPractice'], /Enter/);
-    assert.match(c['quiz.keys.pickExam'], /Enter/);
+    assert.match(c['quiz.key.strike'], /Shift\+\{k\}/);
     assert.match(c['quiz.practice.finish.openBody'], /notebook|错题本|間違いノート/);
   }
 });

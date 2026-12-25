@@ -120,13 +120,35 @@ describe('dashboard layout', () => {
     const phone = DASH.indexOf('@media (max-width: 480px)');
     assert.ok(phone >= 0);
     const grid = rule(DASH, '.dash-row[data-n="4"]', phone);
-    assert.equal(grid.display, 'grid');
-    assert.equal(grid['grid-template-columns'], 'repeat(2, minmax(0, 1fr))');
+    assert.deepEqual([grid['grid-auto-flow'], grid['grid-template-columns']], ['row', 'repeat(2, minmax(0, 1fr))']);
     assert.equal(rule(DASH, '.dash-row .dash-tile', phone)['min-height'], '88px');
-    // The rule lives inside the phone query only: the base row stays a flex row
-    assert.equal(rule(DASH, '.dash-row').display, 'flex');
+    // The rule lives inside the phone query only: elsewhere every tile has a column of the one row
+    assert.deepEqual([rule(DASH, '.dash-row').display, rule(DASH, '.dash-row')['grid-auto-flow']], ['grid', 'column']);
     assert.match(PAGE, /'data-n': String\(row\.length\)/);
     assert.match(PAGE, /navAllowed\('banks', S\.user\)/);
+  });
+
+  it('v3.9: the pictures of a row stand on one line, also where one label needs two lines; the least height of a tile stays', () => {
+    const shared = DASH.indexOf('@supports (grid-template-rows: subgrid)');
+    assert.ok(shared >= 0);
+    const tile = rule(DASH, '.dash-row .dash-tile', shared);
+    assert.deepEqual([tile['grid-row'], tile['grid-template-rows']], ['span 2', 'subgrid']);
+    assert.equal(rule(DASH, '.dash-row .dash-tile > :first-child', shared)['align-self'], 'end');
+    // The unseen third item is as high as the tile without its padding and its line (a subgrid's own min-height does not count)
+    const px = (v: string | undefined): number => parseFloat(v ?? '');
+    for (const from of [0, DASH.indexOf('@media (max-width: 480px)')]) {
+      const own = rule(DASH, '.dash-row .dash-tile', from);
+      assert.equal(px(rule(DASH, '.dash-row .dash-tile::before', from).height), px(own['min-height']) - 2 * px(own.padding) - 2);
+    }
+  });
+
+  it('v3.9: the comet leaves the narrowest phones, in English a little earlier, and the words have the whole tile then', () => {
+    for (const [query, sel] of [['@media (max-width: 340px)', 'html[data-hand]'], ['@media (max-width: 374px)', 'html[data-hand]:lang(en)']] as const) {
+      const at = DASH.indexOf(query);
+      assert.ok(at >= 0, query);
+      assert.equal(rule(DASH, `${sel} .dash-doodle-box`, at).display, 'none');
+      assert.equal(rule(DASH, `${sel} .dash-hero-text`, at).flex, '1 1 auto');
+    }
   });
 });
 
@@ -170,7 +192,8 @@ describe('chalk board (the most missed questions)', () => {
     assert.equal(path.stroke, 'var(--chalk)');
     assert.equal(path['stroke-linecap'], 'round');
     assert.equal(path.fill, 'none');
-    assert.match(BOARD_T, /ds\.map\(\(d, i\) => svg\('path', \{ d, class: `\$\{cls\} dash-s\$\{i \+ 1\}` \}\)\)/);
+    // (v3.9: the system look has one even line, its second stroke is empty and left out)
+    assert.match(read('../utils/svg.ts'), /ds\.flatMap\(\(d, i\) => \(d \? \[svg\('path', \{ d, class: `\$\{cls\} dash-s\$\{i \+ 1\}` \}\)\] : \[\]\)\)/);
     assert.match(BOARD_T, /sketchCurve\(lay\.curve, rng\(\d+\)/);
     assert.equal(rule(DASH, '.dash-chalk path.dash-chalk-hi').stroke, 'var(--chalk-hi)');
   });
@@ -266,8 +289,8 @@ describe('chalk board (the most missed questions)', () => {
     }
   });
 
-  it('wide screens (>= 900 px) use two equal columns, the phone column is untouched', () => {
-    const wide = DASH.indexOf('@media (min-width: 900px)');
+  it('from 700 px (v3.9; before: 900 px) two equal columns, the phone column is untouched', () => {
+    const wide = DASH.indexOf('@media (min-width: 700px)');
     assert.ok(wide >= 0);
     const page = rule(DASH, '.page-dash', wide);
     assert.equal(page['max-width'], '1080px');
@@ -275,9 +298,13 @@ describe('chalk board (the most missed questions)', () => {
     assert.equal(rule(DASH, '.page-dash > *', wide)['grid-column'], '1 / -1');
     assert.equal(rule(DASH, '.page-dash > .dash-rank, .page-dash > .dash-wrong', wide)['grid-column'], 'auto');
     assert.equal(rule(DASH, '.dash-row, .dash-row:is([data-n="4"], [data-n="5"], [data-n="6"])', wide)['grid-auto-flow'], 'column');
-    // the base column stays 560 px; the plane is hidden only on the narrowest phones
-    assert.equal(rule(DASH, '.page-dash')['max-width'], '560px');
-    assert.match(DASH, /@media \(max-width: 340px\) \{\s*html\[data-hand\] \.dash-doodle \{ display: none; \}/);
+    // v3.9: below that, five tiles are a row of three and a row of two, without a hole
+    const narrow = DASH.indexOf('@media (max-width: 699px)');
+    assert.ok(narrow >= 0);
+    assert.equal(rule(DASH, '.dash-row[data-n="5"]', narrow)['grid-template-columns'], 'repeat(6, minmax(0, 1fr))');
+    assert.equal(rule(DASH, '.dash-row[data-n="5"] .dash-tile:nth-child(n+4)', narrow)['grid-column'], 'span 3');
+    // v3.9: below 700 px the column fills the page
+    assert.equal(rule(DASH, '.page-dash')['max-width'], '100%');
     assert.ok(!DASH.includes('.dash-skel') && !DASH.includes('.dash-bar'));
   });
 });

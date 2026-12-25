@@ -57,13 +57,18 @@ export default defineCatalog({
     'aiplus.panel.expand': 'Expand',
     'aiplus.panel.collapse': 'Collapse',
     'aiplus.panel.empty': 'Press AI hint or AI analysis to see it here.',
-    'aiplus.panel.notAsked': 'No {label} for this question yet. Press {label} to ask.',
+    'aiplus.panel.notAsked': 'This question has no {label} yet.',
+    'aiplus.panel.ask': 'Get the {label}',
     'aiplus.panel.idleTitle': 'AI hint / AI analysis',
     'aiplus.panel.unavailable': '{label} · Unavailable',
     'aiplus.panel.copied': 'Copied',
     'aiplus.saved': 'Saved in AI Chat',
     'aiplus.savedTip': 'Saved in the AI Chat “{title}”',
     'aiplus.panel.regenerating': 'Writing a new answer…',
+    // v3.9: the note before the analysis of a question that is not checked yet
+    'aiplus.cover.text': 'The analysis gives the answer away. Try it yourself first?',
+    'aiplus.cover.hint': 'Hint first',
+    'aiplus.cover.show': 'Show analysis',
     // v1.0 controls (F5c)
     // v1.0 summary (F6)
     // v1.0 records (F12)
@@ -88,7 +93,7 @@ export default defineCatalog({
     'aiplus.state.saved': '保存于 {time}',
     'aiplus.truncated': '回答没有写完就中断了。',
     'aiplus.truncatedAdmin': '如果经常这样，可以在「AI 设置 › AI 安全 › 安全上限」调高「每条回答最多 Token 数」。',
-    'aiplus.otherLang': '这个回答是{lang}的。重新生成即可换成设置里的语言。',
+    'aiplus.otherLang': '这个回答用的是 {lang}。点「重新生成」就会换成你设置里的语言。',
     'aiplus.keyChanged': '这道题的答案后来改过，这条解析是按旧答案写的。请重新生成。',
     'aiplus.withheld': '这个提示透露了答案，已被隐藏。请重新生成。',
     'aiplus.failed.prev': '新的回答没有完成（{reason}），下面是上一次的回答。',
@@ -120,13 +125,18 @@ export default defineCatalog({
     'aiplus.panel.expand': '展开',
     'aiplus.panel.collapse': '收起',
     'aiplus.panel.empty': '点「AI 提示」或「AI 解析」，会在这里显示。',
-    'aiplus.panel.notAsked': '这道题还没有 {label}。点「{label}」生成。',
+    'aiplus.panel.notAsked': '这道题还没有 {label}。',
+    'aiplus.panel.ask': '生成 {label}',
     'aiplus.panel.idleTitle': 'AI 提示 / AI 解析',
     'aiplus.panel.unavailable': '{label} · 无法使用',
     'aiplus.panel.copied': '已复制',
     'aiplus.saved': 'AI 对话已记录',
     'aiplus.savedTip': '已保存在 AI 对话「{title}」中',
     'aiplus.panel.regenerating': '正在重新生成…',
+    // v3.9: the note before the analysis of a question that is not checked yet
+    'aiplus.cover.text': '解析里有答案。先自己做做看？',
+    'aiplus.cover.hint': '先看提示',
+    'aiplus.cover.show': '直接看解析',
     // v1.0 controls (F5c)
     // v1.0 summary (F6)
     // v1.0 records (F12)
@@ -183,13 +193,18 @@ export default defineCatalog({
     'aiplus.panel.expand': '展開',
     'aiplus.panel.collapse': '折りたたむ',
     'aiplus.panel.empty': '「AI ヒント」か「AI 解説」を押すと、ここに表示されます。',
-    'aiplus.panel.notAsked': 'この問題の{label}はまだありません。「{label}」を押すと作成します。',
+    'aiplus.panel.notAsked': 'この問題の {label}はまだありません。',
+    'aiplus.panel.ask': '{label}を生成',
     'aiplus.panel.idleTitle': 'AI ヒント / AI 解説',
     'aiplus.panel.unavailable': '{label} · 利用不可',
     'aiplus.panel.copied': 'コピーしました',
     'aiplus.saved': 'AI チャットに保存済み',
     'aiplus.savedTip': 'AI チャット「{title}」に保存されています',
     'aiplus.panel.regenerating': '新しい回答を作成中…',
+    // v3.9: the note before the analysis of a question that is not checked yet
+    'aiplus.cover.text': '解説には答えが書いてあります。先に自分で考えてみませんか？',
+    'aiplus.cover.hint': 'まずヒントを見る',
+    'aiplus.cover.show': '解説を見る',
     // v1.0 controls (F5c)
     // v1.0 summary (F6)
     // v1.0 records (F12)

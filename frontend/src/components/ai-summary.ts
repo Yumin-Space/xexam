@@ -24,7 +24,9 @@ import { h } from '../utils/dom.ts';
 import { fillMarkdown } from './ai-render.ts';
 import { iconButton } from './icon-button.ts';
 import { miniIcon, type MiniIcon } from './mini-icons.ts';
-import { announce, focusOpener, kindWord, noteIsAlert, noteText, phaseKey, truncatedText, replaceKeepingFocus, safeInsets, stateText, type StudyUiDeps } from './ai-study-ui.ts';
+import { announce, focusOpener, kindWord, noteIsAlert, noteText, phaseKey, truncatedText, replaceKeepingFocus, safeInsets, stateText, waitText, type StudyUiDeps } from './ai-study-ui.ts';
+import { handMode } from './hand-mode.ts';
+import { pencilPage, pencilTail, setPencilText } from './writing-pencil.ts';
 import type { AiCallBlock } from '../types/api.ts';
 
 /** The summary of one record (`target` may be left out: it is the original shape) */
@@ -272,10 +274,11 @@ function paint(): void {
   ui.noteRow.hidden = note === '';
 
   const text = refusal && v.note?.kind === 'error' ? noteText(v.note, deps, null) : v.text;
-  if (text.trim() === '' && (v.phase === 'loading' || v.phase === 'requesting' || v.phase === 'streaming')) {
-    // Nothing to read yet (a reasoning model may think for a while): say what is going on in the window itself
-    const line = stateText(v);
-    if (lastText !== null || ui.body.textContent !== line) ui.body.replaceChildren(h('p', { class: 'aip-pending' }, miniIcon('refresh', 'aip-ami'), line));
+  const awaited = text.trim() === '' && (v.phase === 'loading' || v.phase === 'requesting' || v.phase === 'streaming');
+  if (awaited) {
+    // Nothing to read yet (a reasoning model may think for a while): the pencil writes on an empty page (system look: a turning icon)
+    const line = waitText(v);
+    if (!setPencilText(ui.body, line)) ui.body.replaceChildren(pencilPage(line));
     lastText = null;
   } else if (text !== lastText) {
     lastText = text;
@@ -284,6 +287,7 @@ function paint(): void {
     fillMarkdown(scroller, text);
     if (v.phase === 'streaming' && atBottom) scroller.scrollTop = scroller.scrollHeight;
   }
+  pencilTail(ui.body, v.phase === 'streaming' && v.waiting !== true && !awaited);
   // A new answer is on its way and the old one is still on screen: dimmed, with a line that says so
   ui.body.classList.toggle('aip-wait', v.waiting === true);
   if (v.waiting) ui.body.setAttribute('data-wait', t('aiplus.panel.regenerating'));
@@ -291,7 +295,8 @@ function paint(): void {
   if (refusal) ui.body.setAttribute('role', 'alert');
   else ui.body.setAttribute('role', 'region');
 
-  ui.state.textContent = stateText(v);
+  // The pencil says it already (the system look says it in both places)
+  ui.state.textContent = !awaited ? stateText(v) : handMode() ? '' : waitText(v);
 
   // Header and footer buttons: rebuilt only when their signature changes (never on a streaming repaint, which would drop the
   // focus of Stop / Copy and lose a click); handlers read the current state when clicked
@@ -300,7 +305,7 @@ function paint(): void {
   const chatId = entry?.chatId ?? null;
   const running = v.note?.kind === 'busy' && v.note.running ? v.note.running : null;
   const capped = regen && block != null;
-  const sig = [key, v.text.trim() === '', v.canStop, regen, capped, running ? running.chatId : '-', chatId ?? '-', savedInChat(entry), entry?.chatTitle ?? ''].join('|');
+  const sig = [key, awaited, v.text.trim() === '', v.canStop, regen, capped, running ? running.chatId : '-', chatId ?? '-', savedInChat(entry), entry?.chatTitle ?? ''].join('|');
   if (sig !== actsSig) {
     actsSig = sig;
     // Was the focus on a header / footer / note button? The boxes are rebuilt below; when none keeps a usable button for it, the
@@ -346,7 +351,8 @@ function paint(): void {
     });
     copy.disabled = v.text.trim() === '';
     copyBtn = copy;
-    foot.push(copy);
+    // Nothing to copy while the first words are awaited
+    if (!awaited) foot.push(copy);
     foot.push(savedNote(savedInChat(entry), entry?.chatTitle ?? null));
     replaceKeepingFocus(ui.foot, foot);
 

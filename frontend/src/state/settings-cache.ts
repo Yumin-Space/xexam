@@ -14,6 +14,7 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   answerFx: true,
   push: true,
   tz: 'auto',
+  handMode: true,
 });
 
 const isTheme = (v: unknown): v is Theme => v === 'system' || v === 'light' || v === 'dark';
@@ -33,6 +34,7 @@ export function normalizeSettings(raw: unknown): Settings {
     answerFx: typeof o.answerFx === 'boolean' ? o.answerFx : DEFAULT_SETTINGS.answerFx,
     push: typeof o.push === 'boolean' ? o.push : DEFAULT_SETTINGS.push,
     tz: isTz(o.tz) ? o.tz : DEFAULT_SETTINGS.tz,
+    handMode: typeof o.handMode === 'boolean' ? o.handMode : DEFAULT_SETTINGS.handMode,
   };
 }
 
@@ -46,10 +48,50 @@ export function browserUiLang(): UiLang {
   return 'en';
 }
 
+/** The look this browser showed everybody up to v3.8; null: none was chosen, or everybody who used this browser has taken it along */
+export function legacyHand(): boolean | null {
+  try {
+    const v = localStorage.getItem(paths.legacyHand);
+    return v === null ? null : v !== '0';
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The look this browser showed one user up to v3.8, as long as it is not in their account: their cache here is from before v3.9 and does not
+ * know the look ([`cacheSettings`] keeps it so until then). null: none, also for somebody who is new to this browser.
+ */
+export function oldHandOf(userId: number): boolean | null {
+  try {
+    const raw = localStorage.getItem(settingsKey(userId));
+    return raw !== null && (JSON.parse(raw) as Partial<Settings> | null)?.handMode === undefined ? legacyHand() : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Removes the browser's old look once nobody waits for it */
+export function dropLegacyHand(): void {
+  if (legacyHand() === null) return;
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i), id = Number(/^xexam\.u(\d+)\./.exec(key ?? '')?.[1]);
+      if (key === settingsKey(id) && oldHandOf(id) !== null) return;
+    }
+    localStorage.removeItem(paths.legacyHand);
+  } catch {
+    /* only an old copy */
+  }
+}
+
 function read(key: string): Settings | null {
   try {
     const raw = localStorage.getItem(key);
-    return raw == null ? null : normalizeSettings(JSON.parse(raw));
+    if (raw == null) return null;
+    const o = JSON.parse(raw) as Partial<Settings> | null;
+    // (a cache written before v3.9 does not know the look)
+    return normalizeSettings({ ...o, handMode: o?.handMode ?? legacyHand() });
   } catch {
     return null;
   }
@@ -76,15 +118,16 @@ export function cachedSettingsOf(userId: number): Settings | null {
  */
 export function cachedSettings(): Settings {
   const last = lastUserId();
-  return (last != null ? read(settingsKey(last)) : null) ?? read(paths.legacySettings) ?? { ...DEFAULT_SETTINGS, uiLang: browserUiLang() };
+  return (last != null ? read(settingsKey(last)) : null) ?? read(paths.legacySettings) ?? normalizeSettings({ ...DEFAULT_SETTINGS, uiLang: browserUiLang(), handMode: legacyHand() });
 }
 
 /**
- * The settings of the very first paint: [`cachedSettings`], with the language picked on the sign-in page when a sign-in just
+ * The settings of the very first paint: [`cachedSettings`], with what was chosen on the sign-in page of this tab ([`pickedLook`]),
+ * and with the language of the sign-in page when a sign-in just
  * reloaded the page (see [`carryLanguage`]); that note is read once and removed.
  */
 export function firstPaintSettings(): Settings {
-  const base = cachedSettings();
+  const base = { ...cachedSettings(), ...pickedLook() };
   let carried: string | null = null;
   try {
     carried = sessionStorage.getItem(paths.pendingLang);
@@ -93,6 +136,48 @@ export function firstPaintSettings(): Settings {
     /* not available: the cache decides */
   }
   return isUiLang(carried) ? { ...base, uiLang: carried } : base;
+}
+
+/** v3.9: what the keys of the sign-in page change */
+export type Look = Partial<Pick<Settings, 'theme' | 'uiLang' | 'handMode'>>;
+
+/** What was chosen on the sign-in page of this tab (sessionStorage), until somebody signs in; {}: nothing */
+export function pickedLook(): Look {
+  try {
+    const o = JSON.parse(sessionStorage.getItem(paths.pendingLook) ?? '{}') as Record<string, unknown>;
+    return {
+      ...(isTheme(o.theme) ? { theme: o.theme } : {}),
+      ...(isUiLang(o.uiLang) ? { uiLang: o.uiLang } : {}),
+      ...(typeof o.handMode === 'boolean' ? { handMode: o.handMode } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
+/** Keeps it for this tab, also over a reload; {}: forgets it */
+export function keepLook(look: Look): void {
+  try {
+    if (Object.keys(look).length) sessionStorage.setItem(paths.pendingLook, JSON.stringify(look));
+    else sessionStorage.removeItem(paths.pendingLook);
+  } catch {
+    /* not available: the choice lasts until the page is loaded again */
+  }
+}
+
+/**
+ * v3.9 (owner): the account's own settings always count, the keys of the sign-in page change that page only. What an account has not
+ * stored yet it takes, once, from what was chosen there, or for the hand-written look from what this browser showed that person up to v3.8
+ * (`browserHand`, [`oldHandOf`]). `stored`: the keys the
+ * account has (undefined: an older server does not say it: nothing). The language: [`langToStore`].
+ */
+export function lookToStore(picked: Look, browserHand: boolean | null, stored: readonly string[] | undefined): Look {
+  if (!stored) return {};
+  const hand = picked.handMode ?? browserHand;
+  return {
+    ...(picked.theme && !stored.includes('theme') ? { theme: picked.theme } : {}),
+    ...(hand !== null && !stored.includes('handMode') ? { handMode: hand } : {}),
+  };
 }
 
 /** Keeps the sign-in page's language for the page load that follows (read by [`firstPaintSettings`]). */
@@ -117,12 +202,16 @@ export function langToStore(picked: UiLang | null, s: Settings, stored: boolean 
   return picked && picked !== s.uiLang && untouched ? picked : null;
 }
 
-/** Caches the settings of the signed-in user (nothing when nobody is signed in) */
-export function cacheSettings(s: Settings): void {
+/**
+ * Caches the settings of the signed-in user (nothing when nobody is signed in). `stored`: the keys the account has, as in [`lookToStore`]. A look
+ * from before v3.9 that is not among them yet stays out of the cache, so a save that failed is tried again at the next start.
+ */
+export function cacheSettings(s: Settings, stored?: readonly string[]): void {
   const id = storageOwner();
   if (id == null) return;
+  const waits = !stored?.includes('handMode') && oldHandOf(id) !== null;
   try {
-    localStorage.setItem(settingsKey(id), JSON.stringify(s));
+    localStorage.setItem(settingsKey(id), JSON.stringify(waits ? { ...s, handMode: undefined } : s));
   } catch {
     /* only a cache */
   }

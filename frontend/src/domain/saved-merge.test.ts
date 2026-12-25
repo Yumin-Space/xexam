@@ -114,6 +114,13 @@ test('countsOf: the answered questions, and the time left of a timed exam only',
   assert.equal(countsOf(st({ kind: 'exam', limit: 600, elapsed: 900 })).timeLeft, 0);
 });
 
+test('v3.9: what was chosen survives the merge with a server that keeps only the sheets', () => {
+  const mine = st({ sheets: ['1\u0001S'], pick: { n: 20, weak: false } });
+  assert.deepEqual(overlay(st({ sheets: ['1\u0001S'] }), mine, ['a']).pick, { n: 20, weak: false });
+  assert.deepEqual(cleanState(JSON.parse(JSON.stringify(mine)))?.pick, { n: 20, weak: false });
+  for (const pick of [5, { n: 0 }, { n: 'x' }, null]) assert.equal('pick' in cleanState({ ...st(), pick })!, false);
+});
+
 test('placeSig and sameContent: the clock never counts', () => {
   const a = st({ answers: { a: ['A'] }, elapsed: 5 });
   assert.equal(placeSig(a), placeSig({ ...a, elapsed: 500, warned: true }));

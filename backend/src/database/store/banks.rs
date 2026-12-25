@@ -20,7 +20,7 @@
 //! - The `*_as` methods take that viewer: the bank list is limited to the visible banks, and deleting a bank checks the owner
 //!   inside the same transaction as the delete ([`DbError::NotBankOwner`] = nothing written).
 use super::records::{recount_attempt, snapshot_ids};
-use super::{run_tx, users, Store, IN_CHUNK};
+use super::{days, run_tx, users, Store, IN_CHUNK};
 use crate::error::DbError;
 use crate::models::{figure_mime, BankScope, DeletedBank, FigureData, Question, Viewer};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -894,7 +894,8 @@ fn visible_banks_stamp(g: &Connection, ids: &BTreeSet<i64>) -> Result<String, Db
 }
 
 /// Deletes the statistics and the record items of `questions`: of every user, or of `only_user`. By question, not record by
-/// record (the store lock is held until the commit). Returns the records that lost items.
+/// record (the store lock is held until the commit). Returns the records that lost items; they are taken out of the study
+/// days, and the caller adds those that stay again.
 fn delete_study_data(
     c: &Connection,
     questions: &[String],
@@ -925,6 +926,9 @@ fn delete_study_data(
             touched.insert(row?);
         }
     }
+    for attempt in &touched {
+        days::take_out(c, *attempt)?;
+    }
     exec_in_chunks(
         c,
         &format!("DELETE FROM attempt_items WHERE question_id IN ({{marks}}){items}"),
@@ -941,7 +945,7 @@ impl Store {
     /// records show the questions as deleted, and importing the sheet into the same bank again brings the statistics back to
     /// life (the ids are the same). With it the statistics and the exam items of those questions go (the viewer's own when a
     /// bank manager, everyone's for an administrator), the exams left without any item too, and the score of the others is
-    /// worked out again from what is left.
+    /// worked out again from what is left. The study days lose what these records lose.
     pub fn delete_sheets_as(
         &self,
         viewer: &Viewer,
@@ -1001,6 +1005,7 @@ impl Store {
                 for attempt in touched {
                     if del.execute(params![attempt])? == 0 {
                         recount_attempt(c, attempt, &named)?;
+                        days::add(c, attempt)?;
                     }
                 }
             }
@@ -1025,8 +1030,9 @@ impl Store {
     /// (`user_banks`), its pictures and the bank row. With `with_records` also its study data: the `user_stats` and `attempt_items` rows of
     /// those questions, and every exam record whose `banks` snapshot names only this bank or banks deleted earlier (with the
     /// rest of its detail; the score of a record that also has other questions is worked out again from them) — of every user when an administrator deletes it, of the viewer only otherwise (other users'
-    /// records stay; their questions then show as deleted). `Ok(None)` = no such bank; [`DbError::NotBankOwner`] = the viewer
-    /// may not delete it (both: nothing written).
+    /// records stay; their questions then show as deleted). The study days lose what these records lose; what older records,
+    /// no longer kept, did on a day stays: nobody knows their banks any more. `Ok(None)` = no such bank;
+    /// [`DbError::NotBankOwner`] = the viewer may not delete it (both: nothing written).
     pub fn delete_bank_as(
         &self,
         viewer: &Viewer,
@@ -1084,15 +1090,19 @@ impl Store {
                     out
                 };
                 for attempt_id in only_this {
+                    if !touched.remove(&attempt_id) {
+                        // A record without detail, or whose questions were deleted earlier
+                        days::take_out(c, attempt_id)?;
+                    }
                     c.execute(
                         "DELETE FROM attempt_items WHERE attempt_id=?1",
                         params![attempt_id],
                     )?;
                     c.execute("DELETE FROM attempts WHERE id=?1", params![attempt_id])?;
-                    touched.remove(&attempt_id);
                 }
                 for attempt in touched {
                     recount_attempt(c, attempt, &HashSet::new())?;
+                    days::add(c, attempt)?;
                 }
             }
             Ok(Some(DeletedBank {

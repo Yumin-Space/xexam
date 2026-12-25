@@ -171,7 +171,7 @@ fn add_columns(c: &rusqlite::Connection, list: &[(&str, &str, &str)], skip: &[&s
 
 fn build_historic(path: &Path, n: u32, prerelease_v4: bool) {
     use xexam_backend::database::schema as sc;
-    assert!((1..=14).contains(&n), "schema {n}");
+    assert!((1..=15).contains(&n), "schema {n}");
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).expect("create dir");
     }
@@ -264,6 +264,11 @@ fn build_historic(path: &Path, n: u32, prerelease_v4: bool) {
     if n >= 14 {
         c.execute_batch(sc::MIGRATE_V14_FIGURES).expect("v14");
     }
+    if n >= 15 {
+        add_columns(&c, &sc::V15_COLUMNS, &[]);
+        c.execute_batch(sc::V15_SAVED_INDEX).expect("v15");
+        c.execute_batch(sc::V15_INDEXES).expect("v15");
+    }
     // schema 1 files may have no stamp at all; a stamp "1" is read the same way
     c.execute(
         "INSERT INTO meta(key, value) VALUES('schema', ?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -272,7 +277,7 @@ fn build_historic(path: &Path, n: u32, prerelease_v4: bool) {
     .expect("stamp");
 }
 
-/// A genuine, empty schema-`n` file (1..=14) built from the public schema constants in chain order, with `meta.schema = n`.
+/// A genuine, empty schema-`n` file (1..=15) built from the public schema constants in chain order, with `meta.schema = n`.
 /// No default administrator and no `meta` marks: tests add self-made rows with raw rusqlite (the bundled SQLite has foreign keys ON on a raw
 /// connection: switch them off first to plant orphans).
 pub fn historic(path: &Path, n: u32) {

@@ -70,7 +70,8 @@ const fileFor = (family: string, c: number): string | null =>
 const HAN_FILE = 'xiaolai-hand-han.woff2';
 const PARTS = new Map(['latin', 'kana', 'ui', 'han'].map((k) => [`xiaolai-hand-${k}.woff2`, charsOf(new URL(`assets/fonts/xiaolai-hand-${k}.woff2`, SRC))]));
 const SOURCE = charsOf(new URL('../../tools/fonts/xiaolai-hand.woff2', SRC));
-const QUOTES = [0x2018, 0x2019, 0x201c, 0x201d, 0x2026];
+/** Full-width in this font: the normal face draws them, so a line is as long with "Aa" on and off */
+const PAGE_FONT = [0xb7, 0x2018, 0x2019, 0x201c, 0x201d];
 
 test('the four files hold every character of the source font, each exactly once, and nothing else is bundled', () => {
   assert.ok(SOURCE.size > 5000);
@@ -90,8 +91,8 @@ test('the @font-face rules send every character to the file that holds it', () =
   for (const [file, chars] of PARTS) {
     for (const c of chars) {
       const at = `U+${c.toString(16)}`;
-      assert.equal(fileFor('Xexam Hand', c), file, at);
-      assert.equal(fileFor('Xexam Hand Latin', c), QUOTES.includes(c) ? null : file, `${at} (English)`);
+      assert.equal(fileFor('Xexam Hand', c), PAGE_FONT.includes(c) ? null : file, at);
+      assert.equal(fileFor('Xexam Hand Latin', c), [...PAGE_FONT, 0x2026].includes(c) ? null : file, `${at} (English)`);
     }
   }
 });
@@ -108,7 +109,22 @@ test('no UI text needs the large file (else run tools/fonts/subset_hand_font.py 
   assert.equal([...missing].join(''), '');
 });
 
-test('English text uses the face without the full-width quotes, Chinese and Japanese text the complete one', () => {
+test('no UI text has a letter that nobody drew: it would stand in the system face in the middle of a hand-written sentence', async () => {
+  // Three spaces, and the full-width wave between two numbers (the pages of the question banks)
+  const known = new Set(['\u00a0', '\u200b', '\u3000', '\uff5e']);
+  const missing: string[] = [];
+  for (const f of readdirSync(new URL('i18n/catalog/', SRC))) {
+    const texts = ((await import(new URL(`i18n/catalog/${f}`, SRC).href)) as { default: Record<string, Record<string, string>> }).default;
+    for (const [lang, dict] of Object.entries(texts)) {
+      for (const [key, text] of Object.entries(dict)) {
+        for (const ch of text) if (!SOURCE.has(ch.codePointAt(0)!) && ch !== '\n' && !known.has(ch)) missing.push(`${lang} ${key}: ${ch}`);
+      }
+    }
+  }
+  assert.deepEqual(missing, [], 'choose another word (tools/fonts/xiaolai-hand.woff2 has all letters there are)');
+});
+
+test('English text uses the face without the full-width ellipsis, Chinese and Japanese text the complete one', () => {
   let base = 0;
   for (const f of ['dashboard', 'home', 'quiz', 'records', 'review', 'ai', 'settings']) {
     const css = read(`styles/${f}.css`).replace(/\/\*[\s\S]*?\*\//g, '');
@@ -121,5 +137,6 @@ test('English text uses the face without the full-width quotes, Chinese and Japa
       if (m[3] === 'en') base++;
     }
   }
-  assert.equal(base, 7);
+  // one base rule each in dashboard, home, quiz, records, review and ai (v3.9: settings uses --hand)
+  assert.equal(base, 6);
 });

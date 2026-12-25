@@ -11,6 +11,8 @@ import { circlePoly, hachure, rng, sketchCircle, sketchCurve } from '../domain/s
 import { t } from '../i18n/index.ts';
 import { onClearUserData } from '../state/store.ts';
 import { h } from '../utils/dom.ts';
+import { drawIn, inkDot, inkLine } from '../utils/draw-in.ts';
+import { strokes, svg } from '../utils/svg.ts';
 
 /** The picked point: `hover` = a mouse over it or the keyboard on it, `pinned` = a tap or click; both survive a repaint */
 const pick: { hover: string | null; pinned: string | null } = { hover: null, pinned: null };
@@ -23,35 +25,24 @@ export function keepPick(ids: readonly string[]): void {
   if (!ids.includes(pick.hover ?? '')) pick.hover = null;
 }
 
-/** The last width a board was drawn at: the next render starts from it, so a repaint does not jump (0 = none yet: a guess) */
-let boardWidth = 0;
-const startWidth = (): number => boardWidth || boardWidthIn(document.documentElement.clientWidth, window.innerHeight);
-
-const SVGNS = 'http://www.w3.org/2000/svg';
-
-export function svg<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number> = {}, ...kids: Node[]): SVGElementTagNameMap[K] {
-  const el = document.createElementNS(SVGNS, tag);
-  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
-  el.append(...kids);
-  return el;
-}
-
-/** The two strokes of a sketched line: the first firm, the second a lighter retrace */
-export const strokes = (ds: readonly string[], cls: string): SVGPathElement[] =>
-  ds.map((d, i) => svg('path', { d, class: `${cls} dash-s${i + 1}` }));
+/** The boards that are equally wide: those of Home, the line of the study records, the bar of the notebook */
+type BoardKind = 'home' | 'trend' | 'meter';
+/** The last width of each kind: the next draw starts from it, so the page does not jump (none yet: a guess) */
+const widths = new Map<BoardKind, number>();
+const startWidth = (kind: BoardKind): number => widths.get(kind) ?? boardWidthIn(document.documentElement.clientWidth, window.innerHeight);
 
 /**
  * Keeps a board drawn at its real width: draws once at the last known width, then again whenever the width changes (a
  * ResizeObserver; it stops once the board has left the page).
  */
-export function fitBoard(board: HTMLElement, draw: (w: number) => void): void {
-  let drawn = startWidth();
+export function fitBoard(board: HTMLElement, kind: BoardKind, draw: (w: number) => void): void {
+  let drawn = startWidth(kind);
   draw(drawn);
   if (typeof ResizeObserver === 'undefined') return;
   const ro = new ResizeObserver(() => {
     if (!board.isConnected) { ro.disconnect(); return; }
     const w = Math.round(board.clientWidth);
-    if (w > 0 && w !== drawn) { drawn = w; boardWidth = w; draw(w); }
+    if (w > 0 && w !== drawn) { drawn = w; widths.set(kind, w); window.requestAnimationFrame(() => draw(w)); }
   });
   ro.observe(board);
 }
@@ -124,16 +115,18 @@ export function chalkBoard(rows: readonly WrongRow[], stats: (row: WrongRow) => 
   for (const r of rows) { labels[r.rank] = missesText(r.wrong); counts[r.rank] = r.wrong; }
   const buttons = new Map<string, HTMLButtonElement>();
   const rankOf = new Map(rows.map((r) => [r.id, r.rank]));
-  let lay = boardLayout(startWidth(), labels, counts);
+  const first = rows.find((r) => r.rank === 1)?.id ?? rows[0]?.id ?? '';
+  let lay = boardLayout(startWidth('home'), labels, counts);
   // The ring around the shown point lives in its own group: hover, focus and taps redraw only it (and the buttons' state)
   const ring = svg('g', { class: 'dash-chalk-ring' });
   const drawRing = (): void => {
-    const rank = rankOf.get(detailId(pick.hover, pick.pinned) ?? '');
+    const rank = rankOf.get(detailId(pick.hover, pick.pinned) ?? first);
     const p = lay.places.find((x) => x.rank === rank);
     ring.replaceChildren(...(p ? strokes(sketchCircle({ x: p.x, y: p.y }, p.r + 8, rng(200 + p.rank), lay), 'dash-chalk-hi') : []));
   };
   const paint = (): void => {
-    const shownId = detailId(pick.hover, pick.pinned);
+    // v3.9: nothing picked: the question missed most often, instead of an empty box
+    const shownId = detailId(pick.hover, pick.pinned) ?? first;
     layers.show(shownId);
     for (const [id, b] of buttons) {
       b.setAttribute('aria-pressed', String(pick.pinned === id));
@@ -162,18 +155,20 @@ export function chalkBoard(rows: readonly WrongRow[], stats: (row: WrongRow) => 
   const draw = (w: number): void => {
     lay = boardLayout(w, labels, counts);
     sizeBoard(board, art, lay);
-    const lines = svg('g', {}, ...curvePaths(lay));
+    const lines = svg('g', {}, ...curvePaths(lay).map(inkLine));
     const texts = svg('g', { class: 'dash-chalk-text' });
     for (const r of rows) {
       const p = lay.places.find((x) => x.rank === r.rank);
       if (!p) continue;
       const c = { x: p.x, y: p.y };
-      lines.append(
+      // v3.9: a point appears when the line passes it
+      const at = 90 + (640 * p.x) / lay.w;
+      lines.append(...[
         svg('path', { d: hachure(circlePoly(c, p.r - 0.6), 1.8, -41, rng(300 + p.rank), lay), class: 'dash-chalk-fill' }),
-        ...strokes(sketchCircle(c, p.r, rng(100 + p.rank), lay), 'dash-chalk-dot'));
-      texts.append(
+        ...strokes(sketchCircle(c, p.r, rng(100 + p.rank), lay), 'dash-chalk-dot')].map((x) => inkDot(x, at)));
+      texts.append(...[
         svg('text', { x: p.numX, y: p.numY, 'text-anchor': 'middle', class: p.rank === 1 ? 'dash-curve-n dash-curve-n1' : 'dash-curve-n' }, document.createTextNode(String(p.rank))),
-        svg('text', { x: p.labelX, y: p.labelY, 'text-anchor': p.anchor, class: `dash-curve-t dash-t${p.labelPx}` }, document.createTextNode(labels[p.rank] ?? '')));
+        svg('text', { x: p.labelX, y: p.labelY, 'text-anchor': p.anchor, class: `dash-curve-t dash-t${p.labelPx}` }, document.createTextNode(labels[p.rank] ?? ''))].map((x) => inkDot(x, at + 60)));
       const b = buttons.get(r.id);
       if (b) {
         b.style.left = `${p.target.x}px`;
@@ -186,7 +181,8 @@ export function chalkBoard(rows: readonly WrongRow[], stats: (row: WrongRow) => 
     art.replaceChildren(lines, texts);
     drawRing();
   };
-  fitBoard(board, draw);
+  fitBoard(board, 'home', draw);
+  drawIn(board, 'missed');
   const wrap = h('div', {
     class: 'dash-board-wrap',
     onkeydown: (e: KeyboardEvent) => { if (e.key === 'Escape' && pick.pinned) { pick.pinned = null; paint(); } },
@@ -199,7 +195,7 @@ export function chalkBoard(rows: readonly WrongRow[], stats: (row: WrongRow) => 
  *  it, so it is exactly as high as the boards of the other banks (`reserve`) and choosing a bank does not move the page */
 export function emptyBoard(text: string, stats: (row: WrongRow) => string, reserve: readonly WrongRow[]): HTMLElement {
   const ghost = h('div', { class: 'dash-board' });
-  fitBoard(ghost, (w) => { ghost.style.height = `${boardLayout(w).h}px`; });
+  fitBoard(ghost, 'home', (w) => { ghost.style.height = `${boardLayout(w).h}px`; });
   return h('div', { class: 'dash-none-stack' },
     h('div', { class: 'dash-board-wrap', 'aria-hidden': 'true' }, ghost,
       h('div', { class: 'dash-pick dash-pick-stack' }, ...pickLayers([], stats, reserve).el)),
@@ -210,7 +206,7 @@ export function emptyBoard(text: string, stats: (row: WrongRow) => string, reser
 export function boardSkeleton(): HTMLElement {
   const art = svg('svg', { class: 'dash-chalk', 'aria-hidden': 'true', focusable: 'false' });
   const board = h('div', { class: 'dash-board dash-board-skel' }, art);
-  fitBoard(board, (w) => {
+  fitBoard(board, 'home', (w) => {
     const lay = boardLayout(w);
     sizeBoard(board, art, lay);
     art.replaceChildren(...curvePaths(lay));

@@ -19,11 +19,11 @@
 .home-resume h2 { font-size: 15px; font-weight: 600; margin: 0; }
 .home-resume .rs-meta { margin: 0; font-size: 13.5px; color: var(--ink2); overflow-wrap: anywhere; }
 /* The bank and how far it is: the name is cut with an ellipsis, the count stays */
-.home-resume .rs-bank { display: flex; gap: 0 6px; font-size: 13px; }
+.home-resume .rs-bank { display: flex; align-items: baseline; gap: 0 6px; font-size: 13px; }
 .home-resume .rs-bank-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .home-resume .rs-bank-n { flex: none; white-space: nowrap; }
 .home-resume .rs-bank-n::before { content: "· "; }
-.home-resume .rs-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; }
+.home-resume .rs-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; min-height: 24px; }
 .home-resume .rs-where { font-size: 12.5px; color: var(--ink3); }
 .home-resume .rs-acts { display: flex; gap: 4px; flex: none; }
 /* "Continue" is a white key, not a second filled button: "Start exam" stays the one filled action of the column */
@@ -61,6 +61,8 @@
 /* The count: a small tag (darker than the track while unselected, the usual fill on the raised chip). The orange one
    (wrong answers) has an opaque card base under its tint, so the hover fill of the segment does not lower its contrast. */
 .mseg-n { font: 500 11.5px/1.6 var(--num), var(--en); padding: 0 5px; border-radius: 4px; background: var(--hover-strong); color: var(--ink2); }
+/* v3.9: no "0" beside "All" while nothing is ticked */
+.mseg-n:empty { display: none; }
 .mseg.weak .mseg-n, .mseg.weak:has(input:checked) .mseg-n {
   background-color: var(--card); background-image: linear-gradient(var(--answer-wrong-soft), var(--answer-wrong-soft)); color: var(--answer-wrong);
 }
@@ -141,7 +143,7 @@
 /* Pinned to the bottom of the viewport while the start panel is on screen (same pattern as the quiz's .pfoot).
    The negative margins cancel the .panel padding (24px; 18px 16px at 480px and below). */
 .home-go {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px;
+  display: flex; flex-direction: column; align-items: stretch; gap: 8px;
   position: sticky; bottom: 0; z-index: 5;
   margin: 0 -24px -24px; padding: 12px 24px calc(12px + env(safe-area-inset-bottom));
   background: var(--card); border-top: 1px solid var(--line-soft); border-radius: 0 0 9px 9px;
@@ -149,7 +151,7 @@
 }
 /* Start exam (primary) and Start practice (secondary) side by side, always the same width (v2.2, owner): two equal grid
    columns as wide as the longer label */
-.home-go-btns { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; flex: none; }
+.home-go-btns { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; flex: none; justify-self: start; align-self: flex-start; }
 /* (v0.7, owner) Start exam: a solid green button; Start practice: a solid orange one. White text in both themes (4.52:1 on
    the green; 5.03:1 / 4.65:1 on the light / dark orange); hover and pressed are one and two steps darker on the same Primer
    scale (more contrast, not less); the focus ring is the usual blue one; disabled fades like every other button. Only these
@@ -165,27 +167,68 @@
 .home-go-btns .btn.home-go-exam:active:not(:disabled) { background: var(--go-exam-active); border-color: var(--go-exam-active); }
 .home-go-btns .btn.home-go-practice:active:not(:disabled) { background: var(--go-practice-active); border-color: var(--go-practice-active); }
 .home-go-btns .btn.home-go-exam:focus-visible, .home-go-btns .btn.home-go-practice:focus-visible { outline: 2px solid var(--print); outline-offset: 2px; }
-.home-scoperow { flex: 1 1 10em; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.home-scoperow { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .home-scope { min-width: 0; font-size: 14px; font-weight: 400; color: var(--ink2); }
 /* Why something cannot start is one readable line above the buttons, never a narrow column beside them */
 .home-scoperow:has(> :is(.home-scope-warn, .home-scope-line)) { flex: 1 0 100%; order: -1; }
-/* "Same as last time": quiet, on the line that says nothing is ticked yet; the bank's name where there is room for it */
-.btn.home-again { position: relative; flex: 0 1 auto; min-width: 0; min-height: 28px; padding: 0 8px; font-size: 13px; font-weight: 500; color: var(--print); white-space: nowrap; }
+/* v3.9: nobody has a record yet: a drawn arrow points up to the list */
+.home-go-idle .home-scope-line { padding-block: 4px; }
+.home-up { width: 20px; height: 20px; margin-right: 6px; vertical-align: -5px; color: var(--print); }
+/* v3.9: "Same as last time" is the main key of the bar while nothing is ticked: what it is, the banks (cut when they are too long),
+   how many questions (never cut) */
+.btn.home-again {
+  flex: 1 1 auto; min-width: 0; min-height: 48px; justify-content: flex-start; gap: 10px; padding: 5px 12px; border-radius: 8px; text-align: left;
+  background: var(--print-soft); border-color: transparent; box-shadow: none; color: var(--ink); font-weight: 400;
+}
 .btn.home-again[hidden] { display: none; }
-.home-again-of { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ink3); font-weight: 400; }
-/* Count and shuffle sit in the bar, next to the scope text */
-.home-go-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; flex: none; font-size: 14px; color: var(--ink2); }
-.home-count, .home-shuffle { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; cursor: pointer; }
+@media (hover: hover) { .btn.home-again:hover { background: linear-gradient(var(--hover), var(--hover)), var(--print-soft); border-color: transparent; } }
+.home-again-ico { flex: none; width: 22px; height: 22px; color: var(--print); }
+.home-again-t { flex: 1 1 auto; min-width: 0; display: flex; align-items: baseline; gap: 0 10px; line-height: 1.35; }
+.home-again-t b { flex: none; font-size: 15px; font-weight: 600; }
+.home-again-of { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--ink2); }
+.home-again-n { flex: none; font-size: 13.5px; color: var(--ink2); white-space: nowrap; }
+/* v3.9: count, shuffle and the time limit are one line between the scope text and the buttons, and only there once something is ticked */
+.home-go-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; min-width: 0; font-size: 14px; color: var(--ink2); }
+.home-go-opts[hidden] { display: none; }
+.home-count, .home-shuffle, .home-limit-on { display: inline-flex; align-items: center; gap: 8px; min-height: 38px; white-space: nowrap; cursor: pointer; }
 .home-count input { width: 64px; min-height: 38px; padding: 2px 8px; font: 500 15px var(--num), var(--en); }
 @media (hover: hover) { .home-count input:hover:not(:focus):not(:disabled) { border-color: var(--ink3); } }
-.home-shuffle input { margin: 0; }
-/* v1.1 TL-1: the exam time limit: a tick box, a number field of the count field's size, the unit */
-.home-limit { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; cursor: pointer; }
-.home-limit input[type="checkbox"] { margin: 0; }
-.home-limit .home-limit-field { width: 64px; min-height: 38px; padding: 2px 8px; font: 500 15px var(--num), var(--en); cursor: text; }
-@media (hover: hover) { .home-limit .home-limit-field:hover:not(:focus):not(:disabled) { border-color: var(--ink3); } }
-.home-limit-err { flex: 1 0 100%; margin: 0; font-size: 13px; color: var(--danger); }
+.home-shuffle input, .home-limit-on input { margin: 0; }
+/* v1.1 TL-1: the exam time limit. v3.9: once ticked, the minutes between a − and a + key, and under the words how long that is for
+   each question */
+.home-limit { display: inline-flex; align-items: center; gap: 4px 12px; min-width: 0; }
+.home-limit-l { display: grid; line-height: 1.3; }
+.home-limit-each { font-size: 12px; color: var(--ink3); }
+.home-limit-set { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.home-limit-set[hidden], .home-limit-each[hidden] { display: none; }
+.home-limit-step { display: inline-flex; border: 1px solid var(--field-line); border-radius: 8px; background: var(--card); }
+.home-limit-key {
+  flex: none; width: 40px; min-height: 36px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--ink2);
+  cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+}
+.home-limit-key .ico { width: 18px; height: 18px; }
+.home-limit-key:active { background: var(--hover-strong); }
+@media (hover: hover) { .home-limit-key:hover { background: var(--hover); color: var(--ink); } }
+.home-limit-step .home-limit-field {
+  width: 48px; min-height: 36px; padding: 2px; border: 0; border-inline: 1px solid var(--line-soft); border-radius: 0; background: transparent;
+  font: 500 15px var(--num), var(--en); text-align: center; cursor: text;
+}
+.home-limit-step:has(.home-limit-field[aria-invalid="true"]) { border-color: var(--danger); }
+.home-limit-err { margin: 0; font-size: 13px; color: var(--danger); }
 .home-limit-err[hidden] { display: none; }
+
+/* v3.9: what moves in the bar: the options come in with the first tick, the pencil writes a stroke when its button comes alive (and
+   under a mouse). Once each; a redraw starts without the classes */
+@keyframes home-rise { from { opacity: 0; transform: translateY(8px); } }
+@keyframes home-write { 40% { transform: rotate(-8deg) translate(-1px, 1px); } }
+@keyframes home-write-hover { 40% { transform: rotate(-8deg) translate(-1px, 1px); } }
+.home-go-woke > :is(.home-scoperow, .home-go-opts) { animation: home-rise .16s ease-out; }
+.home-go-practice .hand-ico { transform-origin: 12% 88%; }
+.home-go-practice.home-alive .hand-ico { animation: home-write .22s ease-in-out .06s; }
+@media (hover: hover) { .home-go-practice:hover:not(:disabled) .hand-ico { animation: home-write-hover .22s ease-in-out; } }
+@media (prefers-reduced-motion: reduce) {
+  .home-go-woke > :is(.home-scoperow, .home-go-opts), .home-go-practice .hand-ico, .home-go-practice.home-alive .hand-ico, .home-go-practice:hover:not(:disabled) .hand-ico { animation: none; }
+}
 
 /* ---------- Fact lists (latest exam): property rows, see .props in main.css ---------- */
 .props.home-facts { margin: 16px 0 20px; }
@@ -203,25 +246,23 @@
 @media (max-width: 480px) {
   .resume.home-resume { padding: 12px 12px 12px 40px; }
   .home-resume .rs-ico { left: -26px; }
-  .home-go { margin: 0 -16px -18px; padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); gap: 8px 10px; }
-  /* phones: the scope text and the two options share the first row, the two Start buttons the second (equal halves) */
-  .home-go-btns { order: 2; width: 100%; }
+  .home-go { margin: 0 -16px -18px; padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); gap: 6px; }
+  .home-go-btns { width: 100%; }
   .home-go-btns .btn.big { min-width: 0; padding-inline: 12px; }
   .home-scope { font-size: 13px; line-height: 1.35; }
-  .home-scoperow { flex: 1 0 100%; }
-  .home-again-of { display: none; }
+  /* the key says it on two lines: a bank's name gets the whole width */
+  .home-again-t { display: grid; }
+  .home-again-of { font-size: 12.5px; }
   /* count, shuffle and the time limit on one line; ticked, the time limit gets a line of its own with its field. The line wraps
      where a language or a small screen has no room; never wider than the screen */
-  .home-go-opts { flex: 1 1 auto; min-width: 0; gap: 4px 12px; font-size: 13px; }
-  .home-count, .home-shuffle, .home-limit { gap: 6px; }
-  .home-count input, .home-limit .home-limit-field { width: 52px; padding-inline: 6px; }
-  .home-limit:has(> input:checked) { flex: 0 0 100%; }
-  .home-limit:not(:has(> input:checked)) > :is(.home-limit-field, .home-limit-unit) { display: none; }
+  .home-go-opts { gap: 4px 12px; font-size: 13px; }
+  .home-count, .home-shuffle, .home-limit-on { gap: 6px; }
+  .home-count input { width: 52px; padding-inline: 6px; }
+  .home-go-timed .home-limit { flex: 0 0 100%; justify-content: space-between; gap: 4px 8px; }
 }
 /* Touch screens: small controls stay small to look at, but an invisible margin (or the row) makes them ~44px to tap */
 @media (pointer: coarse), (max-width: 480px) {
   .home-pickacts .btn.quiet { min-height: 28px; }
-  .home-again::after { content: ""; position: absolute; inset: -9px -3px; }
   /* -9px: the ::after is placed from the padding box, inside the 1px border (28 - 2 + 18 = 44px) */
   .home-pickacts .btn.quiet::after { content: ""; position: absolute; inset: -9px -3px; }
   /* the segments sit 2px apart, so their tap areas only grow up and down */
@@ -229,19 +270,34 @@
   .home-sheetrow { min-height: 44px; padding-left: 42px; }
   .home-sheetrow + .home-sheetrow::before { left: 42px; }
   /* the count / shuffle labels are the tap targets around their small fields */
-  .home-count, .home-shuffle, .home-limit { min-height: 44px; }
-  /* the limit's label also holds its tick box, so the field itself is the 44 px tap target */
-  .home-count input, .home-limit .home-limit-field { min-height: 44px; font-size: 16px; }
+  .home-count, .home-shuffle, .home-limit-on { min-height: 44px; }
+  /* the limit's field and its two keys are tap targets of their own (44 px with the frame) */
+  .home-count input { min-height: 44px; font-size: 16px; }
+  .home-limit-step .home-limit-field { min-height: 44px; font-size: 16px; }
+  .home-limit-key { width: 44px; min-height: 44px; }
 }
 
 /* Phones: the "questions from" choice and the "select all / clear" buttons stay on the row of their heading.
    Tighter chips; every language keeps its word next to the count ("All 51", "Wrong 13", HM-3): English and Japanese use
    the short word, and the switch wraps under the title when there is no room. */
 @media (max-width: 480px) {
-  .home-setup-head { gap: 6px 8px; }
+  /* v3.9: the panel's title repeats the page's: only screen readers get it, and the switch fills the row (beside the AI button) */
+  .home-setup-head h2 { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+  .home-setup-head { gap: 6px 8px; margin-bottom: 14px; }
+  .home-setup-tools, .home-mode { flex: 1 1 auto; }
+  .mseg-group { display: flex; }
+  .mseg { flex: 1 1 auto; justify-content: center; }
   .mseg { gap: 4px; padding: 2px 8px 2px 7px; }
   .home-pickacts .btn.quiet { padding-inline: 8px; }
 }
+
+/* v3.9: the smallest phones: the line under the words already says minutes; the AI button and the switch stay on one row, also once the
+   counts are there (no icons in the switch) */
+@media (max-width: 370px) {
+  .home-setup-tools { flex-wrap: nowrap; justify-content: flex-start; gap: 6px; }
+  .home-gen-slot:not(:empty) + .home-mode .mseg-ico { display: none; }
+}
+@media (max-width: 350px) { .home-limit-unit { display: none; } }
 
 /* Motion: colour fades only, none when the system asks for less motion */
 @media (prefers-reduced-motion: reduce) {
@@ -319,7 +375,7 @@
    SH-1 makes .panel 14px 12px under PHONE, so the bar's negative margins cancel that padding. The bar's own padding is
    untouched. */
 @media (max-width: 600px), (orientation: landscape) and (max-height: 500px) { /* PHONE */
-  .home-go { margin: 0 -12px -14px; }
+  .home-go { margin: 0 -12px -14px; padding-inline: 12px; }
 }
 
 /* HM-4: the review count inside the sub line of a bank / sheet row; HM-5: the notebook figure as a link; HM-6: one-line resume card */
@@ -337,21 +393,55 @@
 /* Short landscape (a phone held sideways): the pinned start bar is one slim row (Start buttons, the scope text, count and
    shuffle), so the bank list keeps most of the 320-430 px high screen */
 @media (orientation: landscape) and (max-height: 500px) {
-  /* One row while it fits; on a narrower screen the options wrap under the buttons (the scope text shrinks to an ellipsis first,
-     the equal-width Start buttons keep 1fr columns that may shrink) */
-  .home-go { flex-wrap: wrap; gap: 8px; padding: 6px 12px calc(6px + env(safe-area-inset-bottom)); }
-  .home-go-btns { gap: 6px; grid-auto-columns: minmax(0, 1fr); }
+  /* One row while it fits: options, scope text, Start buttons (the scope text gives way first); with the time limit or a
+     reason to say the buttons get a second line */
+  .home-go { flex-flow: row wrap; align-items: center; gap: 6px 10px; padding: 6px 12px calc(6px + env(safe-area-inset-bottom)); }
+  .home-go-btns { gap: 6px; grid-auto-columns: minmax(0, 1fr); order: 2; margin-left: auto; align-self: center; }
   .home-go-btns .btn.big { min-width: 0; padding-inline: 10px; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .home-scoperow { flex: 1 1 0; }
-  .home-scope { font-size: 13px; line-height: 1.3; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .home-scoperow { flex: 1 1 0; order: 1; }
+  .home-scope { font-size: 13px; line-height: 1.3; }
+  /* what is asked: two short lines beside the buttons, then an ellipsis */
+  .home-scope:not(.home-scope-warn, .home-scope-line, .sr-only) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
   /* v3.5: the text that says why a Start button is grey is never cut: a line of its own above the buttons */
   .home-scope:is(.home-scope-warn, .home-scope-line) { white-space: normal; }
-  .home-go-opts { flex-wrap: nowrap; gap: 4px 8px; font-size: 13px; }
-  .home-count, .home-shuffle, .home-limit { gap: 6px; }
-  .home-count input, .home-limit .home-limit-field { width: 52px; padding-inline: 6px; font-size: 14px; }
+  /* v3.9: nothing ticked: "Same as last time" (or the way to the list) and the two buttons are the whole bar, one row */
+  .home-go-idle .home-scoperow:has(> :is(.home-again, .home-scope-line)) { flex: 1 1 0; order: 0; }
+  .btn.home-again { min-height: 44px; padding-block: 2px; }
+  .home-go-opts { flex-wrap: nowrap; gap: 4px 10px; font-size: 13px; }
+  .home-go-timed .home-go-opts { flex: 0 0 100%; }
+  .home-count, .home-shuffle, .home-limit-on { gap: 6px; }
+  .home-count input { width: 52px; padding-inline: 6px; }
   .home-limit { flex: none; }
-  /* as on an upright phone: the minutes field only while the time limit is ticked, so the options stay beside the buttons */
-  .home-limit:not(:has(> input:checked)) > :is(.home-limit-field, .home-limit-unit) { display: none; }
+  .home-limit-err { flex: 1 0 100%; }
+  /* v3.9: the banks come first: no second title, the choice of questions and "select all / clear" on one row, two columns of banks */
+  .home-setup { position: relative; display: flex; flex-direction: column; }
+  .home-setup > * { min-width: 0; }
+  /* the line about the notebook goes under the banks */
+  .home-setup > .mseg-hint { order: 1; }
+  .home-setup > .home-go { order: 2; }
+  .home-setup-head { justify-content: flex-start; margin-bottom: 8px; min-height: 32px; }
+  .home-setup-head h2, .home-pick-title { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+  .home-setup-head + .mseg-hint { margin: 8px 0; }
+  .home-pick-head { margin: 0; }
+  .home-pickacts { position: absolute; right: 12px; top: 10px; }
+  .home-setup-head:has(.home-gen-slot:not(:empty)) ~ .home-pick .home-pickacts { top: 17px; }
+  .home-picklist { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr)); gap: 8px 10px; align-items: start; }
+  .page-home .home-picklist > :is(.home-cat, .home-bank) { margin-top: 0; }
+}
+/* v3.9: the smallest phones held sideways. The AI button, the switch (without its icons) and "select all / clear" share the row while there
+   is room for them; below that the two keys have a row of their own. The key says it on two lines, as on an upright phone */
+@media (orientation: landscape) and (max-height: 500px) and (max-width: 700px) {
+  .home-gen-slot:not(:empty) + .home-mode .mseg-ico { display: none; }
+  .home-again-t { display: grid; }
+  .home-again-of { font-size: 12.5px; }
+}
+@media (orientation: landscape) and (max-height: 500px) and (max-width: 620px) {
+  .home-setup-head:has(.home-gen-slot:not(:empty)) ~ .home-pick .home-pickacts { position: static; }
+  .home-setup-head:has(.home-gen-slot:not(:empty)) ~ .home-pick .home-pick-head { margin-bottom: 6px; justify-content: flex-end; }
+  .btn.home-again { gap: 8px; padding-inline: 10px; }
+  .home-again-ico, .home-limit-unit { display: none; }
+  .home-go-opts { flex-wrap: wrap; column-gap: 8px; }
+  .home-limit { column-gap: 8px; }
 }
 
 /* v2.6 preview, blackboard mode (html[data-hand], the top-bar "Aa" switch): the Exam & practice page's own texts (titles,
@@ -360,9 +450,12 @@
 html[data-hand] .page-home { font-family: 'Xexam Hand Latin', var(--en); }
 html[data-hand]:lang(zh-CN) .page-home { font-family: 'Xexam Hand', var(--zh); }
 html[data-hand]:lang(ja) .page-home { font-family: 'Xexam Hand', var(--jp); }
-html[data-hand] .page-home :is(.home-picklist, .home-sheets, .mseg-n) { font-family: var(--en); }
-html[data-hand]:lang(zh-CN) .page-home :is(.home-picklist, .home-sheets, .mseg-n) { font-family: var(--zh); }
-html[data-hand]:lang(ja) .page-home :is(.home-picklist, .home-sheets, .mseg-n) { font-family: var(--jp); }
+html[data-hand] .page-home :is(.home-picklist, .home-sheets, .home-facts, .home-again-of) { font-family: var(--en); }
+html[data-hand] .home-resume .rs-meta { font-family: var(--en); }
+html[data-hand]:lang(zh-CN) .page-home :is(.home-picklist, .home-sheets, .home-facts, .home-again-of) { font-family: var(--zh); }
+html[data-hand]:lang(zh-CN) .home-resume .rs-meta { font-family: var(--zh); }
+html[data-hand]:lang(ja) .page-home :is(.home-picklist, .home-sheets, .home-facts, .home-again-of) { font-family: var(--jp); }
+html[data-hand]:lang(ja) .home-resume .rs-meta { font-family: var(--jp); }
 html[data-hand] .page-home .ico { filter: url(#xexam-hand) drop-shadow(.6px -.5px 0 currentColor); }
 html[data-hand] .page-home :is(.home-picklist, .home-sheets) .ico { filter: none; }
 
@@ -375,14 +468,14 @@ html[data-hand] :is(.home-go-exam, .home-go-practice) { display: inline-flex; al
   html[data-hand] .hand-ico { width: 20px; height: 15px; }
   html[data-hand] :is(.home-go-exam, .home-go-practice) > span { white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 }
-/* no room for the drawings: the smallest phones, and the smaller ones on their side (the start bar stays one row, the scope text readable) */
-@media (max-width: 360px), (orientation: landscape) and (max-height: 500px) and (max-width: 760px) {
-  html[data-hand] .hand-ico { display: none; }
+/* v3.9: with room, both buttons are as wide in the system look: the drawing stands where that one has air */
+@media (min-width: 481px) and (min-height: 501px) {
+  .home-go-btns { grid-auto-columns: minmax(168px, 1fr); }
+  html[data-hand] .home-go-btns .btn:is(.home-go-exam, .home-go-practice) { padding-inline: 13px; }
 }
-/* The minutes field takes the room of the scope text there: no text rather than a stub of it (the Count field shows the number,
-   screen readers still get the text) */
-@media (orientation: landscape) and (max-height: 500px) and (max-width: 760px) {
-  .home-go:has(.home-limit > input:checked) .home-scope:not(.home-scope-warn, .home-scope-line) { opacity: 0; }
+/* no room for the drawings: the smallest phones, and phones on their side (the start bar stays one row, the scope text readable) */
+@media (max-width: 360px), (orientation: landscape) and (max-height: 500px) {
+  html[data-hand] .hand-ico { display: none; }
 }
 .hand-ico path { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
 .hand-ico .dash-doodle-line.dash-s1 { stroke-width: 1.9; }
@@ -410,6 +503,8 @@ html[data-hand] :is(.home-go-exam, .home-go-practice) { display: inline-flex; al
 .home-catlabel { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
 .home-catname { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; overflow-wrap: anywhere; }
 .home-catcount { flex: none; font-size: 12.5px; color: inherit; white-space: nowrap; }
+/* v3.9: on the smallest phones the name needs the room: it would break inside a word */
+@media (max-width: 340px) { .home-catcount { display: none; } }
 .home-catbody { position: relative; padding: 10px 10px 10px 26px; }
 .home-catbody[hidden] { display: none; }
 /* The rail and one short branch to each bank card */

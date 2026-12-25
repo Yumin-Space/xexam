@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { BankSummary, RecordSummary } from '../types/api.ts';
-import { lastScope } from './last-scope.ts';
+import { sheetKey } from './choice.ts';
+import { choiceOf, lastScope } from './last-scope.ts';
 
 const bank = (id: number, sheets: Record<string, number>): BankSummary =>
   ({ id, name: `Demo ${id}`, sheets: Object.entries(sheets).map(([name, usable]) => ({ name, usable })) }) as unknown as BankSummary;
@@ -49,6 +50,18 @@ test('a small sheet is not ticked when its questions would have been in the reco
   }
   // half of them: missing both questions of B happens in one of four draws
   assert.deepEqual(sheetsOf([record([1], ['A'], 20)], [bank(1, { A: 40, B: 2 })]), { 1: ['A', 'B'] });
+});
+
+test('the browser that saved the newest record knows more: a bank that gave no question, how many were wanted', () => {
+  const banks = [bank(1, { A: 40, B: 2 }), bank(2, { A: 40 })];
+  const note = { record: 7, sheets: [sheetKey(1, 'A'), sheetKey(2, 'A'), sheetKey(9, 'A')], n: 30, weak: false };
+  const saved = { ...record([1], ['A'], 20), id: 7 };
+  const s = lastScope([saved], banks, note)!;
+  assert.deepEqual([s.banks.map((b) => [b.id, b.sheets]), s.total], [[[1, ['A']], [2, ['A']]], 30]);
+  assert.deepEqual(choiceOf(s), { sheets: note.sheets.slice(0, 2), n: 30, weak: false });
+  // another record is the newest one now (saved on another device), or nothing of the choice is left
+  assert.deepEqual(lastScope([{ ...saved, id: 8 }], banks, note)!.banks.map((b) => b.id), [1]);
+  assert.equal(lastScope([saved], [bank(3, { A: 40 })], note), null);
 });
 
 test('a notebook round keeps the banks', () => {

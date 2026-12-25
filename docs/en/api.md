@@ -22,7 +22,7 @@ Every route has one access level (the route table `ROUTES` in `backend/src/api/a
 | Method | Path | Access | Purpose | Writes to the database? |
 |---|---|---|---|---|
 | GET | `/api/info` | Public | Version, CPU architecture, whether the program can be shut down | No |
-| GET | `/api/auth/state` | Public | Who is signed in, and the stamps that tell an open page what changed *(v0.6; v3.8)* | No |
+| GET | `/api/auth/state` | Public | Who is signed in, and the stamps that tell an open page what changed *(v0.6; v3.8; v3.9)* | No |
 | POST | `/api/auth/login` | Public | Sign in *(v0.6)* | Yes (a new session) |
 | POST | `/api/auth/logout` | Signed in | Sign out *(v0.6)* | Yes (the session is deleted) |
 | POST | `/api/auth/password` | Signed in | Change your own password *(v0.6)*, *(v2.6)* with the username while it is not set | Yes |
@@ -85,7 +85,7 @@ Every route has one access level (the route table `ROUTES` in `backend/src/api/a
 
 *(v0.8)* Everything under `/api/ai/` (AI Chat, Memory, AI settings) is answered by ai-service, after Nginx had the backend check the request: section 5. Its answers are JSON with a stable `code` and, for the routes that write an answer (`send`, `retry`, `regenerate`, `edit` and the three `ask` routes), a stream of server-sent events. `/internal/*` is not reachable through Nginx (section 6).
 
-*(v0.9)* Four more routes under `/api/ai/` serve the AI+ feature in practice, on result pages and in Study records (section 5.5). `POST /api/attempt` takes two optional keys that say which session a record belongs to, and answers with the new record's id; `GET /api/record` returns them again. *(v3.8)* The main database is **schema 15** and the AI database **schema 12**; the upgrade of each writes a backup first (see [database.md](database.md)).
+*(v0.9)* Four more routes under `/api/ai/` serve the AI+ feature in practice, on result pages and in Study records (section 5.5). `POST /api/attempt` takes two optional keys that say which session a record belongs to, and answers with the new record's id; `GET /api/record` returns them again. The main database is **schema 16** *(v3.9)* and the AI database **schema 12** *(v3.8)*; the upgrade of each writes a backup first (see [database.md](database.md)).
 
 ## 2. What every response has in common
 
@@ -195,16 +195,17 @@ Public. Signed out (no cookie, or a session that is not valid any more):
 Signed in (also while the account must choose a new password):
 
 ```json
-{"user": {"id": 1, "username": "admin", "displayName": "Ann", "needsName": false, "role": "admin", "mustChangePassword": false, "canManageBanks": true, "canDownloadBanks": true, "aiAllowed": true}, "library": "3f0c9a7d5e21b4c88a9d0e6f17b2c453", "categories": "9b1e7c3a4d5f60821c7e0a4b3d9f5e12", "saved": "", "study": "5a0f3b1c9d7e42688b6c1d0e9f3a7b24", "prefs": "c17d2e8f40b95a3661d8e2f7a90b4c35", "aiAvailable": true, "session": {"rule": "admin", "idleSecs": 86400, "hardEndsAt": "2026-11-21 07:20:00", "hardEndsIn": 604800}, "logVisits": true, "push": {"enabled": true, "required": false}, "version": "3.8", "aiService": {"connected": true, "stopped": false, "lastSeen": 1789900000, "version": "3.8", "enabled": true, "link": true}}
+{"user": {"id": 1, "username": "admin", "displayName": "Ann", "needsName": false, "role": "admin", "mustChangePassword": false, "canManageBanks": true, "canDownloadBanks": true, "aiAllowed": true}, "library": "3f0c9a7d5e21b4c88a9d0e6f17b2c453", "categories": "9b1e7c3a4d5f60821c7e0a4b3d9f5e12", "saved": "", "study": "5a0f3b1c9d7e42688b6c1d0e9f3a7b24", "prefs": "c17d2e8f40b95a3661d8e2f7a90b4c35", "aiAvailable": true, "session": {"rule": "admin", "idleSecs": 86400, "hardEndsAt": "2026-11-21 07:20:00", "hardEndsIn": 604800}, "logVisits": true, "push": {"enabled": true, "required": false}, "version": "3.9", "now": "2026-11-14 07:20", "aiService": {"connected": true, "stopped": false, "lastSeen": 1789900000, "version": "3.9", "enabled": true, "link": true}}
 ```
 
 - *(v2.6)* `username` is the **login** (since v2.6 an e-mail address for every account the screens create; older logins such as `admin` stay valid). `displayName` is the user's own **username**, the name the screens show to everyone (the leaderboard, the greeting, the top bar, the menu), or `null` while it is not set; `needsName` is `true` exactly then. A session with `needsName` (or `mustChangePassword`) is held at the setup pages: see "Session and access level" in section 3.
 - `role` is `admin` or `user`. `canManageBanks` *(v0.7)* is `true` for every administrator, and for a plain user with the **Bank manager** permission. `canDownloadBanks` *(v1.6)* is `true` for every administrator, and for a plain user with the **Download banks** permission. `aiAllowed` *(v0.8)* is `true` for every administrator, and for a plain user with **AI+**; whether the user can use AI right now is in `GET /api/ai/status`. The same `user` object is in the answers of sign-in and of the password change.
 - `library` is an opaque stamp of the question banks the user may see: 32 hexadecimal digits, a digest that publishes none of the numbers it is made of. It changes whenever one of those banks is imported, replaced or deleted (also by the `import` command, from another process), and *(v0.7)* whenever the banks the user may see or manage change (an administrator assigned banks or changed the permission, a bank changed owner). Open pages compare it and re-read the banks when it changes. For a user limited to some banks, the stamp is made only of those banks: it neither reveals nor follows the size, the question count or the update times of the banks they cannot see.
 - `categories` *(v3.1)*, right after `library`, signed in only: an opaque stamp (32 hexadecimal digits) of the categories and the places of the banks the user can see in them. It changes when an administrator creates, renames, deletes or reorders categories or moves banks, and also when the set of visible banks changes. Open pages compare it and re-read `GET /api/banks` when it changes; `library` is not affected by category edits.
-- `saved`, `study` and `prefs` *(v3.8)*, signed in only: three more opaque stamps, so that an open page notices what another device of the same account changed. `saved` stands for the unfinished sessions (`GET /api/study/saved`, where it is called `stamp`) and is `""` when there is none; `study` for the records and the wrong-question statistics (`GET /api/records`, `GET /api/progress`; it follows the number of records, the newest id, and how many questions have statistics with how many answers); `prefs` for the stored settings (`GET /api/settings`). A page reads a stamp before the data it stands for and keeps it only once the data has arrived. All three are cheap to make, because open pages ask for them regularly.
+- `saved`, `study` and `prefs` *(v3.8)*, signed in only: three more opaque stamps, so that an open page notices what another device of the same account changed. `saved` stands for the unfinished sessions (`GET /api/study/saved`, where it is called `stamp`) and is `""` when there is none; `study` for the records and the wrong-question statistics (`GET /api/records`, `GET /api/progress`; it follows the number of records, the newest id, how many questions have statistics with how many answers and, since v3.9, the study days); `prefs` for the stored settings (`GET /api/settings`). A page reads a stamp before the data it stands for and keeps it only once the data has arrived. All three are cheap to make, because open pages ask for them regularly.
 - `session` and `logVisits` *(v1.3)* and `push` *(v3.1)* are described under "v1.3 additions to the public routes" below.
 - `version` *(v3.8)*: the running version, the same as in `GET /api/info`, so that an open page notices an upgrade.
+- `now` *(v3.9)*, signed in only: the local time of the server as `YYYY-MM-DD HH:MM`, the clock that writes `at` of the records. The page takes "today" from it, so that Home counts the right day also in a browser of another time zone.
 - `aiAvailable` *(v0.8, round 2)* is `true` while AI+ is available: ai-service has reported to the backend less than 60 seconds ago (and did not say it was stopping) **and** its **AI+ feature** switch in AI settings is on. It is the same for every signed-in user. The User management page uses it to decide whether to show the AI+ switches, and the backend uses it to refuse them (`POST /api/users/update` and `create`, below).
 - `aiService` *(v0.8, round 2)* is in the answer for **administrators only** (a plain user's answer has no such key). It is what the backend knows about ai-service, from its last report (the backend never calls ai-service; ai-service reports every 25 seconds, at once after a change, and once when it stops: section 6, `POST /internal/ai/heartbeat`). The report is kept in memory, so after a backend restart `lastSeen` is `null` until the next report arrives (usually within 5 seconds since v3.8, 25 at the latest).
 
@@ -288,7 +289,7 @@ Admin. Every account, ordered by id:
 | `otherUntil` / `otherRetryAfter` | Set only when the other browsers are locked at the same time, so the account is locked in every browser: the end of that second lock and its seconds (`null` / `0` otherwise) |
 
 ### `GET /api/users/records?user=<int>` *(v2.7)*
-Admin, read only. The study records of the user `user`, for the **Study records** page that User management opens. The answer is the one of `GET /api/records` for that user (`{"records": [RecordSummary, …], "retention": 500}`, the last finished first, every kept record) with one more key, `user`: `{"id": <int>, "username": "<login>", "displayName": "<username>" | null}`. It works for every account, other administrators and the caller included. `user` must be exactly one query parameter of 1–18 ASCII digits (percent-encoding is decoded) → otherwise **400** `请求的格式不对。`; an unknown user → **404** `这个用户不存在（可能已被删除），请刷新页面后再试。`. A plain user gets **403** `只有管理员可以进行这个操作。`.
+Admin, read only. The study records of the user `user`, for the **Study records** page that User management opens. The answer is the one of `GET /api/records` for that user (`{"records": [RecordSummary, …], "retention": 500, "days": [...]}`, the last finished first, every kept record; `days` since v3.9) with one more key, `user`: `{"id": <int>, "username": "<login>", "displayName": "<username>" | null}`. It works for every account, other administrators and the caller included. `user` must be exactly one query parameter of 1–18 ASCII digits (percent-encoding is decoded) → otherwise **400** `请求的格式不对。`; an unknown user → **404** `这个用户不存在（可能已被删除），请刷新页面后再试。`. A plain user gets **403** `只有管理员可以进行这个操作。`.
 
 A read of the list writes the activity entry `users.viewRecords` (object: the user's login, no detail); a `HEAD` does not, and neither does a later page asked with `offset` above 0 or `page` above 1 (the page itself sends neither). There is no route to delete, retake or review another user's records, and `GET /api/records`, `GET /api/record` and `POST /api/records/delete` stay the caller's own.
 
@@ -500,7 +501,7 @@ The answer is the user's `GET /api/progress`, plus, in this order and only when 
 `percent` uses **round-half-to-even** (Python's `round`): 1 correct out of 8 is 12, not 13.
 
 ### `GET /api/records` *(v0.5)*
-Signed in. `{"records": [RecordSummary, …], "retention": 500}`, the user's records, the last finished first (*v3.8*: by `at`, then by `id`; by `id` alone before, so a result sent late looked like the newest), where a RecordSummary is
+Signed in. `{"records": [RecordSummary, …], "retention": 500, "days": [["2025-12-31", 2, 3, 2], ["2026-01-01", 1, 0, 0]]}`, the user's records, the last finished first (*v3.8*: by `at`, then by `id`; by `id` alone before, so a result sent late looked like the newest), where a RecordSummary is
 
 ```json
 {"id": 7, "at": "2026-11-10 15:10", "banks": [{"id": 1, "name": "Kitchen basics", "deleted": false}], "sheets": ["Cooking"], "mode": "all", "total": 5, "correct": 4, "percent": 80, "seconds": 130, "answered": 5, "detail": true, "kind": "exam"}
@@ -508,23 +509,25 @@ Signed in. `{"records": [RecordSummary, …], "retention": 500}`, the user's rec
 
 `banks` is the snapshot taken when the record was saved, with the bank's current name while it exists (`deleted: true` once it is gone). `detail` says whether per-question detail exists (exams saved before v0.5 have none); `answered` is the number of detail rows with an answer, or `null` without detail. `kind` *(v0.7)* is `exam` or `practice` (records from before v0.7 are exams). *(v1.1)* An exam also has `ended` (`submit` or `timeUp`) and `unanswered` (the number of questions left without an answer) after `kind`, and before them `limit` (seconds) when it was timed; exams saved before v1.1 and practices have none of the three. The limit of 500 goes by the order of saving (`id`).
 
+`days` *(v3.9)*: the study days `[[day, rounds, answered, correct], ...]`, the oldest first, `[]` when there are none: the last 53 weeks (371 days, server time) and, when the present run of days in a row began earlier, every day back to its beginning. It also counts records that are no longer kept.
+
 ### `GET /api/record?id=<int>` *(v0.5)*
 Signed in. `{"record": RecordSummary, "items": [{"seq": 0, "questionId": "…", "answer": ["C"], "correct": true, "question": {…}}]}`. `answer` is the stored array or `null`; `question` is the question exactly as in `GET /api/bank` plus a trailing `"active": <bool>` (deactivated questions are included), or `null` when the question no longer exists or *(v0.7)* belongs to a bank the user may not see (its text is not sent). *(v1.1)* A question that was left unanswered in an exam has `"unanswered": true` before `question`.
 *(v0.9)* The `record` of this route, and only of this route (`GET /api/records` and the other answers that list records are unchanged), ends with `"sessionKey"` (the stored session key, or `null`) and `"startedAt"` (unix seconds, or `null`): the Study records page uses them to find the AI chat of the record.
 `id` must be exactly one query parameter of 1–18 ASCII digits (percent-encoding is decoded) → otherwise **400** `请求的格式不对。`; unknown id, or another user's record → **404** `这条考试记录不存在（可能已被删除），请刷新页面后再试。` ("This exam record does not exist …").
 
 ### `POST /api/records/delete` *(v0.5)*
-Signed in. Request body: either `{"id": <int>}` (delete that record and its detail; the per-question statistics, i.e. the wrong-answer notebook, are **not** changed) or `{"all": true, "withStats": <bool, default false>, "upTo"?: <record id>}` (delete every record of the user and its detail; `withStats: true` also empties their statistics, which equals `POST /api/reset`). *(v3.8)* With `upTo` (an integer, at least 1) only the records with an `id` up to that one are deleted, so a record that another device saved in the meantime stays; `withStats` still empties the statistics as a whole. Only the caller's own records are ever deleted.
-Response: `{"records": [...], "retention": 500, "progress": <GET /api/progress>}`. Any other body (no `id` and no `all`, both, `all` not `true`, `withStats` or `upTo` with `id`, wrong types) → **400** `请求的格式不对。`; unknown id → **404** `这条考试记录不存在（可能已被删除），请刷新页面后再试。`.
+Signed in. Request body: either `{"id": <int>}` (delete that record and its detail; the per-question statistics, i.e. the wrong-answer notebook, and the study days are **not** changed) or `{"all": true, "withStats": <bool, default false>, "upTo"?: <record id>}` (delete every record of the user and its detail; `withStats: true` also empties their statistics and study days, which equals `POST /api/reset`). *(v3.8)* With `upTo` (an integer, at least 1) only the records with an `id` up to that one are deleted, so a record that another device saved in the meantime stays; `withStats` still empties the statistics as a whole, and the study days start again from the records that stay. Only the caller's own records are ever deleted.
+Response: `{"records": [...], "retention": 500, "days": [...], "progress": <GET /api/progress>}` (`days` since v3.9, as in `GET /api/records`). Any other body (no `id` and no `all`, both, `all` not `true`, `withStats` or `upTo` with `id`, wrong types) → **400** `请求的格式不对。`; unknown id → **404** `这条考试记录不存在（可能已被删除），请刷新页面后再试。`.
 
 ### `POST /api/reset`
-Signed in. Clears the caller's study records (with their per-question detail) and their per-question statistics; the question banks and other users are untouched. Answer: their (now empty) `GET /api/progress`.
+Signed in. Clears the caller's study records (with their per-question detail), their per-question statistics and their study days *(v3.9)*; the question banks and other users are untouched. Answer: their (now empty) `GET /api/progress`.
 
 ### `GET /api/settings` / `POST /api/settings` / `POST /api/settings/reset` *(v0.5)*
 Signed in. Settings are stored in the database per user (they survive container restarts and updates, clearing the browser cache and switching browsers):
 
 ```json
-{"theme": "system", "uiLang": "en", "autoAdvance": false, "questionLang": "en", "answerFx": true, "push": true, "tz": "auto", "uiLangSet": false}
+{"theme": "system", "uiLang": "en", "autoAdvance": false, "questionLang": "en", "answerFx": true, "push": true, "tz": "auto", "handMode": true, "uiLangSet": false, "stored": []}
 ```
 
 | Key | Values | Default |
@@ -536,14 +539,20 @@ Signed in. Settings are stored in the database per user (they survive container 
 | `answerFx` | `true` · `false` | `true` (*v3.0*) |
 | `push` | `true` · `false` | `true` (*v3.1*): notifications for this account, on every device |
 | `tz` | `auto` or an IANA zone name (1–64 characters of `A–Z a–z 0–9 _ + - /`, known to the server) | `auto` (*v3.1*): the time zone of the notification sending hours; `auto` = the zone the device reported |
+| `handMode` | `true` · `false` | `true` (*v3.9*): the hand-written look, `false` = normal text (the **Aa** button; Settings → **Text**) |
 
 *(v2.6)* `questionLang` is the **default question language**: every exam or practice starts in it, and the language switch of the exam page changes only that session (kept with the saved session in the browser, never posted here). A user who never stored a `questionLang` gets the new default `en`; a stored value is kept.
 
-*(v3.1)* `push` is the account's notification switch (a missing row means on; Settings → **Notifications**), `tz` the time zone in which the sending hours of the notification kinds are counted (Profile → **Time zone**). Both are kept by `POST /api/settings/reset`. The answer lists the seven keys in the order of the table.
+*(v3.1)* `push` is the account's notification switch (a missing row means on; Settings → **Notifications**), `tz` the time zone in which the sending hours of the notification kinds are counted (Profile → **Time zone**). Both are kept by `POST /api/settings/reset`. The answer lists the keys in the order of the table.
 
-*(v3.8)* `uiLangSet`, always last in the three answers, is not a setting: it says whether this user has a stored interface language. While it is `false`, the page may keep the language the visitor chose before signing in.
+*(v3.9)* `handMode` belongs to the account; until v3.8 every browser kept the look for itself.
 
-`GET` returns the defaults merged with the stored values (a stored value that is not valid is ignored). `POST /api/settings` takes any subset of these keys and returns the full settings; unknown keys are ignored; a known key with an invalid value → **400** `设置的值不对。` ("A setting has an invalid value.") and nothing is written. `POST /api/settings/reset` (body `{}` or empty) restores `theme`, `uiLang`, `autoAdvance` and `answerFx` to their defaults, keeps `questionLang`, `push` and `tz`, and returns the full settings. *(v3.8)* It stores the default language `en` as the user's choice, so `uiLangSet` is `true` afterwards.
+The three answers end with two keys that are not settings and cannot be written:
+
+- *(v3.8)* `uiLangSet` says whether this user has a stored interface language. While it is `false`, the page may keep the language the visitor chose before signing in.
+- *(v3.9)* `stored` lists the keys this user has a stored value of, in the order of the table, `[]` for an account that never changed anything. A value that is the default counts too once it was chosen. The page takes the theme and the look the visitor chose on the sign-in page only for keys that are not in this list, once.
+
+`GET` returns the defaults merged with the stored values (a stored value that is not valid is ignored). `POST /api/settings` takes any subset of these keys and returns the full settings; unknown keys are ignored; a known key with an invalid value → **400** `设置的值不对。` ("A setting has an invalid value.") and nothing is written. `POST /api/settings/reset` (body `{}` or empty) restores `theme`, `uiLang`, `autoAdvance`, `answerFx` and `handMode` *(v3.9)* to their defaults, keeps `questionLang`, `push` and `tz`, and returns the full settings. It stores the defaults of `uiLang` *(v3.8)*, `theme` and `handMode` *(v3.9)* as the user's choice, so `uiLangSet` is `true` and all three are in `stored` afterwards; `autoAdvance` and `answerFx` are no longer stored.
 
 ### `GET /api/logs` *(v0.7)*
 Admin. The system log the **System log** page shows: the most recent 2000 lines the backend logged since it started, kept in memory only (empty again after a restart; nothing is written to the database). They are the lines `docker compose logs backend` shows (behind the same `XEXAM_LOG` filter), plus the startup and shutdown status lines, *(v0.8)* plus the lines ai-service sends (`target` `xexam_ai_service`, the message starting with `AI: `; they are not in `docker compose logs backend`). Log lines name users by their username (`user "admin" updated user "alex"`), never by id and never a typed name that has no account, and they never contain a password, a token, a cookie value or question text.
@@ -620,7 +629,7 @@ How it works is in section 4.12 of [database.md](database.md) and section 5 of [
 - `stamp`: the value of `saved` in `GET /api/auth/state`; `""` when there is no unfinished session.
 - `sessions`: the unfinished sessions, the last saved first, at most 5. `here`: this device wrote last; `ua` and `app` are the User-Agent of the device that did and whether it runs the installed app (`null` / `false` when that device is not known any more). `savedAt` is unix seconds, `timeLeft` the seconds left of a timed exam.
 - `ended`: only with `have`, and only when that session has ended: `how` is `finished` or `discarded`, `recordId` the record of a finished one while it exists.
-- `state`: `ids` (the questions in order), `answers` (question id → list of option letters, or of choice numbers and `null`), `flags`, `idx` (the question shown), `elapsed` (seconds), `mode`, `sheets`, `kind`, `checked` (practice: the questions already checked), `key`, `startedAt`; when they apply also `lang`, `strikes` (question id → crossed-out letters) and, for a timed exam, `limit`, `warned`, `timeUp`.
+- `state`: `ids` (the questions in order), `answers` (question id → list of option letters, or of choice numbers and `null`), `flags`, `idx` (the question shown), `elapsed` (seconds), `mode`, `sheets` (the sheet names; since v3.9 the page sends each ticked sheet as bank id, the character U+0001 and name; the server keeps the strings as they are), `kind`, `checked` (practice: the questions already checked), `key`, `startedAt`; when they apply also `lang`, `strikes` (question id → crossed-out letters) and, for a timed exam, `limit`, `warned`, `timeUp`.
 
 **`POST /api/study/saved`** (signed in):
 
@@ -872,7 +881,7 @@ The routes under `/api/ai/` are answered by ai-service (the `xexam-ai-service` c
 | GET | `/api/ai/admin/geo` | Admin | | the external location lookup settings (*v1.4*, section 5.9) |
 | POST | `/api/ai/admin/geo/test` · `/save` · `/enable` · `/delete` | Admin | a draft, or `{}` | section 5.9 |
 
-`GET /healthz` of ai-service (`{"ok":true,"version":"3.8","arch":"x86_64"}`, no identity needed) is used by its container health check; Nginx has no location for it, so it is not reachable from outside.
+`GET /healthz` of ai-service (`{"ok":true,"version":"3.9","arch":"x86_64"}`, no identity needed) is used by its container health check; Nginx has no location for it, so it is not reachable from outside.
 
 **Shapes** (keys in this order):
 
@@ -1726,8 +1735,15 @@ Only the AI routes change, and every change is additive or a default; the other 
 - **Changed limits**: Nginx takes request bodies of at most 64 KiB on ordinary routes (20 MiB before; section 3); `POST /api/attempt` takes 10,000 results (2000 before, the rest was cut) and 1000 sheet names (50 before); the location test has its own 5 lookups a minute.
 - **Changed**: questions of a practice that were never checked no longer touch the statistics. `GET /api/records` is sorted by the time a session was finished. Deleting sheets without `withRecords` keeps the statistics, and with it the remaining records are worked out again (also after deleting a bank). `POST /api/settings/reset` stores the default language. Your own password change lifts the sign-in lock. The sheets of a bank are in the order of the workbook.
 - **Changed, AI**: a memory suggestion has a place of its own; a failed empty answer is written again in place only at the end of the branch; an answer cut off by a restart ends with `ai.interrupted`; three HTTP 401 in a row (no longer 403) mark a connection as broken; stopped and incomplete calls have estimated token figures; a generation that is ended early keeps its bank when at least half of the questions are ready.
-- **Unchanged**: every other route, field and message. The main database is schema 15, the AI database schema 12 ([database.md](database.md)); an older version cannot open them.
+- **Unchanged**: every other route, field and message. The main database is schema 15, the AI database schema 12 ([database.md](database.md)). v3.7 opens the main database as it is; an older ai-service refuses the AI database.
 - **Version**: `GET /api/info` reports `"version": "3.8"`, and the AI service's `/healthz` as well.
+
+### Changes in v3.9 (relative to v3.8)
+
+- **New**: the setting `handMode` in `GET` and `POST /api/settings` and in the answer of `POST /api/settings/reset`, which sets it back; the key `stored` at the end of these three answers; `now` in `GET /api/auth/state` (signed in); `days`, the study days, in `GET /api/records`, `GET /api/users/records` and the answer of `POST /api/records/delete`.
+- **Changed**: `POST /api/settings/reset` stores the default theme and look too, as it does with the language since v3.8. `POST /api/reset`, and `POST /api/records/delete` with `withStats`, also clear the study days.
+- **Unchanged**: every other route, field and message; the AI routes and the wire between the backend and ai-service. The main database is schema 16 (section 6.27 of [database.md](database.md)); the AI database stays at schema 12.
+- **Version**: `GET /api/info` reports `"version": "3.9"`, and the AI service's `/healthz` as well.
 
 ## 8. Examples
 

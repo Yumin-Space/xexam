@@ -13,6 +13,7 @@
 }
 .page-banks .panel { scroll-margin-top: 16px; }
 .page-banks .panel > h2 { margin-bottom: 14px; overflow-wrap: anywhere; }
+html[data-hand] .page-banks h2:not(.bk-ptitle) { font-family: var(--hand); } /* .bk-ptitle names a file */
 
 /* Heading row: the title on the left, small controls on its right (they move under the title when there is no room) */
 .bk-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 12px; }

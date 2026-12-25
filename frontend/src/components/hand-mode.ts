@@ -1,32 +1,15 @@
-// v2.6 preview (owner): "blackboard mode" — the hand-written face (Xiaolai subset) instead of the normal UI font. A per-browser
-// convenience kept in localStorage; on by default (owner), so a private window or blocked storage starts hand-written. The switch sits in
-// the top bar of every page; Home, Exam & practice, Study records, the exam page and AI Chat follow it (html[data-hand]).
+// The hand-written look ("Aa", v2.6): the hand-written face (Xiaolai subset) and, since v3.9, the ink drawings instead of the normal UI font.
+// The switch sits in the top bar of every page and in Settings › Text. v3.9 (owner): it belongs to the account like the theme and the
+// language (Settings.handMode, on by default); this file only shows it (html[data-hand]) and says whether it is on. Before the sign-in the
+// page shows the one of the last user on this browser (state/settings-cache.ts).
+import { setHandDrawn } from '../domain/sketch.ts';
+import { setPaper } from '../domain/theme-color.ts';
+import { notePlace } from '../utils/in-place.ts';
 
-const KEY = 'xexam.handMode';
+let shown = true;
 
-/** Whether blackboard mode is on in this browser: on by default (owner), off only after "normal text" was chosen */
-let mem: boolean | null = null;
-
-export function handMode(): boolean {
-  if (mem !== null) return mem;
-  try {
-    mem = localStorage.getItem(KEY) !== '0';
-  } catch {
-    mem = true;
-  }
-  return mem;
-}
-
-/** Sets the mode (Settings › Text, or the top-bar switch), saves it when the browser allows, and shows it */
-export function setHandMode(on: boolean): void {
-  mem = on;
-  try {
-    localStorage.setItem(KEY, on ? '1' : '0');
-  } catch {
-    // storage blocked: the mode still applies until the page is reloaded
-  }
-  applyHandMode(on);
-}
+/** Whether the page is hand-written now */
+export const handMode = (): boolean => shown;
 
 const NS = 'http://www.w3.org/2000/svg';
 
@@ -41,7 +24,8 @@ function ensureWobbleFilter(): void {
   svg.setAttribute('aria-hidden', 'true');
   svg.setAttribute('width', '0');
   svg.setAttribute('height', '0');
-  svg.setAttribute('style', 'position:absolute;width:0;height:0;overflow:hidden');
+  // (not as an attribute: the Content-Security-Policy refuses that, and the svg would take 24 px at the end of every page)
+  svg.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden';
   const el = (tag: string, attrs: Record<string, string>, ...kids: Element[]): Element => {
     const e = document.createElementNS(NS, tag);
     for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
@@ -58,17 +42,21 @@ function ensureWobbleFilter(): void {
   document.body.append(svg);
 }
 
-/** Shows the saved mode on the page (html[data-hand]) */
-export function applyHandMode(on = handMode()): void {
+/** Shows the mode on the page: html[data-hand] for the face, html[data-ink] for the drawings (art/), always both, like src/boot.js before the first
+ *  paint. The caller draws the page again */
+export function applyHandMode(on: boolean): void {
+  shown = on;
+  setHandDrawn(on);
+  setPaper(on);
   if (typeof document === 'undefined') return;
   if (on && document.body) ensureWobbleFilter();
-  if (on) document.documentElement.dataset.hand = '1';
-  else delete document.documentElement.dataset.hand;
-}
-
-/** Switches the mode, saves it when the browser allows, and shows it; returns the new state */
-export function toggleHandMode(): boolean {
-  const on = !handMode();
-  setHandMode(on);
-  return on;
+  const marks = document.documentElement.dataset;
+  if ((marks.hand !== undefined) !== on) notePlace();
+  if (on) {
+    marks.hand = '1';
+    marks.ink = '';
+  } else {
+    delete marks.hand;
+    delete marks.ink;
+  }
 }

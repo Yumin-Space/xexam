@@ -12,6 +12,7 @@
 // words show beside the icons on wide screens), the card is one header row (name clamped to two lines, buttons at the right) with
 // the facts line under it (a tap on it also folds the sheets); the Excel guide is a set of foldable sub-sections (the first
 // open) with a "Collapse" at its end, and a code chip never separates from the punctuation next to it.
+import { emptyArt } from '../art/index.ts';
 import '../styles/banks.css';
 import { deleteBank, deleteSheets, downloadBank, fetchBanks } from '../api/bank.ts';
 import { editCategories, moveBanks } from '../api/categories.ts';
@@ -1750,7 +1751,7 @@ function banksPanel(): HTMLElement {
     list.length && mayManage && !phone ? barHost : null,
     list.length
       ? [h('div', { class: 'bk-banks' }, cards), mayManage && phone ? barHost : null]
-      : h('p', { class: 'empty' }, t(downloadOnly ? 'banks.dl.empty' : admin ? 'banks.list.empty' : 'banks.list.emptyManager')));
+      : [emptyArt('banks'), h('p', { class: 'empty' }, t(downloadOnly ? 'banks.dl.empty' : admin ? 'banks.list.empty' : 'banks.list.emptyManager'))]);
 }
 
 // ---------------------------------------------------------------- import history
@@ -1769,7 +1770,7 @@ function historyPanel(): HTMLElement {
     !list
       ? (importsError && !importsLoading ? null : h('p', { class: 'dim', role: 'status' }, t('common.loading')))
       : !list.length
-        ? h('p', { class: 'empty' }, t('banks.history.empty'))
+        ? [emptyArt('history'), h('p', { class: 'empty' }, t('banks.history.empty'))]
         : [
           // One line per import: when, which file, and only the counts that are not zero
           h('ul', { class: 'bk-hist' }, list.slice(0, HISTORY_SHOWN).map((x) => {

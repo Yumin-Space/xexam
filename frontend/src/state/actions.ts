@@ -9,6 +9,8 @@
 //
 // v3.8: the unfinished exam / practice belongs to the account. state/saved-sync.ts sends and learns it; here are only the hooks:
 // what it does to the open quiz (`setSavedHost`), when it is asked (checkSession, state/poll.ts), and the time-up question.
+import { awaitArt } from '../art/index.ts';
+import { handMode } from '../components/hand-mode.ts';
 import { changePassword, fetchAuthState, loginSession, logout, setDisplayName } from '../api/auth.ts';
 import { ApiError, isSignInError, setAuthHandler, type AuthProblem } from '../api/client.ts';
 import { submitAttempt } from '../api/progress.ts';
@@ -16,6 +18,7 @@ import { fetchBank, fetchBanksFull, fetchInfo } from '../api/bank.ts';
 import { fetchProgress, fetchRecord, fetchRecords } from '../api/progress.ts';
 import { hardMinutesLeft } from '../domain/activity.ts';
 import { countedResults, kindOf } from '../domain/attempt.ts';
+import { recordSheets, type Choice } from '../domain/choice.ts';
 import { aiServiceOf } from '../domain/ai-settings.ts';
 import { setupRequired, setupView } from '../domain/user-name.ts';
 import {
@@ -36,6 +39,7 @@ import { releaseAnswerFx } from '../components/answer-fx.ts';
 import { dropAiSummary } from '../components/ai-summary.ts';
 import { ask, askBack, closeAllDialogs } from '../utils/dialog.ts';
 import { focusPageTitle } from '../utils/dom.ts';
+import { inPlace } from '../utils/in-place.ts';
 import { afterPicker, installPickerHold } from '../utils/picker-hold.ts';
 import { toast } from '../utils/toast.ts';
 import { refreshAiStatus } from './ai.ts';
@@ -46,21 +50,23 @@ import {
   askSaved, beginSaved, checkSaved, closeSaved, drainSaved, goesOnElsewhere, hideSaved, noteBack, noteDiscarded, noteFinished, noteSaved, noteSlept, openSaved, otherWindow, savedRev,
   pauseSaved, resumeSaved, savedMark, savedState, setSavedHost, settleSaved, startSaved, takeSaved, tickSaved, type Away,
 } from './saved-sync.ts';
-import { loadSettings, migrateBrowserQuestionLang, showCachedSettings, uiLangStored, updateSettings } from './preferences.ts';
+import { loadSettings, migrateBrowserQuestionLang, showCachedSettings, storedSettings, uiLangStored, updateSettings } from './preferences.ts';
 import { watchForNews } from './poll.ts';
 import { noteRecordsRead } from './dash-visit.ts';
 import { keepDigests, learnPrefs, learnStudy, refreshStudy } from './digests.ts';
 import {
   adoptLegacySession, clearSaved, loadSaved, newSessionKey, readCopy, readState, stateFrom, storedSessionKey, type SavedSession, type SessionToSave,
 } from './session-storage.ts';
-import { cachedSettingsOf, carryLanguage, langToStore, rememberUser } from './settings-cache.ts';
+import { noteServerNow } from './server-clock.ts';
+import { cachedSettings, cachedSettingsOf, carryLanguage, dropLegacyHand, keepLook, langToStore, lookToStore, oldHandOf, pickedLook, rememberUser } from './settings-cache.ts';
 import { paths, sessionKey, setStorageOwner, syncKey, unsentKey } from './storage-keys.ts';
 import { cardsStale, unfinishedList } from './unfinished.ts';
+import { noteChoice } from './last-choice.ts';
 import { nextUnsaved, type UnsavedState } from './unsaved.ts';
 import { dropUnsent, isUnsentKey, keepUnsent, requestOf, unsentResults } from './unsent-results.ts';
 import { visitToReport } from './visits.ts';
 import { reportVisit } from '../api/activity.ts';
-import { S, clearUserData, setBankData, withoutDeleted, type ResultRow, type ResultState, type Session } from './store.ts';
+import { S, clearUserData, setBankData, setRecords, withoutDeleted, type ResultRow, type ResultState, type Session } from './store.ts';
 
 let renderer: () => void = () => {};
 let refreshers: Array<() => void> = [];
@@ -151,10 +157,20 @@ export const elapsed = (): number => (S.session ? elapsedOf(S.session) : 0);
 const scrollTop = (): void => window.scrollTo(0, 0);
 
 /** Draws the page again and keeps it where it is */
-function redrawInPlace(): void {
-  const y = window.scrollY;
-  render();
-  window.scrollTo(0, y);
+export const redrawInPlace = (): void => inPlace(render);
+
+/**
+ * For updateSettings(), which asks for a redraw at once and once more with the server's answer: the page is drawn again where it is, the
+ * second time only when the answer is something else than what the page shows already.
+ */
+export function redrawOnChange(): () => void {
+  let drawn = '';
+  return () => {
+    const now = JSON.stringify(S.settings);
+    if (now === drawn) return;
+    drawn = now;
+    redrawInPlace();
+  };
 }
 
 // v3.8: the draws for news of the server wait while a list or a calendar of the page may be open (utils/picker-hold.ts)
@@ -162,7 +178,8 @@ const drawLater = (): void => afterPicker(drawNews);
 function drawNews(): void {
   if (S.user && S.phase === 'ready' && !S.authView) redrawInPlace();
 }
-const drawStudyNews = (): void => afterPicker(drawStudy);
+/** Draws a page that shows the study records again, in place (their numbers or the day changed) */
+export const drawStudyNews = (): void => afterPicker(drawStudy);
 function drawStudy(): void {
   if (STUDY_PAGES.includes(S.route.name)) drawNews();
 }
@@ -172,7 +189,7 @@ function drawCards(): void {
 }
 
 const toSave = (se: Session): SessionToSave => ({
-  qs: se.qs, answers: se.answers, flags: se.flags, idx: se.idx, elapsedSeconds: elapsed(), mode: se.mode, sheets: se.sheets,
+  qs: se.qs, answers: se.answers, flags: se.flags, idx: se.idx, elapsedSeconds: elapsed(), mode: se.mode, sheets: se.sheets, choice: se.choice,
   kind: se.kind, checked: se.checked, key: se.key, startedAt: se.startedAt, timed: timedOf(se), lang: se.lang,
   strikes: se.strikes,
 });
@@ -188,7 +205,7 @@ export const timedOf = (se: Pick<Session, 'limit' | 'warned' | 'timeUp'>): Timed
 /** The session to continue from what was saved in this browser (the timer goes on from the saved time) */
 function sessionOf(sv: SavedSession): Session {
   return {
-    qs: sv.qs, answers: sv.answers, flags: sv.flags, idx: sv.idx, base: sv.elapsed, t0: startClock(), mode: sv.mode, sheets: sv.sheets,
+    qs: sv.qs, answers: sv.answers, flags: sv.flags, idx: sv.idx, base: sv.elapsed, t0: startClock(), mode: sv.mode, sheets: sv.sheets, choice: sv.choice,
     kind: sv.kind, checked: sv.checked, key: sv.key, startedAt: sv.startedAt,
     limit: sv.timed.limit, warned: sv.timed.warned, timeUp: sv.timed.timeUp,
     strikes: sv.strikes,
@@ -384,8 +401,7 @@ export async function loadAll(): Promise<void> {
   S.info = info;
   S.progress = progress;
   setBankData(bank, list.banks, list.categories);
-  S.records = records.records;
-  S.recordsRetention = records.retention;
+  setRecords(records);
   noteRecordsRead();
 }
 
@@ -413,14 +429,22 @@ function adoptUser(u: AuthUser): void {
   if (cached) showCachedSettings(cached);
 }
 
-/** The account keeps the language it is used in, once, so that no other browser changes it later (settings-cache.ts `langToStore`) */
-async function keepFirstVisitLang(): Promise<void> {
-  const picked = firstVisitLang;
+/**
+ * The account keeps the language it is used in, once, so that no other browser changes it later (settings-cache.ts `langToStore`); v3.9: and what
+ * was chosen before the sign-in where the account has nothing of its own yet (`lookToStore`). Then the choice of the sign-in page is over.
+ */
+async function keepFirstLook(): Promise<void> {
+  const look = pickedLook(), picked = look.uiLang ?? firstVisitLang;
   firstVisitLang = null;
+  keepLook({});
   const lang = langToStore(picked, S.settings, uiLangStored());
-  if (!lang) return;
-  const saving = updateSettings({ uiLang: lang }, () => {}).catch(() => {
-    /* the default stays; it can be changed in Settings */
+  const change = { ...lookToStore(look, S.user ? oldHandOf(S.user.id) : null, storedSettings()), ...(lang ? { uiLang: lang } : {}) };
+  if (!Object.keys(change).length) {
+    dropLegacyHand();
+    return;
+  }
+  const saving = updateSettings(change, redrawOnChange()).then(dropLegacyHand, () => {
+    /* the defaults stay; they can be changed in Settings. What the browser kept from before v3.9 is tried again at the next start */
   });
   // (nothing changes on the page when it is the language shown already)
   if (picked) await saving;
@@ -468,7 +492,7 @@ let libraryStamp: string | null = null;
 /** v3.1: the stamp of the bank categories and the places of the visible banks in them (GET /api/auth/state `categories`) */
 let categoriesStamp: string | null = null;
 /** The pages that show the records or the wrong-question statistics */
-const STUDY_PAGES: readonly string[] = ['home', 'study', 'records', 'record', 'wrong'];
+const STUDY_PAGES: readonly string[] = ['home', 'study', 'records', 'record', 'wrong', 'userRecords'];
 
 /**
  * Loads everything for the signed-in user and shows the page of the current route. `state` (v3.5): the auth state start() has
@@ -487,6 +511,7 @@ async function enterApp(state?: AuthState): Promise<void> {
     const st = state ?? await fetchAuthState();
     libraryStamp = st.library ?? null;
     categoriesStamp = st.categories ?? null;
+    noteServerNow(st.now);
     logVisits = st.logVisits === true;
     // v3.1: the notification switches (the gate and Settings follow them)
     notePushSwitches(st.push);
@@ -496,8 +521,10 @@ async function enterApp(state?: AuthState): Promise<void> {
     // A quiz that was open when the session ended goes on with its newest state
     noteBack();
     await loadAll();
+    // (the drawings were asked for at the start and are here by now, so the first page need not change its icons)
+    if (handMode()) await awaitArt();
     keepDigests(st);
-    await keepFirstVisitLang();
+    await keepFirstLook();
     dataOwner = S.user?.id ?? null;
     for (const fn of signedInHooks) fn();
     S.phase = 'ready';
@@ -562,6 +589,7 @@ export function checkSession(why: 'page' | 'poll' | 'listen' | 'back' = 'page'):
   fetchAuthState({ timeoutMs: CHECK_MS, once: why !== 'back' }).then((st) => {
     const me = S.user;
     if (!me || S.authView) return;
+    if (st.user) noteServerNow(st.now);
     logVisits = st.logVisits === true;
     notePushSwitches(st.push);
     noteSession(st.session);
@@ -878,6 +906,11 @@ export async function signOut(): Promise<void> {
   noteSession(null);
   clearUserData();
   setStorageOwner(null);
+  // v3.9: signed out on "choose a new password" or "set a username": what was chosen with the keys there is not for the next person
+  if (Object.keys(pickedLook()).length) {
+    keepLook({});
+    showCachedSettings(cachedSettings());
+  }
   S.authView = 'signin';
   S.authNote = 'signedOut';
   if (location.hash && location.hash !== '#/') history.replaceState(null, '', '#/');
@@ -908,6 +941,17 @@ export async function refreshLibrary(): Promise<void> {
 function renewOpenQuiz(): void {
   const se = S.session;
   if (!se || !S.bank || S.away || se.timeUp || isSaving(se)) return;
+  // v3.9: started from a page that did not know yet that these questions are gone: said at the first look at the banks (the change to the
+  // quiz page asks for it), not at the end, when nothing could be saved
+  const there = new Set(S.bank.questions.map((q) => q.id));
+  if (S.route.name === 'quiz' && !Object.keys(se.answers).length && !se.qs.some((q) => there.has(q.id))) {
+    noteDiscarded(se.key);
+    clearSaved(se.key);
+    S.session = null;
+    navigate({ name: 'study' }, { replace: true });
+    toast(t('act.start.gone'), 5000);
+    return;
+  }
   const next = renewQuiz(se, S.bank.questions);
   if (!next) return;
   const { changed, ...parts } = next;
@@ -957,8 +1001,7 @@ export function applyRecordsDeleted(d: RecordsDeleted): void {
   // v0.9: the saved AI summaries of the records that are gone are forgotten (an open window stays open)
   const left = new Set(d.records.map((r) => r.id));
   for (const r of S.records ?? []) if (!left.has(r.id)) dropAiSummary(r.id, r.at);
-  S.records = d.records;
-  S.recordsRetention = d.retention;
+  setRecords(d);
   S.progress = d.progress;
   const keep = new Set(d.records.map((r) => r.id));
   for (const id of [...S.recordCache.keys()]) if (!keep.has(id)) S.recordCache.delete(id);
@@ -969,6 +1012,8 @@ export function applyRecordsDeleted(d: RecordsDeleted): void {
 /** Options of a new session: `limit` = the time limit of an exam in seconds (TL-2; ignored for a practice) */
 export interface StartOptions {
   limit?: number | null;
+  /** v3.9: what the questions were drawn from, or for earlier questions again the choice of that set */
+  choice?: Choice | null;
   /** v3.8: the unfinished sessions given up for this one (every device hears about it) */
   replaces?: readonly string[];
 }
@@ -988,7 +1033,7 @@ export function startSession(all: Question[], mode: Mode, kind: AttemptKind = 'e
   const qs = all.length > MAX_QUIZ ? all.slice(0, MAX_QUIZ) : all;
   S.session = {
     qs, answers: {}, flags: new Set(), idx: 0, base: 0, t0: startClock(), mode,
-    sheets: [...new Set(qs.map((q) => q.sheet))],
+    sheets: recordSheets(mode, qs, opts.choice), choice: opts.choice ?? null,
     kind, checked: new Set(), key: newKey, startedAt: Math.floor(Date.now() / 1000),
     limit: kind === 'exam' && opts.limit != null ? opts.limit : null, warned: false, timeUp: false,
     strikes: {},
@@ -1003,9 +1048,17 @@ export function startSession(all: Question[], mode: Mode, kind: AttemptKind = 'e
  * Starts an exam or (v0.6.5) a practice; if an unfinished exam or practice is saved, asks before replacing it (the texts
  * name what is saved and what starts). Used by the home, result and records pages. A finished quiz that could not be saved is
  * not lost by starting another one (startSession keeps it), so nothing is asked for it.
+ * v3.9: a result or a record on the screen can hold questions that are gone by now (its bank was deleted): they are left out.
  */
-export async function startExam(qs: Question[], mode: Mode, kind: AttemptKind = 'exam', opts: StartOptions = {}): Promise<void> {
-  if (!qs.length) return;
+export async function startExam(wanted: Question[], mode: Mode, kind: AttemptKind = 'exam', opts: StartOptions = {}): Promise<void> {
+  if (!wanted.length) return;
+  const there = new Map(S.bank?.questions.map((q) => [q.id, q]));
+  const qs = wanted.flatMap((q) => there.get(q.id) ?? []);
+  if (!qs.length) {
+    toast(t('act.start.gone'), 5000);
+    refreshLibrary().then(render, () => {});
+    return;
+  }
   const others = unfinishedList().map((u) => u.sv).filter((sv) => sv.key !== S.result?.unsaved?.body.key);
   const saved = others[0];
   if (saved) {
@@ -1506,7 +1559,7 @@ export async function submit(opts: SubmitOptions = {}): Promise<void> {
     const partNums = openNums.filter((i) => !listNums.includes(i));
     const flagNums = se.qs.flatMap((q, i) => (se.flags.has(q.id) ? [i + 1] : []));
     const withLists = (body: string): string[] => [
-      body, ...(listNums.length ? [t('quiz.dlg.open', { nums: numsText(listNums) })] : []),
+      body, ...(listNums.length ? [t(exam ? 'quiz.dlg.open' : 'quiz.dlg.unchecked', { nums: numsText(listNums) })] : []),
       ...(partNums.length ? [t('quiz.dlg.part', { nums: numsText(partNums) })] : []), ...(flagNums.length ? [t('quiz.dlg.flag', { nums: numsText(flagNums) })] : []),
     ];
     // v3.8: the way back names where it goes: the first open question (else the first marked one). It stays here when this is one
@@ -1663,10 +1716,11 @@ export async function submit(opts: SubmitOptions = {}): Promise<void> {
     }
     // With another quiz open, the result page is not shown (a result that could not be saved is kept above)
     if (!other) S.result = {
-      results: counted, seconds, mode: se.mode, prev, recordId, notCounted, kind: se.kind, key: se.key, startedAt: se.startedAt,
+      results: counted, seconds, mode: se.mode, choice: se.choice, prev, recordId, notCounted, kind: se.kind, key: se.key, startedAt: se.startedAt,
       limit: exam ? se.limit : null, ended: exam ? end : null,
       ...(unsavedBody ? { unsaved: { body: unsavedBody, state: 'unsaved' as const, finishedAt, auto, ...toAsk } } : {}),
     };
+    noteChoice({ recordId, mode: se.mode, choice: se.choice });
     if (!other) S.rvFilter = defaultFilter(resultCounts(counted));
     // v3.3 (owner decision 3): the finished quiz's entry is replaced, so back from the result never opens it again (a quiz
     // started from a result page in a browser tab: back over its entry to that result entry, which shows the new result)
@@ -1846,6 +1900,7 @@ function showSaved(R: ResultState, answer: AttemptResponse): number {
   R.results = counted;
   R.notCounted = left;
   R.recordId = answer.recordId ?? null;
+  noteChoice(R);
   const second = S.progress?.history[1];
   if (second && second.mode === R.mode && kindOf(second) === R.kind) R.prev = second;
   if (u) u.state = 'saved';

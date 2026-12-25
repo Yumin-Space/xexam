@@ -224,7 +224,7 @@ export const VIEWPORT_EVENT = 'xexam:viewport';
 
 /**
  * Keeps `--vvh` (the visual viewport height in px) and `--kb` (the part of the layout viewport the keyboard covers, px)
- * on :root, and `html.kb-open` while `--kb` > 0, from one rAF-throttled visualViewport listener. Nothing is set where
+ * on :root, `html.kb-open` while `--kb` > 0 and `html[data-zoomed]` while the page is pinch-zoomed, from one rAF-throttled visualViewport listener. Nothing is set where
  * there is no visualViewport. Runs once when this module loads; calling it again does nothing.
  */
 export function installViewportVars(): void {
@@ -242,6 +242,7 @@ export function installViewportVars(): void {
     root.style.setProperty('--vvh', `${isZoomed(scale) ? Math.round(vv.height * scale) : vv.height}px`);
     root.style.setProperty('--kb', `${kb}px`);
     root.classList.toggle('kb-open', kb > 0);
+    root.toggleAttribute('data-zoomed', isZoomed(scale));
     // Tell the page the variables are applied (also after the 350 ms settle pass), so measuring code never reads stale values
     window.dispatchEvent(new Event(VIEWPORT_EVENT));
   };

@@ -14,7 +14,7 @@ nothing covers a control) and the checks of what the screen must show:
   W-V13-AT   AI settings > the other four tabs
   W-V13-US   Users: the sign-in info eye (closed and open), its clear button and the last-active line of every row
   W-V13-LG   Logs: the Activity tab (rows, settings popover) and the Service tab
-  W-V13-SI   Sign-in page: the "keep me signed in" checkbox and its hint
+  W-V13-SI   Sign-in page: the "keep me signed in" checkbox and its hint; v3.9: the exact times are one tap away, inside the card
   W-V13-RS   Result page: the retry-save banner when the attempt could not be saved, its retry button, >= 8 px above the score
 
 Made-up data only (the stub provider, demo model names, example.com hosts). Registered in checks.py (GROUPS_V13).
@@ -463,6 +463,31 @@ def lg_case(rc, lang, theme, size):
 
 
 # ------------------------------------------------------------------------------------------------ Sign-in / Result
+FOLD_JS = """(() => { const s = document.getElementById('auth-times'), f = s && s.closest('details'), t = f && f.querySelector('p'); if (!t) return null;
+  const r = s.getBoundingClientRect(), q = t.getBoundingClientRect(), c = document.querySelector('.auth-card').getBoundingClientRect(), x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2;
+  const hit = (dy) => { const e = document.elementFromPoint(x, y + dy); return !!e && (e === s || s.contains(e)); };
+  return {name: s.textContent.trim(), text: t.textContent.trim(), seen: f.open && q.height > 2, tap: hit(-21.5) && hit(21.5), inside: q.left >= c.left && q.right <= c.right + 0.5 && q.bottom <= c.bottom + 0.5}; })()"""
+
+
+def fold(d, size):
+    """v3.9: the line under the tick is short; "Details" unfolds the exact times and folds them again"""
+    p = []
+    d.rect('#auth-times')                                 # into view
+    r = d.js(FOLD_JS)
+    if not r or not r['name'] or r['seen']:
+        return ['no folded "Details" with the exact times under the hint (%s)' % r]
+    if phone(size) and not r['tap']:
+        p.append('"%s" is less than 44 px high to tap' % r['name'])
+    d.tap_sel('#auth-times', wait=0.5)
+    r = d.js(FOLD_JS)
+    if not r['seen'] or not r['inside'] or len(r['text']) < 40:
+        p.append('a tap on "%s": the text is seen %s, inside the card %s, %d characters' % (r['name'], r['seen'], r['inside'], len(r['text'])))
+    d.tap_sel('#auth-times', wait=0.5)
+    if d.js(FOLD_JS)['seen']:
+        p.append('a second tap on "%s" does not fold the text again' % r['name'])
+    return p
+
+
 def si_case(rc, lang, theme, size):
     d = rc.dev(None, lang, theme, size)
     goto(d, '#/', 1.8)
@@ -483,6 +508,7 @@ def si_case(rc, lang, theme, size):
         p.append('the hint is not under the checkbox')
     if phone(size) and r['hit'] < 44:
         p.append('the checkbox row is %d px high' % r['hit'])
+    p += fold(d, size)
     p += common(d, size)
     verdict(rc, 'W-V13-SI', 'signin', 'remember', None, lang, theme, size, d, p, 'keep-signed-in checkbox with its hint, row %d px high' % r['hit'])
 

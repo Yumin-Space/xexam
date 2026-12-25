@@ -6,14 +6,15 @@ iPhone images 390 x 844, both at device scale 2; the two answer-effect images ip
 a light run skips, so a documentation run writes 43). Since v1.0 the UI is phone-first (icons with tap-and-hold labels, a
 one-row practice bar, a collapsible AI+ panel under the card, a centered GitHub footer line); the scenes follow it:
 
-  desktop-1-home        (v2.6) the Home dashboard (#/) in hand-written mode (the default): greeting, the saved exam to continue,
-                        the Exam & practice hero (paper plane), the six page tiles (one row on the desktop, the leaderboard and most-missed boards side by side), the leaderboard as a hand-drawn
-                        line chart, the most-missed parabola board (five places; place 1 is tapped, so its question and the
-                        correct answer show under the board) and, last, the AI study assessment card (folded on every visit;
+  desktop-1-home        (v2.6) the Home dashboard (#/) in the hand-written look (the default; every image has it): greeting, the study days
+                        (v3.9), the saved exam to continue, the Exam & practice hero, the six page tiles (one row on the desktop, the
+                        leaderboard and most-missed boards side by side), the leaderboard as a hand-drawn line chart with the viewer's own
+                        place under it, the most-missed parabola board (five places; the question of place 1 and its
+                        correct answer stand under the board) and, last, the AI study assessment card (folded on every visit;
                         the scene opens it so the made-up sample text of the UI language and the Update button show)
   desktop-2-quiz        an exam in progress, on a hotspot question with its first item answered
   desktop-3-result      the result of a whole exam: the score and the first answer card (an orange wrong option, the verdict)
-  desktop-4-records     Study records
+  desktop-4-records     Study records (v3.9: with the line of the latest results)
   desktop-5-banks       Question banks: the preview of an update ("Kitchen basics (v2)") and the guide opened at its
                         first section (the basics; the others stay folded), so the whole guide card ends inside the image
   desktop-6-settings    Settings, as the administrator: from Appearance, with the default question language, to Signed-in devices (the
@@ -73,7 +74,7 @@ one-row practice bar, a collapsible AI+ panel under the card, a centered GitHub 
                         per language): the AI+ Set row in the bank list and the done card; the bank is deleted again after
                         this scene, desktop-21 and iphone-8 (so no other scene asks its made-up questions)
   iphone-1-home         (v2.6) the Home dashboard on a phone: six tiles (3 x 2), the leaderboard line chart, the most-missed
-                        board (place 1 tapped) and the opened AI assessment card last
+                        board (with the question of place 1) and the opened AI assessment card last
   desktop-27-profile    (v2.6) the Profile page as sam: the account (login e-mail, role, AI+ badge), the username and the Change
                         password row (an e-mail login, never the fresh-install "admin")
   iphone-10-profile     (v2.6) the Profile page on a phone
@@ -88,7 +89,7 @@ one-row practice bar, a collapsible AI+ panel under the card, a centered GitHub 
   iphone-9-study        (v2.5) the Exam & practice page with the latest card (one-row actions) and the start bar
   iphone-2-quiz         an exam: compact top row, one-row bar (previous, Next, flag), the "1 / n" button that opens the answer sheet drawer
   iphone-3-menu         the menu
-  iphone-4-records      Study records: compact KPIs, folded filters, three-row cards
+  iphone-4-records      Study records: compact KPIs, the line of the latest results, folded filters, two-line cards under their days (v3.9)
   iphone-5-ai-hint      the practice page with the AI+ panel expanded on the AI hint, scrolled into view under the top row
   iphone-6-result       the exam result: compact score, collapsed strip, cards with their AI+ bar
   iphone-7-ai-chat      AI Chat full height with a short conversation
@@ -97,7 +98,7 @@ one-row practice bar, a collapsible AI+ panel under the card, a centered GitHub 
   iphone-11-fx-right    (v3.0, README gallery) a practice question answered right and checked with the answer effects on,
                         taken while the confetti sprays up and spreads (0.75 s into the effect)
   iphone-12-fx-wrong    (v3.0, README gallery) a practice question answered wrong and checked, taken while both claw swipes
-                        are on screen (1.15 s into the effect, after the card shake). These two are taken with --theme dark or when --only names
+                        are on screen (1.15 s into the effect, after the card shake, before they fade at 1.4 s). These two are taken with --theme dark or when --only names
                         them (a full light run skips them); the answer effects are on only for them (JS_SETUP turns them off)
 
 Layout checks (assertions, not images) run in the same pass, in every language: at 360, 390 and 412 px the practice bar is
@@ -277,14 +278,14 @@ PRELUDE = r"""
 # gallery (retake.py --theme dark --out ..., then readme_shots.py --from ...)
 THEME = 'light'
 
-# The answer effects stay off (fx unset) except in the two effect scenes, which pass fx = true and switch them off again after.
+# v3.9: the hand-written look belongs to the account, so every image sets it (it is the default). The answer effects stay off (fx unset) except in the two effect scenes, which pass fx = true and switch them off again after.
 # v3.1: the phone guide card stays dismissed (localStorage xexam.guide.v1 = JSON {dismissed: true}, the shape the app reads;
 # a plain string does not parse and leaves the card open) in every scene except iphone-13-guide, which passes
 # guide = true: with an iPhone user agent on 127.0.0.1 (a secure context) the card would otherwise appear on every phone Home
 # scene and silently change the existing images.
 JS_SETUP = r"""(async (lang, theme, fx, guide) => {
   const post = (u, b) => fetch(u, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(b || {})});
-  const r = await post('/api/settings', {uiLang: lang, questionLang: lang, theme, autoAdvance: false, answerFx: !!fx});
+  const r = await post('/api/settings', {uiLang: lang, questionLang: lang, theme, handMode: true, autoAdvance: false, answerFx: !!fx});
   if (!r.ok) throw new Error('POST /api/settings: ' + r.status);
   localStorage.removeItem('xexam.settings.v1');       // only the first-paint cache; a saved exam stays
   try { if (guide) localStorage.removeItem('xexam.guide.v1'); else localStorage.setItem('xexam.guide.v1', JSON.stringify({dismissed: true})); } catch (e) {}
@@ -350,7 +351,7 @@ JS_PRACTICE = r"""(async () => {
   await wait(1200);
   document.activeElement?.blur?.();
   window.scrollTo(0, 0);
-  return 'question ' + (found + 1) + ': ' + (q1('.pverdict')?.innerText.split('\n')[0] || 'no verdict');
+  return 'question ' + (found + 1) + ': ' + (q1('[data-focus="q-verdict"]')?.innerText.split('\n')[0] || 'no verdict');
 })()"""
 
 JS_SAVE_EXIT = r"""(async () => { document.querySelector('.qbar .qexit').click(); await window.__wait(400); window.scrollTo(0, 0); return location.hash; })()"""
@@ -770,8 +771,9 @@ JS_AI_SAFETY = r"""(() => {
 # Study records at 360 px: every card is at most 140 px tall, no sideways overflow; returns the problems
 JS_RECORDS_PHONE = r"""(() => {
   const bad = [];
-  const rows = window.__qa('.rec-table tbody tr').filter(r => window.__shown(r));
+  const rows = window.__qa('.rec-table .rec-row').filter(r => window.__shown(r));
   if (!rows.length) return ['no record cards'];
+  if (!window.__shown('.rec-table .rec-dayrow')) bad.push('no day heading over the cards');
   const tall = rows.filter(r => r.getBoundingClientRect().height > 140);
   if (tall.length) bad.push(tall.length + ' record card(s) taller than 140 px (the tallest ' + Math.round(Math.max(...tall.map(r => r.getBoundingClientRect().height))) + ' px)');
   const de = document.documentElement;
@@ -819,15 +821,16 @@ JS_AI_SUMMARY = r"""(async () => {
   return (n < 0 ? 'SUMMARY DID NOT FINISH' : 'summary of ' + n + ' characters') + '; ' + (meta || 'NO "based on" LINE');
 })()"""
 
-# Study records at 800 px: the card layout (rows are grids), no horizontal scroll, every Delete button on one line;
-# returns a list of the problems found (empty = fine)
+# Study records at 800 px: the card layout (rows are grids, v3.9: each day under its heading), no horizontal scroll, every
+# Delete button on one line; returns a list of the problems found (empty = fine)
 JS_RECORDS_LAYOUT = r"""(() => {
   const bad = [];
   const table = document.querySelector('.rec-table');
   if (!table) return ['no records table'];
-  if (!table.classList.contains('has-ai')) bad.push('the table has no has-ai class');
-  const row = table.querySelector('tbody tr');
+  if (!table.querySelector('.rec-ai-btn')) bad.push('no record has its AI summary button');
+  const row = table.querySelector('.rec-row');
   if (!row || getComputedStyle(row).display !== 'grid') bad.push('the rows are not in the card layout');
+  if (!window.__shown('.rec-table .rec-dayrow')) bad.push('no day heading over the cards');
   const de = document.documentElement;
   if (de.scrollWidth > de.clientWidth + 1) bad.push('the page scrolls horizontally');
   const sc = document.querySelector('.rec-scroll');
@@ -848,11 +851,13 @@ JS_RECORDS_LAYOUT = r"""(() => {
 JS_TIMED = r"""(async (minutes) => {
   const wait = window.__wait, qa = window.__qa, q1 = s => document.querySelector(s);
   window.__skew = 0;
-  const box = q1('.home-limit input[type="checkbox"]'), field = q1('.home-limit-field');
+  const box = q1('#home-limit-on'), field = q1('#home-limit-min');
   if (!box || !field) return 'NO TIME LIMIT CONTROLS';
+  // v3.9: the tick brings suggested minutes; the ones typed after it stay
+  if (!box.checked) box.click();
+  await wait(200);
   field.value = String(minutes);
   field.dispatchEvent(new Event('input', {bubbles: true}));
-  if (!box.checked) box.click();
   await window.__start('exam');
   for (let i = 0; i < 3; i++) { qa('.tile')[i].click(); await wait(60); if (!q1('.hs-item')) await window.__answer(i === 1); }
   qa('.tile')[3]?.click(); await wait(60);
@@ -1087,6 +1092,11 @@ ASSESS_SAMPLE = {
 }
 
 
+# v3.9: all records of the made-up data are from today, so the Home images would show one study day. These days before the last real one
+# (oldest first) are added to the answer in the page itself, too
+DAYS_BACK = [26, 24, 23, 21, 19, 18, 17, 15, 13, 12, 10, 8, 7, 5, 3, 2, 1]
+
+
 def _assess_stub_js(code):
     payload = {'assess': {'text': ASSESS_SAMPLE[code], 'day': '2026-11-21', 'createdAt': None, 'latestAt': '2026-11-21 09:30',
                           'records': 12, 'answered': 180, 'model': None},
@@ -1094,7 +1104,12 @@ def _assess_stub_js(code):
     return ("(() => { const real = window.fetch.bind(window); const body = JSON.stringify(%s); "
             "window.fetch = (u, o) => { const url = typeof u === 'string' ? u : (u && u.url) || ''; "
             "if (url.indexOf('/api/ai/assess/latest') >= 0) return Promise.resolve(new Response(body, {status: 200, "
-            "headers: {'Content-Type': 'application/json'}})); return real(u, o); }; })();" % json.dumps(payload))
+            "headers: {'Content-Type': 'application/json'}})); "
+            "if (/\\/api\\/records$/.test(url)) return real(u, o).then(async (r) => { const j = await r.json(); const have = j.days || []; "
+            "const last = have.length ? have[have.length - 1][0] : new Date().toISOString().slice(0, 10); "
+            "const more = %s.map((n) => [new Date(Date.parse(last) - n * 864e5).toISOString().slice(0, 10), 2, 24, 19]); "
+            "return new Response(JSON.stringify({...j, days: [...more, ...have]}), {status: 200, headers: {'Content-Type': 'application/json'}}); }); "
+            "return real(u, o); }; })();" % (json.dumps(payload), json.dumps(DAYS_BACK)))
 
 
 def _with_assess_stub(s, code, scene):
@@ -1106,13 +1121,14 @@ def _with_assess_stub(s, code, scene):
         s.cdp.call('Page.removeScriptToEvaluateOnNewDocument', identifier=ident)
 
 
-# The Home checks shared by the desktop and the phone image: hand mode on, no sideways scroll, hero tile, the order of the
-# blocks (tiles, leaderboard, most missed, the AI card last), the leaderboard line chart with at least one point, the
-# most-missed board with five points, no @ in a leaderboard label, at least five small tiles, and the AI card folded on arrival.
-# Then place 1 of the most-missed board is tapped (its question shows under the board) and the AI card is opened (its text
-# and Update button show).
+# The Home checks shared by the desktop and the phone image: the hand-written look with its calendar, no sideways scroll, hero tile, the
+# order of the blocks (tiles, leaderboard, most missed, the AI card last), the leaderboard line chart with at least one point and the
+# viewer's own place under it, the most-missed board with five points and the question of place 1 under it (v3.9: without a tap), no @
+# in a leaderboard label, at least five small tiles, and the AI card folded on arrival. Then the AI card is opened (its text and Update
+# button show).
 JS_HOME_CHECK = """(() => { const bad = []; const de = document.documentElement;
-  if (!de.hasAttribute('data-hand')) bad.push('hand mode is not on by default');
+  if (!de.hasAttribute('data-hand')) bad.push('the hand-written look is not on');
+  if (!window.__shown('.days-box .a-cal')) bad.push('no calendar of the study days');
   if (de.scrollWidth > de.clientWidth + 1) bad.push('the page scrolls horizontally');
   if (!document.querySelector('.dash-hero')) bad.push('no hero tile');
   const top = (s) => { const e = document.querySelector(s); return e ? e.getBoundingClientRect().top : null; };
@@ -1127,7 +1143,8 @@ JS_HOME_CHECK = """(() => { const bad = []; const de = document.documentElement;
   const tog = document.querySelector('.dash-ai-toggle');
   if (!tog) bad.push('the AI card has no toggle');
   else if (tog.getAttribute('aria-expanded') !== 'false') bad.push('the AI card is not folded on arrival');
-  const first = document.querySelector('.dash-wrong .dash-pt-1'); if (first) first.click();
+  if (!window.__shown('.dash-rank .dash-own-1')) bad.push('the leaderboard does not say the own place');
+  if (!window.__shown('.dash-wrong .dash-pick-layer.on .dash-pick-stem')) bad.push('no question under the most-missed board');
   if (tog) tog.click();
   const cap = document.querySelector('.dash-ai');
   if (!cap || !(cap.querySelector('.dash-ai-text') || {textContent: ''}).textContent.trim()) bad.push('no assessment card with a text');
@@ -1135,12 +1152,11 @@ JS_HOME_CHECK = """(() => { const bad = []; const de = document.documentElement;
   if (cap && !cap.querySelector('.dash-ai-btn, .aip-sum-btn')) bad.push('the AI card has no button');
   return bad; })()"""
 
-# Six tiles (the administrator with AI) are 3 per row; four are 2 x 2 up to 480 px; on a wide screen one row is fine too
+# The six tiles of the administrator with AI are two rows of three on a phone
 JS_TILES_GRID = """(() => { const t = [...document.querySelectorAll('.dash-row .dash-tile')]; const n = t.length;
   const r = e => e.getBoundingClientRect();
   const tops = new Set(t.map(e => Math.round(r(e).top))).size, lefts = new Set(t.map(e => Math.round(r(e).left))).size;
-  const want = n >= 5 ? [Math.ceil(n / 3), 3] : (n === 4 && innerWidth <= 480) ? [2, 2] : [1, n];
-  return tops === want[0] && lefts === want[1] ? [] : [n + ' tiles in ' + tops + ' rows x ' + lefts + ' columns, want ' + want[0] + ' x ' + want[1]]; })()"""
+  return n === 6 && tops === 2 && lefts === 3 ? [] : [n + ' tiles in ' + tops + ' rows x ' + lefts + ' columns, want 6 in 2 x 3']; })()"""
 
 JS_PROFILE_CHECK = """(() => { const bad = []; const de = document.documentElement;
   if (!document.querySelector('.page-profile')) bad.push('no Profile page');
@@ -1228,7 +1244,7 @@ def _desktop_scenes(s, base, cookie, code, upload, with_log):
     s.js(JS_TICK_ALL)
     s.page('desktop-26-study.png', cap=1500)
     if s.wanted('desktop-1-home.png'):
-        # the dashboard, with the saved exam as its resume card, the line chart, the most-missed board (place 1 tapped) and the opened AI card
+        # the dashboard, with the saved exam as its resume card, the line chart, the most-missed board and the opened AI card
         def home():
             s.nav('#/', settle=2.8)
             _expect(s.js(JS_HOME_CHECK), 'the Home dashboard')
@@ -1795,7 +1811,7 @@ def _v37_scenes(s, base, cookie):
             start('practice')
             s.js("(async () => { await window.__answer(false); await window.__wait(200); document.querySelector('[data-focus=\"q-check\"]').click(); "
                  "await window.__wait(1200); document.activeElement?.blur?.(); return 1 })()")
-            top = s.js("Math.floor(document.querySelector('.pverdict').getBoundingClientRect().top + scrollY - 76)")
+            top = s.js("Math.floor(document.querySelector('[data-focus=q-verdict]').getBoundingClientRect().top + scrollY - 76)")
             _expect(s.js("window.__qa('.figs img').length === 2 ? [] : ['the explanation has no picture']"), 'the explanation picture')
             s.png(V37_SCENES[1], PHONE_W, PHONE_H, True, scroll_y=top)
     finally:
@@ -1826,7 +1842,7 @@ JS_FX = r"""(async (bad, delay) => {
   document.activeElement?.blur?.();
   window.scrollTo(0, 0);
   while (performance.now() - at < delay) await wait(4);
-  return (q1('.pverdict')?.innerText.split('\n')[0] || 'no verdict') + ' (' + Math.round(performance.now() - at) + ' ms into the effect)';
+  return (q1('[data-focus="q-verdict"]')?.innerText.split('\n')[0] || 'no verdict') + ' (' + Math.round(performance.now() - at) + ' ms into the effect)';
 })"""
 
 # (scene, wrong answer, ms after the effect layer appeared): the confetti spraying up and spreading (~0.75 s), both claw

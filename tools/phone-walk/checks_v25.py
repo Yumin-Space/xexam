@@ -8,7 +8,8 @@ languages and both themes). Every failing case keeps a screenshot in the output 
               (.dash-rank .dash-pt aria-label) contains an @; the ranking JSON of /api/dashboard has no @ either
   W-V25-AI    (retired in v2.6: the amber AI button and its dialog are gone; the AI card is checked by W-V26-CAP in checks_v26.py)
   W-V25-RS    a saved session shows the resume card on the dashboard: visible, inside the width, no sideways scroll
-  W-V25-MN    the menu lists Exam & practice as the second entry and opens #/study
+  W-V25-MN    the menu lists Exam & practice as the second entry and opens #/study; v3.9: the wrong-answer notebook has an entry of its own
+              under Study records and opens #/records/wrong
   W-V25-RB    the result page's back button lands on #/study (the exam setup), not on the dashboard
   W-V25-ST    the Exam & practice page keeps its setup (bank list and start bar) and its address is #/study
 
@@ -19,7 +20,7 @@ Registered in checks.py (GROUPS_V25); run alone with --only 'W-V25-*'.
 import re
 import time
 
-from checks import LANGS, SETUP, goto, make_result, phone, start_quiz, until
+from checks import LANGS, SETUP, cat, goto, make_result, phone, start_quiz, until
 from checks_v13 import common, verdict
 from checks_v22 import HELPERS, js
 
@@ -156,6 +157,24 @@ def mn_case(rc, lang, theme, size):
         if h != '#/study':
             p.append('the entry opened %s, not #/study' % h)
     verdict(rc, 'W-V25-MN', 'menu', 'study-entry', 'sam', lang, theme, size, d, p, 'Exam & practice is the second entry and opens #/study')
+    p, records, wrong = [], cat(lang, 'nav.records'), cat(lang, 'nav.wrong')
+    at = items.index(records) if records in items else -1
+    if items[at + 1:at + 2] != [wrong] or at < 0:
+        p.append('no "%s" right under "%s" (entries: %s)' % (wrong, records, ' | '.join(items)))
+    else:
+        d.tap_sel('#menu-btn', wait=0.6)
+        d.js("[...document.querySelectorAll('.nav-pop .nav-list .nav-link')].filter(e => e.getClientRects().length)[%d].click(); 1" % (at + 1))
+        until(d, "document.querySelector('.nb-list, .empty') && location.hash === '#/records/wrong'", 8.0)
+        time.sleep(0.4)
+        h = d.js('location.hash')
+        if h != '#/records/wrong':
+            p.append('the entry opened %s, not #/records/wrong' % h)
+        d.tap_sel('#menu-btn', wait=0.6)
+        on = js(d, "return [...document.querySelectorAll('.nav-pop .nav-list .nav-link[aria-current=\"page\"]')].filter(vis).map((e) => (e.querySelector('.nav-label') || e).textContent.trim());")
+        if on != [wrong]:
+            p.append('the menu marks %s as the current page, not "%s"' % (on, wrong))
+        d.key('Escape', 'Escape', 27)
+    verdict(rc, 'W-V25-MN', 'menu', 'notebook-entry', 'sam', lang, theme, size, d, p, 'the notebook is an entry under Study records, opens #/records/wrong and is marked there')
 
 
 # ------------------------------------------------------------------------------------------------ W-V25-RB

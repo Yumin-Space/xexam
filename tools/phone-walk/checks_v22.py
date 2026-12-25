@@ -86,7 +86,7 @@ ACCT_USERS = [('admin', True, True), ('sam', True, False), ('alex', None, False)
 def ab_case(rc, lang, theme, size):
     for user, ai, admin in ACCT_USERS:
         d = rc.dev(user, lang, theme, size)
-        goto(d, '#/', 1.8)
+        goto(d, '#/about', 1.8)                            # text to tap on (v3.9: in the middle of Home a tap starts a practice)
         p = []
         a = js(d, ACCT_JS)
         if not a:

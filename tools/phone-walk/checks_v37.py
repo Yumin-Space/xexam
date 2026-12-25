@@ -4,7 +4,8 @@
   W-FG-1  quiz, records   every picture (portrait, wide, tiny, transparent, two in one cell, twice as high as wide) stands inside its card,
                           loaded, in proportion and not wider than the rules allow; its line "tap to enlarge" is one line; the
                           language is the wanted one or the only one there is; the question's picture is above the options, the
-                          explanation's above the explanation text; no sideways scroll. Practice, a record, the wrong-answer page
+                          explanation's above the explanation text; no sideways scroll. Practice, a record, and the wrong-answer
+                          notebook (v3.9: a row that is opened shows the question's picture, "Show the answer" the explanation's)
   W-FG-2  quiz            the pictures are held back: the room is there before they arrive (with the "loading" words after a
                           second) and nothing moves when they do, before and after Check answer; the scroll position stays
   W-FG-3  quiz            exam: no explanation picture on the page and none asked for, on no question; practice: none on the page
@@ -16,8 +17,8 @@
   W-FG-5  quiz            a picture that cannot be loaded: a box of the same size with its description and "Load again", which
                           works; a damaged file never blocks the question
   W-FG-6  quiz            dark theme: a transparent picture stands on a light plate, equally light on the page and in the viewer
-  W-FG-7  records         the wrong-answer page with 30 questions with pictures: only pictures near the screen are asked for, every
-                          one is there after scrolling to it
+  W-FG-7  records         a record with 30 questions with pictures: only pictures near the screen are asked for, every one is there after
+                          scrolling to it; the folded wrong-answer notebook asks for none, an opened row only for its own
   W-FG-8  banks           import preview: the chip, the count per column, both headings with their rows and the lost-pictures line,
                           nothing cut or sideways at 320 px; nothing is imported
 
@@ -120,14 +121,15 @@ def loaded(d, seconds=8.0):
 
 FIGS_JS = """
 return [...document.querySelectorAll('.figs .fig')].filter(vis).map((e) => {
-  const c = e.closest('.paper'), cs = getComputedStyle(c), cb = box(c), b = box(e), img = e.querySelector('img'), i = img && box(img), mag = e.querySelector('.fig-mag');
+  const c = e.closest('.paper, .nb-body'), cs = getComputedStyle(c), cb = box(c), b = box(e), img = e.querySelector('img'), i = img && box(img), mag = e.querySelector('.fig-mag');
+  const stem = c.querySelector('.stem') || c.closest('.nb-item').querySelector('.nb-stem');
   const side = e.id.split('-').at(-2), next = side === 'stem' ? c.querySelector('.opts, .hs') : c.querySelector('.explain');
   return {id: e.id, side, w: b.w, h: b.h, iw: i ? i.w : 0, ih: i ? i.h : 0, fw: +e.style.getPropertyValue('--fw'), fh: +e.style.getPropertyValue('--fh'),
     hash: img ? new URL(img.src).searchParams.get('hash') : null, ok: !!img && img.complete && img.naturalWidth > 0, alt: img ? img.alt : null,
     room: cb.w - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight), vh: innerHeight,
     inside: b.l >= cb.l + parseFloat(cs.paddingLeft) - 0.5 && b.r <= cb.r - parseFloat(cs.paddingRight) + 0.5 && b.t >= cb.t && b.b <= cb.b + 0.5 && b.l >= -0.5 && b.r <= innerWidth + 0.5,
     centred: Math.abs((b.l + b.r) / 2 - (cb.l + cb.r) / 2) <= 1.5, order: !!next && b.b <= box(next).t + 0.5,
-    after: side !== 'stem' || b.t >= box(c.querySelector('.stem')).b - 0.5, line: mag ? mag.getBoundingClientRect().height : 0,
+    after: side !== 'stem' || b.t >= box(stem).b - 0.5, line: mag ? mag.getBoundingClientRect().height : 0,
     cut: mag ? mag.scrollWidth > mag.clientWidth + 1 : false, tap: mag ? mag.textContent.trim() : ''};
 });"""
 
@@ -220,31 +222,46 @@ def places_case(rc, lang, theme, size):
 
 
 def lists_case(rc, lang, theme, size):
-    b = bank_of(rc)
-    for state, route in (('record', '#/records/%d' % b['record']), ('wrong', '#/records/wrong')):
-        p = []
-        d = rc.dev(USER, lang, theme, size)
-        goto(d, route, 1.6)
-        until(d, "document.querySelectorAll('.rv .figs').length > 5", 10.0)
-        # every lazy picture of the first questions comes near the screen once
-        for i in range(len(KEYS)):
-            d.js("document.querySelectorAll('.rv')[%d].scrollIntoView({block: 'start'}); 1" % i)
-            time.sleep(0.25)
-            d.js("document.querySelectorAll('.rv')[%d].scrollIntoView({block: 'end'}); 1" % i)
-            time.sleep(0.25)
-        d.js("document.querySelectorAll('.rv').forEach((e, i) => { if (i >= %d || i === %d) e.remove() }); 1" % (len(KEYS), KEYS.index('broken')))
-        if not loaded(d):
-            p.append('a picture near the screen did not load')
-        want = [h for k in KEYS if k != 'broken' for side in ('stem', 'explain') for h in expected(b['qs'][k], side, lang)]
-        got = [f['hash'] for f in look(d, lang, size, state, p)]
-        if got != want:
-            p.append('the pictures of the first questions are %s, expected %s' % ([h and h[:6] for h in got], [h[:6] for h in want]))
-        verdict(rc, 'W-FG-1', 'records', state, 'pictures', lang, theme, size, d, p, '%d pictures, each inside its card, in proportion, in the right language' % len(got))
+    b, p = bank_of(rc), []
+    d = rc.dev(USER, lang, theme, size)
+    keys = [k for k in KEYS if k != 'broken']
+    goto(d, '#/records/%d' % b['record'], 1.6)
+    until(d, "document.querySelectorAll('.rv .figs').length > 5", 10.0)
+    # every lazy picture of the first questions comes near the screen once
+    for i in range(len(KEYS)):
+        d.js("document.querySelectorAll('.rv')[%d].scrollIntoView({block: 'start'}); 1" % i)
+        time.sleep(0.25)
+        d.js("document.querySelectorAll('.rv')[%d].scrollIntoView({block: 'end'}); 1" % i)
+        time.sleep(0.25)
+    d.js("document.querySelectorAll('.rv').forEach((e, i) => { if (i >= %d || i === %d) e.remove() }); 1" % (len(KEYS), KEYS.index('broken')))
+    if not loaded(d):
+        p.append('a picture near the screen did not load')
+    want = [h for k in keys for side in ('stem', 'explain') for h in expected(b['qs'][k], side, lang)]
+    got = [f['hash'] for f in look(d, lang, size, 'record', p)]
+    if got != want:
+        p.append('the pictures of the first questions are %s, expected %s' % ([h and h[:6] for h in got], [h[:6] for h in want]))
+    verdict(rc, 'W-FG-1', 'records', 'record', 'pictures', lang, theme, size, d, p, '%d pictures, each inside its card, in proportion, in the right language' % len(got))
+
+    # v3.9: the notebook is folded; one row after the other is opened, and closed again
+    p, n = [], 0
+    goto(d, '#/records/wrong', 1.6)
+    until(d, "document.querySelector('.nb-list > .nb-item')", 10.0)
+    for k in keys:
+        q = b['qs'][k]
+        for part, sel, sides in (('opened', 'nb-q-%s', ('stem',)), ('with its answer', 'nb-a-%s', ('stem', 'explain'))):
+            d.js("(() => { const e = document.getElementById(%s); e.scrollIntoView({block: 'start'}); e.click(); return 1 })()" % json.dumps(sel % q['id']))
+            time.sleep(0.3)
+            if not loaded(d):
+                p.append('%s, %s: a picture did not load' % (k, part))
+            n += len(look(d, lang, size, '%s, %s' % (k, part), p, {side: expected(q, side, lang) if side in sides else [] for side in ('stem', 'explain')}))
+        d.js("document.getElementById(%s).click(); 1" % json.dumps('nb-q-%s' % q['id']))
+        time.sleep(0.2)
+    verdict(rc, 'W-FG-1', 'records', 'notebook', 'pictures', lang, theme, size, d, p, "%d pictures in the opened rows, the explanation's only with the answer" % n)
 
 
 # ------------------------------------------------------------------------------------------------ W-FG-2
 BOXES_JS = """
-return {y: scrollY, h: document.documentElement.scrollHeight, here: [...document.querySelectorAll('.paper .stem, .paper .figs, .paper .fig, .paper .opt, .pverdict, .explain, .mnemo')].map((e) => {
+return {y: scrollY, h: document.documentElement.scrollHeight, here: [...document.querySelectorAll('.paper .stem, .paper .figs, .paper .fig, .paper .opt, [data-focus="q-verdict"], .explain, .mnemo')].map((e) => {
   const r = e.getBoundingClientRect(); return [nm(e).slice(0, 40), Math.round(r.top * 2) / 2, Math.round(r.height * 2) / 2]; }),
   ready: [...document.querySelectorAll('.fig img')].filter((i) => i.complete && i.naturalWidth).length, all: document.querySelectorAll('.fig img').length,
   words: [...document.querySelectorAll('.fig-wait')].filter(vis).map((e) => e.textContent)};"""
@@ -264,7 +281,7 @@ def still_case(rc, lang, theme, size):
                 check_answer(d)
                 # v3.8: the page stays, unless the verdict would stand behind the pinned bar: then it moves just above it
                 time.sleep(0.6)
-                at = js(d, "const v = document.querySelector('.pverdict').getBoundingClientRect().bottom, b = document.querySelector('.pfoot').getBoundingClientRect().top; return [scrollY, v, b];")
+                at = js(d, "const v = document.querySelector('[data-focus=q-verdict]').getBoundingClientRect().bottom, b = document.querySelector('.pfoot').getBoundingClientRect().top; return [scrollY, v, b];")
                 if not y or (at[0] != y and (at[0] < y or at[1] < at[2] - 100)) or at[1] > at[2]:
                     p.append('Check answer moved the page from %s to %s, the verdict ends at %s, the bar begins at %s' % (y, *at))
             time.sleep(1.6)
@@ -526,7 +543,7 @@ def failed_case(rc, lang, theme, size):
     loaded(d)
     until(d, "document.querySelector('.fig.failed')", 6.0)      # the card was built again
     got = js(d, FAIL_JS)
-    if not d.js("!!document.querySelector('.pverdict.ok')") or [x['failed'] for x in got] != [True, False]:
+    if not d.js("!!document.querySelector('[data-focus=q-verdict].ok')") or [x['failed'] for x in got] != [True, False]:
         p.append('the question with the damaged picture cannot be answered (%s)' % [x['failed'] for x in got])
     verdict(rc, 'W-FG-5', 'quiz', 'failed-picture', 'pictures', lang, theme, size, d, p, 'a box of the same size with the description, "Load again" loads it; a damaged file blocks nothing')
 
@@ -577,7 +594,7 @@ def many_case(rc, lang, theme, size):
     d = rc.dev(USER, lang, theme, size)
     d.cdp.call('Network.clearBrowserCache')
     d.net_clear()
-    goto(d, '#/records/wrong', 1.6)
+    goto(d, '#/records/%d' % b['record'], 1.6)
     until(d, "document.querySelectorAll('.rv').length === %d" % len(b['all']), 10.0)
     time.sleep(1.0)
 
@@ -604,6 +621,24 @@ def many_case(rc, lang, theme, size):
     if set(codes) != {200}:
         p.append('the answers were %s' % sorted(set(codes)))
     verdict(rc, 'W-FG-7', 'records', 'many', 'pictures', lang, theme, size, d, p, '%d of %d pictures at the top of a page of %.0f screens, all of them after scrolling' % (len(first), len(total), far))
+
+    # the folded notebook: no picture is asked for before a row is opened, then only the one of that question
+    p, q = [], b['qs']['tall']
+    d.cdp.call('Network.clearBrowserCache')
+    goto(d, '#/about', 0.6)
+    d.net_clear()
+    goto(d, '#/records/wrong', 1.6)
+    until(d, "document.querySelectorAll('.nb-list > .nb-item').length === %d" % len(b['all']), 10.0)
+    time.sleep(0.8)
+    if asked():
+        p.append('%d pictures were asked for while every row is folded' % len(asked()))
+    for sel, sides in (('nb-q-%s', ('stem',)), ('nb-a-%s', ('stem', 'explain'))):
+        d.js("(() => { const e = document.getElementById(%s); e.scrollIntoView({block: 'start'}); e.click(); return 1 })()" % json.dumps(sel % q['id']))
+        loaded(d)
+        want = {h for side in sides for h in expected(q, side, lang)}
+        if asked() != want:
+            p.append('row opened%s: %d pictures were asked for, expected %d' % (', with its answer' if len(sides) > 1 else '', len(asked()), len(want)))
+    verdict(rc, 'W-FG-7', 'records', 'folded', 'pictures', lang, theme, size, d, p, 'none while the notebook is folded, then only those of the opened row')
 
 
 # ------------------------------------------------------------------------------------------------ W-FG-8

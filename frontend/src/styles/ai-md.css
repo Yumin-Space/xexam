@@ -29,3 +29,8 @@
 .ai-md pre code { padding: 0; background: none; font-size: inherit; white-space: pre; }
 .ai-md hr { border: 0; border-top: 1px solid var(--line-soft); }
 .ai-md .ai-h strong { font-size: 15.5px; }
+
+/* v3.9, blackboard mode (html[data-hand], the top-bar "Aa" switch): what the AI writes in the panel and in the summary window is
+   hand-written like its answers in AI Chat (ai.css), with the title of the window and the text beside the writing pencil. Code
+   keeps its monospace face. */
+html[data-hand] :is(.aip-panel-body, .aip-sum-body, .aip-panel-title, .aip-sum-head h2, .wp) { font-family: var(--hand); }
