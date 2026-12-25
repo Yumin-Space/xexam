@@ -208,6 +208,15 @@ pub async fn start(ctx: Ctx) -> Answer {
             ApiError::gen_too_few(src.total, min, what)
         }
     })?;
+    // without 无限制, a call ceiling that cannot give even half of the questions would spend every call and then fail
+    let per_job = i64::try_from(the_plan.per_call).unwrap_or(i64::MAX);
+    let asked = i64::try_from(the_plan.slots.len()).unwrap_or(i64::MAX);
+    if l.gen_unlimited == 0 && l.gen_max_calls.saturating_mul(per_job).saturating_mul(2) < asked {
+        return Err(ApiError::gen_call_cap(
+            i64::try_from(the_plan.batches.len()).unwrap_or(i64::MAX),
+            l.gen_max_calls,
+        ));
+    }
     let prefix_tokens: i64 = ranges
         .iter()
         .map(|r| whole::total_tokens(&src.corpus[r.clone()]))
@@ -491,23 +500,30 @@ enum Cancelled {
     Done(jobs::JobRow),
     /// "Keep what is finished": the runner saves the partial bank (phase `saving` is set)
     Kept(jobs::JobRow),
+    /// A decline of an import that no longer waits for its confirm
+    NotWaiting(jobs::JobRow),
 }
 
 /// Cancels a job of `user`: the end state is written here (so the answer shows it), the runner is signalled afterwards
 /// and finds nothing left to write. Charging: a generation keeps its unit when a model call was sent; an import keeps it
-/// when it was confirmed and is writing (state running), and was never charged before its confirm.
-pub fn cancel_job(
+/// when it was confirmed and is writing (state running), and was never charged before its confirm. `decline` cancels an
+/// import only while it waits for its confirm (the check and the end are one write, so a confirm from another device
+/// that came first wins).
+fn cancel_job(
     app: &crate::app::AppState,
     user: i64,
     id: i64,
-    why: StopWhy,
     keep_done: bool,
-) -> rusqlite::Result<(Option<jobs::JobRow>, bool)> {
+    decline: bool,
+) -> rusqlite::Result<Cancelled> {
     let now = unix_now();
     let res = app.0.store.write(|tx| -> rusqlite::Result<Cancelled> {
         let Some(row) = jobs::get_for_user(tx, user, id)? else {
             return Ok(Cancelled::NotFound);
         };
+        if decline && !(row.active() && row.phase.as_deref() == Some("confirm")) {
+            return Ok(Cancelled::NotWaiting(row));
+        }
         if !row.active() || row.phase.as_deref() == Some("saving") {
             return Ok(Cancelled::TooLate(row));
         }
@@ -545,35 +561,35 @@ pub fn cancel_job(
         }
         Ok(Cancelled::Done(jobs::get(tx, id)?.unwrap_or(row)))
     })?;
-    match res {
-        Cancelled::NotFound => Ok((None, false)),
-        Cancelled::TooLate(r) => Ok((Some(r), false)),
-        Cancelled::Done(r) => {
-            app.0.jobs.cancel(id, why);
-            Ok((Some(r), true))
+    match &res {
+        Cancelled::Done(_) => {
+            app.0.jobs.cancel(id, StopWhy::Cancel);
         }
-        Cancelled::Kept(r) => {
+        Cancelled::Kept(_) => {
             app.0.jobs.cancel(id, StopWhy::Keep);
-            Ok((Some(r), true))
         }
+        _ => {}
     }
+    Ok(res)
 }
 
-/// `POST /api/ai/gen/cancel {"id", "keep"?}`: `keep: true` on an import with finished questions saves them as a partial
-/// bank (the answer shows the job in its phase `saving`); in any other case it is an ordinary cancel.
+/// `POST /api/ai/gen/cancel {"id", "keep"?, "decline"?}`: `keep: true` on an import with finished questions saves them as a
+/// partial bank (the answer shows the job in its phase `saving`); in any other case it is an ordinary cancel.
+/// `decline: true` = "do not import" at the confirm step: 409 `ai.import.notWaiting` when the job is past it.
 pub async fn cancel(ctx: Ctx) -> Answer {
-    only_keys(&ctx.body, &["id", "keep"])?;
+    only_keys(&ctx.body, &["id", "keep", "decline"])?;
     let id = body_id(&ctx.body, "id")?.ok_or_else(ApiError::bad_request)?;
-    let keep = match ctx.body.get("keep") {
-        None => false,
-        Some(Value::Bool(b)) => *b,
-        Some(_) => return Err(ApiError::bad_request()),
+    let flag = |key: &str| match ctx.body.get(key) {
+        None => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(ApiError::bad_request()),
     };
-    let (row, done) = cancel_job(&ctx.app, ctx.who.id, id, StopWhy::Cancel, keep)?;
-    match (row, done) {
-        (None, _) => Err(ApiError::gen_not_found()),
-        (Some(r), false) => Err(ApiError::gen_too_late(r.to_json())),
-        (Some(r), true) => {
+    let (keep, decline) = (flag("keep")?, flag("decline")?);
+    match cancel_job(&ctx.app, ctx.who.id, id, keep, decline)? {
+        Cancelled::NotFound => Err(ApiError::gen_not_found()),
+        Cancelled::TooLate(r) => Err(ApiError::gen_too_late(r.to_json())),
+        Cancelled::NotWaiting(r) => Err(ApiError::import_not_waiting(r.to_json())),
+        Cancelled::Done(r) | Cancelled::Kept(r) => {
             tracing::info!(
                 "user {:?} cancelled an AI bank job ({} model calls)",
                 ctx.who.username,

@@ -49,8 +49,10 @@ import {
   drawerBack, drawerUsesHistory, entryTarget, filterChats, groupChats, type ChatGroup, localDayKey, latestChat, chatAddress, DRAWER_ENTRY, staleDrawerEntry, applyEvent, atEnd, beginEdit, canEdit, canRegenerate, chatOf, clearsComposer, composerLayout, composerLines, composerStatus, editValid, emptyChat, END_PX, fmtAiTime,
   footerOf, reasoningView, ignoreSendClick, isTerminal, localEdit, localFail, localRegenerate, chatNames, lacksNames, mayChooseModel, withNames, type AnswerNames, chatMenu, chatShown, chooseValue, modelArg, pickerView, effortArg, keepEffort, strengthView, EFFORT_DEFAULT, type StrengthView, regenerateLabelKey, startOf, versionInfo, whoParts,
   isBusyElsewhere, isThinking, localSend, localStop, LOCK_MAX_WIDTH, locksDocument, MIN_MSGS_PX, noAccessKey, pollResult, readOnlyReason, questionOf,
-  sendBody, shouldSend, showsEmptyHint, showsTwoPanes, TWO_PANES_MIN_WIDTH, type ChatDefault, type ChatMenu, type ChatView, type EditState, type ViewMessage,
+  sendBody, shouldSend, showsEmptyHint, showsTwoPanes, TWO_PANES_MIN_WIDTH,
+  afterLostEdit, afterTouch, busyUnexplained, editLost, isStale, mergeEarlier, missedTurns, nextStick, pollChange, type ChatDefault, type ChatMenu, type ChatView, type EditState, type ViewMessage,
 } from '../domain/ai-chat.ts';
+import { createDrafts, type DraftKey } from '../domain/ai-drafts.ts';
 import { createLatest, createPoller } from '../domain/ai-reads.ts';
 import { chatDisplayTitle, popTitleKey } from '../domain/ai-plus.ts';
 import { memoryBoxChars, memoryLength, memoryTokenCount, wantsMemory } from '../domain/ai-memory.ts';
@@ -62,6 +64,7 @@ import { clockText } from '../i18n/wait.ts';
 import { parseHash } from '../router.ts';
 import { onRouteChange, onSignedIn, refreshAi, render } from '../state/actions.ts';
 import { aiChatExempt, aiFreeMode, aiStatus, callBlock, chatCallBlock, noteCallBlock, onCallBlockChange, recheckCallBlock } from '../state/ai.ts';
+import { aiDraftsKey, aiDraftsOutKey, storageOwner } from '../state/storage-keys.ts';
 import { S, isAdmin, onClearUserData } from '../state/store.ts';
 import type { AiCallBlock, AiChatDetail, AiChatKind, AiChatSummary, AiMemory, AiMessage, AiModelList, AiSettings, ModelRef } from '../types/api.ts';
 import { forgetStudyChats as forgetPanelChats } from '../components/ai-panel.ts';
@@ -94,6 +97,9 @@ export type ChatMode = 'full' | 'readOnly';
 
 const POLL_MS = 2000;
 const PAINT_MS = 100;
+/** Coming back to the window asks for news at most this often */
+const LOOK_MS = 5000;
+const DRAFT_MS = 400;
 const ico = (name: MiniIcon, cls = 'ai-mi'): SVGSVGElement => miniIcon(name, cls);
 
 // ---------------------------------------------------------------- page-local state (kept while the app runs)
@@ -105,7 +111,6 @@ let entered = false;
 
 let chats: AiChatSummary[] | null = null;
 let chatsError: unknown = null;
-let chatsLoading = false;
 let chatsSeq = 0;
 
 let view: ChatView = emptyChat();
@@ -114,6 +119,8 @@ let opening = false;
 /** Only the newest opening of a chat, and the newest read of the memories, may change the page */
 const chatReads = createLatest();
 const memReads = createLatest();
+/** A quiet read of the open chat (catchUp, reloadChat) is older than the page once the user sends or switches a version */
+const quietReads = createLatest();
 /** A send into the open chat was let go before its start event: coming back reads that chat again */
 let sendDropped = false;
 /** The open chat failed to load and then took a message: its older messages are not on the page yet */
@@ -140,6 +147,18 @@ let paintTimer: number | null = null;
 let lastPaint = 0;
 /** The conversation follows the newest text (it is scrolled to the end) */
 let stick = true;
+/** Where the conversation was scrolled to last, and whether a finger is on it now (it is never moved under a finger) */
+let lastTop = 0;
+let touching = false;
+/** Where the conversation was when the finger came down */
+let touchTop = 0;
+/** The local day the messages were drawn on: their times name the date once it is another day */
+let paintedDay = 0;
+/** When the page last asked what other devices did meanwhile (Date.now()) */
+let lookedAt = 0;
+/** AI Chat was just opened: on a computer the cursor goes into the empty new chat's box, once */
+let focusWanted = false;
+let draftTimer: number | null = null;
 /** An input method is composing in the composer (cleared one tick after compositionend) */
 let composing = false;
 /** When the Send button last turned into Stop (Date.now()): a click right after it is part of the click that sent */
@@ -394,7 +413,6 @@ function resetAll(): void {
   entered = false;
   chats = null;
   chatsError = null;
-  chatsLoading = false;
   chatsSeq += 1;
   view = emptyChat();
   sendDropped = false;
@@ -403,6 +421,11 @@ function resetAll(): void {
   openError = null;
   sendError = null;
   stick = true;
+  if (draftTimer != null) window.clearTimeout(draftTimer);
+  draftTimer = null;
+  focusWanted = false;
+  touching = false;
+  lookedAt = 0;
   composer = null;
   statusSig = '';
   edit = null;
@@ -443,6 +466,8 @@ onRouteChange((from, to) => {
   if (from.name === 'ai' && to.name === 'ai' && to.chatId != null && to.chatId !== view.chatId) void openChat(to.chatId);
   if (from.name === 'ai' && to.name === 'ai' && to.fresh && view.chatId != null) newChat();
   if (from.name === 'ai' && to.name !== 'ai') {
+    saveDraft();
+    focusWanted = false;
     lockDocument(false);
     headMenu = false;
     resetDrawer();
@@ -463,9 +488,13 @@ onRouteChange((from, to) => {
     memFormError = null;
   }
 });
-// Signing out (or another user): nothing of this user stays in memory
-onClearUserData(resetAll);
+// Signing out: nothing of this user stays in memory, and no half-written message in the browser
+onClearUserData(() => {
+  resetAll();
+  drafts.signedOut();
+});
 onSignedIn(() => {
+  drafts.signedIn();
   entered = false;
   chatsError = null;
   memError = null;
@@ -475,11 +504,24 @@ let installed = false;
 function installOnce(): void {
   if (installed) return;
   installed = true;
-  // Back to the tab while an answer was being written: the stream may have died while the tab was hidden
+  // Back to the tab while an answer was being written: the stream may have died while the tab was hidden. Nothing running:
+  // another device may have gone on with the chat
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && onPage() && (view.streamingId != null || view.running) && !poller.active()) void checkAttached();
-    // The day groups of the history follow the date (the list signature carries it)
-    if (document.visibilityState === 'visible' && onPage()) paint();
+    if (!onPage()) return;
+    if (document.visibilityState !== 'visible') {
+      saveDraft();
+      return;
+    }
+    if ((view.streamingId != null || view.running) && !poller.active()) void checkAttached();
+    // The day groups of the history and the times of the messages follow the date
+    if (localDayKey(new Date()) !== paintedDay) paint();
+    else paintList();
+    lookAgain();
+  });
+  // Two windows side by side: no visibilitychange, but the window that is used now gets the focus
+  window.addEventListener('focus', lookAgain);
+  window.addEventListener('pagehide', () => {
+    if (onPage()) saveDraft();
   });
   // Leaving #/ai: the document scrolls again (also covers a route change that did not go through onRouteChange)
   // v2.3: the phone's back gesture with the drawer open closes the drawer (the entry it pushed); otherwise it leaves AI Chat
@@ -833,27 +875,74 @@ function queueFitHead(): void {
 
 // ---------------------------------------------------------------- loading
 
-async function loadChats(): Promise<void> {
-  chatsLoading = true;
+/** Reads the chat list; resolves true when the list on the page is this fresh one */
+async function loadChats(): Promise<boolean> {
   const mine = ++chatsSeq;
   try {
     const list = await fetchChats();
-    if (mine !== chatsSeq) return;
+    if (mine !== chatsSeq) return false;
     chats = list;
     chatsError = null;
   } catch (e) {
-    if (mine !== chatsSeq) return;
+    if (mine !== chatsSeq) return false;
     chatsError = e;
-  } finally {
-    if (mine === chatsSeq) chatsLoading = false;
   }
-  if (onPage()) paint();
+  // Only the list: drawing every message again would take a long chat's time for nothing
+  if (onPage()) paintList();
   // A read-only user entered with no chat open: the most recent chat opens now (view only)
   if (enterLatest && mine === chatsSeq && chats) {
     enterLatest = false;
     const latest = latestChat(chats);
     if (onPage() && !full() && view.chatId == null && latest && !stream && chatInUrl() !== 'new') void openChat(latest.id);
   }
+  return mine === chatsSeq && chatsError == null;
+}
+
+/** Another device or tab may have gone on: the page is opened or looked at again, so the chat list is read once, and the open
+ *  chat when its row says that it changed. Nothing is polled while the chat is idle */
+function lookAgain(): void {
+  if (!onPage() || document.visibilityState !== 'visible' || Date.now() - lookedAt < LOOK_MS) return;
+  lookedAt = Date.now();
+  void loadChats().then((fresh) => {
+    if (fresh) void catchUp();
+  });
+}
+
+/** Nothing is under way that a fresh copy of the open chat could disturb */
+const atRest = (): boolean => onPage() && !sending() && !opening && !switching && openError == null;
+
+/** The open chat is read again when the fresh list shows that it went on elsewhere (or has no row for it any more) */
+async function catchUp(): Promise<void> {
+  const id = view.chatId;
+  if (id == null || !atRest()) return;
+  const row = chats?.find((c) => c.id === id);
+  if (row && !isStale(view, row)) return;
+  const newest = quietReads.begin();
+  try {
+    const d = await fetchChat(id, true);
+    if (!newest() || view.chatId !== id || !atRest()) return;
+    takeCopy(d);
+    if (view.running) startPolling();
+  } catch (e) {
+    if (!newest() || view.chatId !== id || !atRest() || !(e instanceof ApiError && e.status === 404)) return;
+    goneChat();
+    paint();
+  }
+}
+
+/** The server's copy of the open chat replaces the page's; only what changed is drawn (the reader's place in the chat stays) */
+function takeCopy(d: AiChatDetail): void {
+  const was = view;
+  const ownModel = modelSel !== pickText(was.pick);
+  const ownEffort = effortSel !== (was.pickEffort ?? '');
+  view = pollResult(was, d);
+  historyMissing = false;
+  // An unsent choice of the model or strength stays; without one the chat's stored pick shows
+  if (!ownModel) modelSel = pickText(view.pick);
+  if (!ownEffort) effortSel = view.pickEffort ?? '';
+  const change = pollChange(was, view);
+  if (change === 'all') paint();
+  else if (change === 'text') paintStreaming();
 }
 
 async function loadMemories(): Promise<void> {
@@ -878,7 +967,12 @@ async function loadMemories(): Promise<void> {
 /** First draw after the page was opened: read the chats, and re-attach to an answer that is still being written */
 function enter(): void {
   entered = true;
-  if (!chatsLoading) void loadChats();
+  focusWanted = true;
+  lookedAt = Date.now();
+  // The chat kept from the last visit may have gone on elsewhere
+  void loadChats().then((fresh) => {
+    if (fresh) void catchUp();
+  });
   // coming back to the page: the AI settings (the Chat row's strength) may have changed meanwhile
   void loadModels(modelList != null);
   memWanted = true;
@@ -930,8 +1024,7 @@ const poller = createPoller<AiChatDetail>({
   wanted: (id) => onPage() && view.chatId === id,
   got: (_id, d) => {
     const wasRunning = view.running || view.streamingId != null;
-    view = pollResult(view, d);
-    paint();
+    takeCopy(d);
     if (view.running) return true;
     if (wasRunning) announceEnd(view.messages[view.messages.length - 1]);
     void loadChats();
@@ -976,13 +1069,22 @@ async function checkAttached(): Promise<void> {
     if (!d.chat.running) {
       // Finished while the tab was hidden; a stream that is still open has nothing more to say
       detachStream();
-      view = pollResult(view, d);
-      paint();
+      takeCopy(d);
       announceEnd(view.messages[view.messages.length - 1]);
       void loadChats();
-    } else if (!stream) {
-      startPolling();
+      return;
     }
+    if (stream) {
+      // The server has more text than the page, and the stream does not bring it within a moment: it is dead
+      const shown = (list: readonly AiMessage[]): number => list.find((m) => m.id === was.answer)?.content.length ?? 0;
+      const there = shown(d.messages);
+      if (there <= shown(view.messages)) return;
+      await new Promise((done) => window.setTimeout(done, 1500));
+      if (view.chatId !== id || stream !== was.stream || view.streamingId !== was.answer || there <= shown(view.messages)) return;
+      detachStream();
+      takeCopy(d);
+    }
+    startPolling();
   } catch {
     /* the next look tries again */
   }
@@ -1003,6 +1105,85 @@ function cancelEdit(restore = true): void {
   syncComposer();
 }
 
+/** The edited question is gone (another device changed the chat): the edit ends, and what was rewritten stays in the box */
+function endLostEdit(): void {
+  const e = edit;
+  if (!e) return;
+  edit = null;
+  if (!composer) return;
+  const text = afterLostEdit(e, composer.input.value);
+  if (composer.input.value === text) return;
+  composer.input.value = text;
+  autoGrow(composer.input);
+}
+
+// ---------------------------------------------------------------- half-written messages (v3.8)
+
+/** The box belongs to the open chat: its text is that chat's draft */
+const draftKey = (): DraftKey => view.chatId ?? 'new';
+
+const drafts = createDrafts({
+  keys: () => {
+    const user = storageOwner();
+    return user == null ? null : { drafts: aiDraftsKey(user), out: aiDraftsOutKey(user) };
+  },
+  get: (name) => localStorage.getItem(name),
+  set: (name, value) => {
+    if (value == null) localStorage.removeItem(name);
+    else localStorage.setItem(name, value);
+  },
+  now: () => Date.now(),
+});
+
+/** Stores what the box holds now (while a question is edited: the draft the box held before) */
+function saveDraft(): void {
+  if (draftTimer != null) window.clearTimeout(draftTimer);
+  draftTimer = null;
+  if (composer && full()) drafts.write(draftKey(), edit ? edit.draft : composer.input.value);
+}
+
+function queueDraft(): void {
+  if (draftTimer == null) draftTimer = window.setTimeout(saveDraft, DRAFT_MS);
+}
+
+/** The box shows the draft of the chat that is open now */
+function loadDraft(): void {
+  if (!composer) return;
+  composer.input.value = drafts.read(draftKey());
+  autoGrow(composer.input);
+}
+
+/**
+ * The open chat is left for a new one that is not sent yet: New chat, the chat was deleted, or it is gone. The callers decide
+ * what the box holds, and draw the page.
+ */
+function resetToDraft(): void {
+  detachStream();
+  stopPolling();
+  closeModelPop(false);
+  chatReads.cancel();
+  view = emptyChat();
+  modelSel = '';
+  effortSel = '';
+  opening = false;
+  openError = null;
+  historyMissing = false;
+  suggestion = null;
+  sendDropped = false;
+  reasoningOpen.clear();
+  if (onPage()) setChatInUrl('new');
+}
+
+/** resetToDraft() for a chat that does not exist any more: what was typed for it stays in the box as the new chat's message */
+function leaveDeadChat(): void {
+  endLostEdit();
+  const id = view.chatId;
+  resetToDraft();
+  if (id != null) drafts.write(id, '');
+  if (composer?.input.value.trim()) saveDraft();
+  else loadDraft();
+}
+
 /** Back to the conversation from the memory view (the sidebar's rows and New chat are shown beside both) */
 function showChats(): void {
   if (tab === 'chats') return;
@@ -1014,17 +1195,21 @@ function showChats(): void {
 }
 
 async function openChat(id: number): Promise<void> {
+  quietReads.cancel();
   showChats();
   detachStream();
   stopPolling();
   cancelEdit();
+  saveDraft();
   closeModelPop(false);
   suggestion = null;
   sendError = null;
   openError = null;
+  reasoningOpen.clear();
   const summary = chats?.find((c) => c.id === id);
   view = { ...emptyChat(), chatId: id, title: summary?.title ?? '', kind: summary?.kind ?? 'chat' };
   setChatInUrl(id);
+  loadDraft();
   opening = true;
   historyMissing = false;
   stick = true;
@@ -1056,33 +1241,18 @@ async function openChat(id: number): Promise<void> {
 /** The open chat no longer exists (a 404): the screen becomes a clean new-chat draft (nothing points at the deleted id any
  *  more, sending works) with a short toast; read-only users get the empty state */
 function goneChat(): void {
-  detachStream();
-  stopPolling();
-  view = emptyChat();
-  modelSel = '';
-  effortSel = '';
-  openError = null;
-  opening = false;
-  suggestion = null;
+  leaveDeadChat();
   sendError = null;
-  setChatInUrl('new');
   toast(t('ai.chat.gone'));
   void loadChats();
 }
 
 function newChat(): void {
   showChats();
-  detachStream();
-  stopPolling();
   cancelEdit();
-  closeModelPop(false);
-  view = emptyChat();
-  modelSel = '';
-  effortSel = '';
-  setChatInUrl('new');
-  opening = false;
-  openError = null;
-  suggestion = null;
+  saveDraft();
+  resetToDraft();
+  loadDraft();
   sendError = null;
   stick = true;
   paint();
@@ -1119,16 +1289,19 @@ function onStreamEvent(ev: StreamEvent): void {
     case 'start': {
       // The message is saved: only now the composer is cleared. Not for a retry: its question is already in the chat, and
       // the composer may hold the next question the user is writing
-      if (clearsComposer(before, ev)) clearComposer();
       const sd = startOf(ev.data);
       // A sent edit is done with its banner (the earlier draft is dropped with the text that replaced it)
-      if (sd?.mode === 'edit') cancelEdit(false);
+      if (sd?.mode === 'edit') edit = null;
+      if (clearsComposer(before, ev)) clearComposer(before.chatId ?? 'new');
       modelSel = pickText(view.pick);
-    effortSel = view.pickEffort ?? '';
+      effortSel = view.pickEffort ?? '';
       if (sd?.modelFallback) toast(t('ai.model.fallback'));
       sendError = null;
-      // Sent into a chat that failed to load: the answer shows instead of that error, the older messages follow at its end
-      if (openError) historyMissing = true;
+      // Sent into a chat that failed to load, or that went on elsewhere: the messages before this one are read now
+      if (sd && (openError || missedTurns(before, ev))) {
+        historyMissing = true;
+        void fillIn(sd.userMessageId);
+      }
       openError = null;
       // A new chat now has its id: put it in the address, so a reload keeps it open
       setChatInUrl(view.chatId);
@@ -1182,8 +1355,25 @@ function onStreamEvent(ev: StreamEvent): void {
   void refreshAi(true);
 }
 
+/** Brings the earlier messages that this page does not have; when the read fails, the chat is read when the answer ends */
+async function fillIn(userMessageId: number): Promise<void> {
+  const id = view.chatId;
+  if (id == null) return;
+  try {
+    const d = await fetchChat(id, true);
+    const next = mergeEarlier(view, d, userMessageId);
+    if (view.chatId !== id || next === view) return;
+    view = next;
+    historyMissing = false;
+    if (onPage() && tab === 'chats') paintMsgs();
+  } catch {
+    // historyMissing stays set
+  }
+}
+
 async function runStream(call: (o: StreamOptions) => Promise<void>, begin: (v: ChatView) => ChatView): Promise<void> {
   if (sending()) return;
+  quietReads.cancel();
   sendError = null;
   view = begin(view);
   if (suggestion && view.pending?.retry !== true) suggestion = null;
@@ -1205,24 +1395,35 @@ async function runStream(call: (o: StreamOptions) => Promise<void>, begin: (v: C
           return;
         }
         if (ev.event === 'start') started = true;
-        if (isTerminal(ev.event)) ended = true;
+        if (isTerminal(ev.event)) {
+          ended = true;
+          // Nothing more comes: the messages are drawn once, with the buttons of a chat at rest
+          stream = null;
+        }
         onStreamEvent(ev);
       },
     });
-    if (stream === ctrl && started && !ended) startPolling();
+    // Closed before anything started: a connection that was lost
+    if (stream === ctrl && !started) throw new ApiError('network');
+    if (stream === ctrl && !ended) startPolling();
   } catch (e) {
     if (stream !== ctrl || isAbortError(e)) return;
     if (!started) {
       // Nothing was saved: the text stays in the composer, the reason above it
+      stream = null;
       view = localFail(view);
       if (e instanceof ApiError && e.code === 'ai.busy') {
         // Another answer runs: read the status, so "another chat is writing [Stop it]" shows (watchBusy clears it when it
         // ends). Running in this very chat (another tab or device): follow it here, with Stop in the Send slot
+        // No chat answer runs after all (a memory note was being prepared, the answer has just ended): the refusal is shown
         sendError = null;
+        const id = view.chatId;
         void refreshAi(true).then(() => {
           if (!onPage()) return;
           const st = aiStatus();
-          if (st.state === 'ready' && st.running && st.running.chatId === view.chatId && !stream) startPolling();
+          const running = st.state === 'ready' ? st.running : null;
+          if (running && running.chatId === view.chatId && !stream) startPolling();
+          else if (view.chatId === id && !stream && busyUnexplained(running, view)) sendError = errorText(e);
           syncComposer();
         });
       } else if (e instanceof ApiError && e.quota) {
@@ -1244,7 +1445,7 @@ async function runStream(call: (o: StreamOptions) => Promise<void>, begin: (v: C
       // The pick stays (an off connection is the administrator's to fix); the list is read again so the picker tells the truth
       if (e instanceof ApiError && (e.code === 'ai.badModel' || e.code === 'ai.connectionOff')) void loadModels(true);
       if (e instanceof ApiError && e.code === 'ai.notFound' && view.chatId != null) {
-        view = emptyChat();
+        leaveDeadChat();
         void loadChats();
       }
       paint();
@@ -1253,9 +1454,11 @@ async function runStream(call: (o: StreamOptions) => Promise<void>, begin: (v: C
       startPolling();
     }
   } finally {
-    if (stream === ctrl) stream = null;
-    // Remember / Retry follow the end of the send
-    if (onPage() && tab === 'chats') paintMsgs();
+    if (stream === ctrl) {
+      stream = null;
+      // The connection was lost: the note above the messages and their buttons follow (every other end has drawn them)
+      if (onPage() && tab === 'chats') paintMsgs();
+    }
     syncComposer();
   }
 }
@@ -1389,17 +1592,17 @@ function startEdit(m: ViewMessage): void {
 async function reloadChat(said: boolean): Promise<void> {
   const id = view.chatId;
   if (id == null) return;
+  const newest = quietReads.begin();
   try {
     const d = await fetchChat(id);
-    if (view.chatId !== id || sending()) return;
-    cancelEdit();
+    if (!newest() || view.chatId !== id || sending()) return;
+    // An edit goes on while its question is still there; else its text stays in the box (syncBanner)
     historyMissing = false;
     view = chatOf(d);
     modelSel = pickText(view.pick);
     effortSel = view.pickEffort ?? '';
-    stick = true;
+    if (said) stick = true;
     paint();
-    toBottom();
     if (view.running) startPolling();
     if (said) toast(t('ai.branch.moved'));
   } catch {
@@ -1432,13 +1635,14 @@ async function switchTo(fromId: number, toId: number): Promise<void> {
   const chatId = view.chatId;
   if (chatId == null || sending() || switching) return;
   switching = true;
+  quietReads.cancel();
+  let switched = false;
   const sc = scroller();
   const el = document.getElementById(`ai-m-${fromId}`);
   const anchor = el && sc ? el.getBoundingClientRect().top - sc.getBoundingClientRect().top : null;
   try {
     const d = await switchBranch(chatId, toId);
     if (view.chatId !== chatId || sending()) return;
-    cancelEdit();
     suggestion = null;
     view = chatOf(d);
     modelSel = pickText(view.pick);
@@ -1448,7 +1652,7 @@ async function switchTo(fromId: number, toId: number): Promise<void> {
     const sc2 = scroller();
     const el2 = document.getElementById(`ai-m-${toId}`);
     if (anchor != null && sc2 && el2) sc2.scrollTop += el2.getBoundingClientRect().top - sc2.getBoundingClientRect().top - anchor;
-    syncLatest();
+    switched = true;
     void loadChats();
   } catch (e) {
     if (e instanceof ApiError && e.status === 404) {
@@ -1458,7 +1662,12 @@ async function switchTo(fromId: number, toId: number): Promise<void> {
     }
   } finally {
     switching = false;
-    if (onPage() && tab === 'chats') paintMsgs();
+    if (onPage() && tab === 'chats') {
+      paintMsgs();
+      // The other version may end right here: then there is nothing to jump to
+      if (switched) stick = nearEnd();
+      syncLatest();
+    }
   }
 }
 
@@ -1646,14 +1855,10 @@ async function removeChat(c: Pick<AiChatSummary, 'id' | 'title' | 'kind'>): Prom
     forgetStudyChats(c.id);
     toast(t('ai.delete.done'));
     if (view.chatId === c.id) {
-      detachStream();
-      stopPolling();
-      view = emptyChat();
-      opening = false;
-      openError = null;
-      suggestion = null;
-      setChatInUrl('new');
-    }
+      leaveDeadChat();
+      sendError = null;
+      paint();
+    } else drafts.write(c.id, '');
   } catch (e) {
     toast(errorText(e), 6000);
   }
@@ -1678,13 +1883,11 @@ async function removeAllChats(): Promise<void> {
   try {
     await deleteAllChats();
     forgetStudyChats(null);
-    detachStream();
-    stopPolling();
-    view = emptyChat();
-    opening = false;
-    openError = null;
-    suggestion = null;
-    setChatInUrl('new');
+    leaveDeadChat();
+    drafts.clear();
+    saveDraft();
+    sendError = null;
+    paint();
     toast(t('ai.delete.done'));
   } catch (e) {
     toast(errorText(e), 6000);
@@ -1721,10 +1924,48 @@ function syncLatest(): void {
 }
 
 function onScroll(): void {
-  if (!onPage() || tab !== 'chats') return;
-  stick = nearEnd();
+  const el = scroller();
+  if (!el || !onPage() || tab !== 'chats') return;
+  stick = nextStick({ stick, prevTop: lastTop, top: el.scrollTop, max: el.scrollHeight - el.clientHeight, atEnd: nearEnd(), touching });
+  lastTop = el.scrollTop;
   syncLatest();
 }
+
+/** Follows the newest text, but never moves the list under a finger */
+function followEnd(): void {
+  if (touching) syncLatest();
+  else toBottom();
+}
+
+/** A finger on the conversation: it is not moved until the finger lifts. The end is heard on the touched element itself: that
+ *  element may leave the page meanwhile, and its events then reach nothing else */
+function onListTouch(e: TouchEvent): void {
+  if (!touching) touchTop = scroller()?.scrollTop ?? 0;
+  touching = true;
+  const at = e.target;
+  if (!at) return;
+  const end = (ev: Event): void => {
+    if (ev instanceof TouchEvent && ev.touches.length > 0) return;
+    at.removeEventListener('touchend', end);
+    at.removeEventListener('touchcancel', end);
+    touching = false;
+    stick = afterTouch({ stick, startTop: touchTop, top: scroller()?.scrollTop ?? 0, atEnd: nearEnd() });
+    syncLatest();
+    // The answer may have ended under the finger: its end is shown now, after the click of this tap has found its button
+    if (stick) window.setTimeout(() => { if (stick) followEnd(); }, PAINT_MS);
+  };
+  at.addEventListener('touchend', end);
+  at.addEventListener('touchcancel', end);
+}
+
+/** The wheel or a key moves the conversation up: it stops following at once, however small the step is */
+function letGo(): void {
+  if ((scroller()?.scrollTop ?? 0) <= 0) return;
+  stick = false;
+  syncLatest();
+}
+
+const UP_KEYS: readonly string[] = ['ArrowUp', 'PageUp', 'Home'];
 
 // ---------------------------------------------------------------- drawing in place
 
@@ -1749,24 +1990,31 @@ function listSignature(): string {
     st.state === 'ready' ? st.retentionDays : null, chats?.map((c) => [c.id, c.title, c.kind, c.running, c.updatedAt]) ?? null]);
 }
 
+/** Draws the sidebar when it shows something else than before; the conversation is left alone */
+function paintList(): void {
+  const lb = document.getElementById('ai-list-body');
+  const sig = lb ? listSignature() : listSig;
+  if (!lb || sig === listSig) return;
+  listSig = sig;
+  keepFocus(() => {
+    // Redrawing the list must not throw the reader back to the top
+    const keep = lb.scrollTop;
+    const keepUl = lb.querySelector('.ai-chats')?.scrollTop ?? 0;
+    refreshListHead();
+    lb.replaceChildren(...nodes(listBody()));
+    if (keep) lb.scrollTop = keep;
+    const ul = lb.querySelector('.ai-chats');
+    if (ul && keepUl) ul.scrollTop = keepUl;
+  });
+}
+
+/** Draws the page in place: the sidebar, and the conversation with all its messages */
 function paint(): void {
   void syncNames();
   const panes = document.getElementById('ai-panes');
   if (!panes) return;
+  paintList();
   keepFocus(() => {
-    const lb = document.getElementById('ai-list-body');
-    const sig = listSignature();
-    if (lb && sig !== listSig) {
-      listSig = sig;
-      // Redrawing the list must not throw the reader back to the top
-      const keep = lb.scrollTop;
-      const keepUl = lb.querySelector('.ai-chats')?.scrollTop ?? 0;
-      refreshListHead();
-      lb.replaceChildren(...nodes(listBody()));
-      if (keep) lb.scrollTop = keep;
-      const ul = lb.querySelector('.ai-chats');
-      if (ul && keepUl) ul.scrollTop = keepUl;
-    }
     // The memory view has no conversation to draw
     if (tab !== 'chats') return;
     document.getElementById('ai-conv-head')?.replaceChildren(...nodes(convHead()));
@@ -1820,7 +2068,8 @@ function paintMsgs(): void {
   const top = sc?.scrollTop ?? 0;
   keepFocus(() => box.replaceChildren(...nodes(msgsBody())));
   lastPaint = Date.now();
-  if (follow) toBottom();
+  paintedDay = localDayKey(new Date());
+  if (follow && !touching) toBottom();
   else if (sc) sc.scrollTop = top;
   syncLatest();
 }
@@ -1879,7 +2128,7 @@ function paintStreaming(): void {
   if (text != null && foot.textContent !== text) foot.textContent = text;
   if (foot.hidden !== (text == null)) foot.hidden = text == null;
   paintListRunning();
-  if (follow) toBottom();
+  if (follow) followEnd();
 }
 
 /** The open chat's row in the list says the same as its answer: "Thinking…" while a reasoning model thinks, then
@@ -2016,7 +2265,7 @@ function listRows(): Child[] {
     return out;
   }
   out.push(h('div', { class: 'ai-chats-wrap' }, groupChats(shown, new Date()).map((g) => [
-    h('h3', { class: 'ai-group-h', id: `ai-g-${g.group}` }, t(GROUP_KEY[g.group])),
+    h('h2', { class: 'ai-group-h', id: `ai-g-${g.group}` }, t(GROUP_KEY[g.group])),
     h('ul', { class: 'ai-chats', 'aria-labelledby': `ai-g-${g.group}` }, g.chats.map((c) => {
       const title = chatTitleText(c);
       const on = c.id === view.chatId && tab === 'chats';
@@ -2427,7 +2676,9 @@ function versionSwitch(m: ViewMessage, pos: number): HTMLElement | null {
 function msgsBody(): Child[] {
   if (opening && !view.messages.length) return [h('p', { class: 'dim', role: 'status' }, t('common.loading'))];
   if (openError) {
-    return [h('div', { class: 'err', role: 'alert' }, h('p', null, t('ai.err.load', { reason: errorText(openError) })))];
+    const id = view.chatId;
+    return [h('div', { class: 'err', role: 'alert' }, h('p', null, t('ai.err.loadOne', { reason: errorText(openError) })),
+      id == null ? null : h('div', { class: 'acts' }, h('button', { class: 'btn', id: 'ai-open-retry', type: 'button', onclick: () => void openChat(id) }, t('common.retry'))))];
   }
   const out: Child[] = [];
   if (view.running && !stream) out.push(h('p', { class: 'ai-conv-note ai-running' }, t('ai.running')));
@@ -2509,7 +2760,11 @@ function autoGrow(input: HTMLTextAreaElement): void {
   input.style.overflowY = want > max ? 'auto' : 'hidden';
 }
 
-function clearComposer(): void {
+/** The message was saved: the box is empty again and its draft (stored under `key`) is gone */
+function clearComposer(key: DraftKey): void {
+  if (draftTimer != null) window.clearTimeout(draftTimer);
+  draftTimer = null;
+  drafts.write(key, '');
   if (!composer) return;
   composer.input.value = '';
   autoGrow(composer.input);
@@ -2522,6 +2777,7 @@ function makeComposer(): Composer {
     oninput: () => {
       autoGrow(input);
       syncCount();
+      queueDraft();
     },
     // CH-13: iOS pans the page to the focused field; put it back (while the field has the focus and once after it)
     onfocus: () => startPanWatch(),
@@ -2549,6 +2805,8 @@ function makeComposer(): Composer {
       if (!sending()) send();
     },
   });
+  // A message half written before the page was closed (or the phone dropped the app) is there again
+  input.value = drafts.read(draftKey());
   const label = h('label', { class: 'sr-only', for: 'ai-input' });
   const count = h('span', { class: 'ai-count', id: 'ai-count', hidden: true });
   // Send = the send icon; while an answer is written the same slot is Stop (syncComposer swaps icon, name and tip)
@@ -2669,7 +2927,7 @@ function noticeButton(extra: string): HTMLElement {
 }
 
 /** v2.9: the notice is meant to be ONE line; a wider font (Android phones) would wrap it, so while it wraps the text shrinks
- *  in half-pixel steps down to 11 px (measured, not tuned to one font); beyond that it wraps and shows the whole text. */
+ *  in half-pixel steps down to 11 px (measured, not tuned to one font); when that is not enough it wraps in its normal size. */
 function fitNoticeLine(line: HTMLElement, text: HTMLElement): () => void {
   if (typeof ResizeObserver === 'undefined') return () => {};
   let busy = false;
@@ -2687,6 +2945,8 @@ function fitNoticeLine(line: HTMLElement, text: HTMLElement): () => void {
       fs = Math.max(11, fs - 0.5);
       text.style.fontSize = `${fs}px`;
     }
+    // Two lines anyway (English on a phone): then in the normal size
+    if (lines() > 1) text.style.removeProperty('font-size');
     busy = false;
   };
   let last = 0;
@@ -3117,13 +3377,7 @@ function placeGreetPops(): void {
 
 /** The banner above the input while a question is edited: what it means and Cancel */
 function syncBanner(c: Composer): void {
-  if (edit && !editValid(view, edit)) {
-    // The edited question left the branch (another tab, a poll): the edit ends, the earlier draft returns
-    const e = edit;
-    edit = null;
-    c.input.value = e.draft;
-    autoGrow(c.input);
-  }
+  if (edit && editLost(view, edit)) endLostEdit();
   const on = edit != null;
   const sig = `${on}|${uiLang()}`;
   if (c.banner.dataset.sig === sig) return;
@@ -3384,10 +3638,21 @@ function chatsView(): HTMLElement {
   syncComposer();
   listSig = listSignature();
   composer.dock.replaceChildren(...(full() ? [composer.form] : [readOnlyLine()]), composer.notice);
+  touching = false;
+  paintedDay = localDayKey(new Date());
+  const list = h('div', {
+    class: 'ai-scroll', id: 'ai-scroll', tabindex: '0', role: 'region', 'aria-label': t('ai.msgs.label'), onscroll: onScroll,
+    onkeydown: (e: KeyboardEvent) => {
+      if (UP_KEYS.includes(e.key) && e.target === e.currentTarget) letGo();
+    },
+  }, h('div', { class: 'ai-msgs-wrap', id: 'ai-msgs-wrap' }, msgsBody()));
+  list.addEventListener('touchstart', onListTouch, { passive: true });
+  list.addEventListener('wheel', (e) => {
+    if (e.deltaY < 0 && !e.ctrlKey) letGo();
+  }, { passive: true });
   const conv = h('section', { class: 'ai-conv', 'aria-labelledby': 'ai-conv-t' },
     h('div', { class: 'ai-conv-head', id: 'ai-conv-head' }, convHead()),
-    h('div', { class: 'ai-scroll', id: 'ai-scroll', tabindex: '0', role: 'region', 'aria-label': t('ai.msgs.label'), onscroll: onScroll },
-      h('div', { class: 'ai-msgs-wrap', id: 'ai-msgs-wrap' }, msgsBody())),
+    list,
     composer.dock);
   return panesView(conv);
 }
@@ -3459,6 +3724,17 @@ export function renderAiNoAccess(): HTMLElement {
     h('div', { class: 'callout note ai-noaccess', id: 'ai-noaccess', role: 'status' }, h('p', null, t(key))));
 }
 
+/** AI Chat was opened on a computer with an empty new chat: typing can start at once. Only on the first drawing of a visit, and
+ *  never away from something the user has already focused */
+function focusBox(): void {
+  if (!focusWanted || !composer || !full()) return;
+  focusWanted = false;
+  if (view.chatId != null || view.messages.length || !window.matchMedia('(pointer: fine)').matches || document.querySelector('dialog[open]')) return;
+  const at = document.activeElement;
+  if (at && at !== document.body && !at.matches('main, h1, h2')) return;
+  composer.input.focus({ preventScroll: true });
+}
+
 export function renderAiChat(m: ChatMode): HTMLElement {
   installOnce();
   mode = m;
@@ -3508,6 +3784,7 @@ export function renderAiChat(m: ChatMode): HTMLElement {
     syncComposerHeight();
     watchList();
     if (stick) toBottom();
+    focusBox();
   });
   return root;
 }

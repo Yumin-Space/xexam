@@ -4,8 +4,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  EMPTY_LOG, POLL_MAX_MS, POLL_MS, atBottom, chunkOf, createPoller, dateOf, endVisible, isLevelFilter, lastSegment, levelCounts, levelOf,
-  levelPasses, lineOf, linePasses, mergeChunk, pollDelay, searchPasses, type LogChunk, type LogLine, type PollHost,
+  EMPTY_LOG, POLL_MAX_MS, POLL_MS, atBottom, chunkOf, createPoller, dateOf, endVisible, hashOfLogTab, isLevelFilter, lastSegment, levelCounts, levelOf,
+  levelPasses, lineOf, linePasses, logTabOfHash, logWindow, mergeChunk, phoneMessage, pollDelay, searchPasses, type LogChunk, type LogLine, type PollHost,
 } from './logs.ts';
 
 const line = (seq: number, level = 'info', message = `line ${seq}`, target = 'xexam_backend::api'): LogLine =>
@@ -377,4 +377,35 @@ test('lastSegment and dateOf', () => {
   assert.equal(dateOf('2026-01-02 03:04:05'), '2026-01-02');
   assert.equal(dateOf('2026-01-02T03:04:05'), '2026-01-02');
   assert.equal(dateOf('03:04:05'), '');
+});
+
+test('phoneMessage: an activity line starts with the action and the result, everything else stays', () => {
+  const act = 'xexam_backend::activity';
+  assert.equal(phoneMessage(act, 'activity user="lee@example.com" action=auth.signin result=fail reason="badPassword"'), 'action=auth.signin result=fail user="lee@example.com" reason="badPassword"');
+  assert.equal(phoneMessage(act, 'activity user="a \\"b\\" c" action=bank.import object="My \\"bank\\".xlsx" result=ok'), 'action=bank.import result=ok user="a \\"b\\" c" object="My \\"bank\\".xlsx"');
+  assert.equal(phoneMessage(act, 'activity user=anonymous action=auth.signin result=fail'), 'action=auth.signin result=fail user=anonymous');
+  assert.equal(phoneMessage(act, 'activity action=system.start result=ok'), 'action=system.start result=ok');
+  assert.equal(phoneMessage(act, 'activity log: removed 3 old rows'), 'activity log: removed 3 old rows');
+  assert.equal(phoneMessage('xexam_backend::auth', 'activity action=x result=ok'), 'activity action=x result=ok');
+});
+
+test('logWindow: only the newest passing lines are drawn, a gap on a filtered line after the cut is kept', () => {
+  const lines = [line(1), line(2, 'warn'), line(3), line(4, 'warn'), line(5), line(6, 'warn')];
+  const all = (): boolean => true;
+  assert.deepEqual(logWindow(lines, all, 10), { from: 0, hidden: 0 });
+  assert.deepEqual(logWindow(lines, all, 2), { from: 4, hidden: 4 });
+  // warnings only, the last two of three: starts right after seq 2, so line 3 (filtered, may carry the gap) is still seen
+  assert.deepEqual(logWindow(lines, (l) => l.level === 'warn', 2), { from: 2, hidden: 1 });
+  assert.deepEqual(logWindow([], all, 2), { from: 0, hidden: 0 });
+  // a reader further up keeps the lines from the first drawn one on, never fewer than `max`
+  assert.deepEqual(logWindow(lines, all, 2, 3), { from: 2, hidden: 2 });
+  assert.deepEqual(logWindow(lines, all, 2, 6), { from: 4, hidden: 4 });
+});
+
+test('the tab is kept in the hash', () => {
+  assert.equal(logTabOfHash('#/logs'), 'activity');
+  assert.equal(logTabOfHash('#/logs?tab=service'), 'service');
+  assert.equal(logTabOfHash('#/logs?tab=other'), 'activity');
+  assert.equal(logTabOfHash(hashOfLogTab('service')), 'service');
+  assert.equal(logTabOfHash(hashOfLogTab('activity')), 'activity');
 });

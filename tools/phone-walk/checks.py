@@ -21,6 +21,10 @@ v3.5 ids (checks_v35.py): W-V35-REC-1 / GAP-1 / QZ-1 / LAND-1 / ACT-1 / SAVE-1 (
 v3.6 ids (checks_v36.py): W-V36-FREE-1 / FREE-2 (the free mode of a normal user: its switch in AI+ users, and that user's AI Chat).
 v3.7 ids (checks_v37.py, bank of seed_pictures.py): W-FG-1 ... 8 (the pictures of questions and explanations, the full-screen viewer, the
 import preview).
+v3.8 ids (checks_v38_lists.py): W-V38-HOME / LONG (the first screen of Home without the guide; review lists of 300 cards).
+v3.8 ids (checks_v38_look.py): W-V38-RES / NEXT / RAIL / GO / CK / UPD / BAR / TOAST / TABS / LOG (the result page, the bar after a check, the answer
+sheet, the start bar, the tick boxes, the update line, the selection bar, a message over a dialog, the tabs of AI settings, the log).
+v3.8 ids (checks_v38_sync.py): W-V38-SY-1 ... 11 (one unfinished session per account: a phone and a computer of one user, two windows).
 Only made-up values exist; nothing prints keys. The administrator's AI request caps are raised for the walk (so the AI
 checks do not trip them by accident) and put back to the defaults at the end; W-CAP-* lower them on purpose.
 """
@@ -40,6 +44,7 @@ for _p in (SHOTS, HERE):
         sys.path.insert(0, _p)
 
 import seed  # noqa: E402
+import skips  # noqa: E402
 from device import SETUP  # noqa: E402
 
 LANGS = ['zh', 'en', 'ja']
@@ -253,6 +258,8 @@ class Run:
     # -- the report
     def rec(self, cid, page, state, user, size, lang, theme, ok, detail='', d=None):
         size_s = sz(size) if not isinstance(size, str) else size
+        if ok is None and not skips.allowed(cid, size_s):      # nothing to look at where there always is something: a fault
+            ok, detail = False, 'nothing to check: ' + detail
         pri = 2 if (cid, state) in P2_STATES else 1
         shot = None
         if d is not None:
@@ -564,7 +571,7 @@ def toast_case(rc, lang, theme, size):
         d = rc.dev(user, lang, theme, size)
         setup(d)
         time.sleep(0.5)
-        if not d.js('!!document.querySelector(%s)' % json.dumps(bar)):
+        if not until(d, 'document.querySelector(%s)' % json.dumps(bar), 8):
             rc.rec('W-SH-2', page, 'toast', user, size, lang, theme, None, 'no %s on this page' % bar)
             continue
         # the top, the middle and the end of the page (a bar that scrolled away, or is high up, must not lift the toast
@@ -676,18 +683,21 @@ def g_dialogs(rc):
 
 
 def dialogs_case(rc, lang, theme, size):
-    plan = [('submit', 'sam', 'quiz', None), ('edit user', 'admin', 'users', '编辑|edit|編集'), ('reset password', 'admin', 'users', '重置|reset|リセット'),
+    plan = [('submit', 'sam', 'quiz', None), ('edit user', 'admin', 'users', '编辑|edit|編集'), ('reset password', 'admin', 'users', '重置|reset|リセット|再設定'),
             ('delete user', 'admin', 'users', '删除|delete|削除'), ('delete bank', 'admin', 'banks', '删除|delete|削除')]
     for name, user, page, rx in plan:
         d = rc.dev(user, lang, theme, size)
         if name == 'submit':
-            # a short exam, so the walk below reaches the last question (Submit) well within its 60 steps
+            # a short exam, so the walk below reaches the last question (Submit) well within its 60 steps; v3.8: a press on Submit
+            # right after Next is taken for a second tap on Next (justMoved, 0.6 s), so the walk waits like a reader does
             start_quiz(d, 'exam', 5)
-            d.js("(async () => { const w = window.__wait; for (let i = 0; i < 60; i++) { const f = document.querySelector('[data-act=\"submit\"]'); if (f) { f.click(); break } const n = document.querySelector('[data-act=\"next\"]:not([disabled])'); if (!n) break; n.click(); await w(50) } await w(500) })()")
-            opened = d.js("!!document.querySelector('dialog[open]')")
+            d.js("(async () => { const w = window.__wait; for (let i = 0; i < 60; i++) { const f = document.querySelector('[data-act=\"submit\"]'); if (f) { await w(700); f.click(); break } const n = document.querySelector('[data-act=\"next\"]:not([disabled])'); if (!n) break; n.click(); await w(50) } await w(500) })()")
+            opened = until(d, "document.querySelector('dialog[open]')", 5)
         else:
             goto(d, '#/' + page, 1.8)
-            opened = d.js('(%s)(%s)' % (OPEN_BY_TEXT, json.dumps(rx))) and (time.sleep(0.7) or True) and d.js("!!document.querySelector('dialog[open]')")
+            # the list may come later than the fixed pause: the control is looked for until it is there
+            opened = until(d, '(%s)(%s)' % (OPEN_BY_TEXT, json.dumps(rx)), 8) and until(d, "document.querySelector('dialog[open]')", 5)
+            time.sleep(0.5)
         if not opened:
             rc.rec('W-SH-7', page, name, user, size, lang, theme, None, 'no control opened a dialog here')
             continue
@@ -1412,6 +1422,7 @@ def ai_settings_case(rc, lang, theme, size):
     # AS-9: the tables are in the AI+ users and AI usage tabs; a phone checks the usage cards only (P2)
     for tab in (['usage'] if phone(size) else ['users', 'usage']):
         goto(d, '#/ai-settings?tab=' + tab, 2.5)
+        until(d, "document.querySelector('.main table')", 8)
         tables = W(d, 'tables')
         wide = [t for t in tables if t['wide'] and not t['scrolls']]
         state = 'usage-cards' if phone(size) else 'tables-' + tab
@@ -1449,6 +1460,8 @@ def g_caps(rc):
 
 def caps_study(rc, lang, theme, size):
     rc.set_caps(WALK_CAPS)
+    # a hint another check asked for is shared by everyone and needs no call: with one there the second ask is not refused
+    rc.session('admin').call('/api/ai/admin/clear', {'what': 'shared'})
     d = rc.dev('lee', lang, theme, size)
     start_quiz(d, 'practice')
     rc.wait_quiet('lee')
@@ -1806,8 +1819,15 @@ def g_as3(rc):
     if not rc.want('W-AS-3') or not rc.walk.wants_page('ai-settings'):
         return
     for lang in rc.langs(LANGS):
-        for size in rc.sizes([(320, 640), (360, 740), (390, 844), (1280, 800)], lambda s: s in AS3_SIZES):
+        for size in rc.sizes([(320, 640), (360, 740), (390, 844), (1280, 800)], lambda s: phone(s) or s in AS3_SIZES):
             rc.guard('W-AS-3', 'ai-settings', as3_case, rc, lang, rc.themes(['light'])[0], size)
+
+
+TAB_BOX_JS = """(() => [...document.querySelectorAll('.ais-tabs button')].flatMap((b) => { const o = b.getBoundingClientRect(), out = [];
+  for (const e of b.querySelectorAll('svg, span')) { const r = e.getBoundingClientRect(), cs = getComputedStyle(e); if (r.width < 2 || cs.visibility === 'hidden' || e.closest('.sr-only')) continue;
+    if (r.left < o.left - 0.5 || r.right > o.right + 0.5 || r.top < o.top - 0.5 || r.bottom > o.bottom + 0.5) out.push(b.id + ' ' + e.tagName + ' ' + Math.round(r.left) + '..' + Math.round(r.right) + ' in ' + Math.round(o.left) + '..' + Math.round(o.right)); }
+  const row = b.parentElement.getBoundingClientRect(); if (o.right > row.right + 1) out.push(b.id + ' ends ' + Math.round(o.right - row.right) + ' px past the row');
+  return out; }))()"""
 
 
 def as3_case(rc, lang, theme, size):
@@ -1827,6 +1847,10 @@ def as3_case(rc, lang, theme, size):
     row = W(d, 'oneRow', '.ais-tabs', 'button', 5)
     if not row.get('found') or not row['one']:
         problems.append('the tabs are not one row (spread %s)' % row.get('spread'))
+    # v3.8: the row really overflows when the labels are too long, so the icons go; nothing of a tab sticks out of its button
+    out = d.js(TAB_BOX_JS)
+    if out:
+        problems.append('outside its tab: ' + '; '.join(out))
     if phone(size):
         a = W(d, 'audit', {'touch': True, 'within': '.ais-tabs'})
         if a['small']:
@@ -2064,7 +2088,12 @@ FOOTER_JS = """(async (ver) => {
       if (rule < line - 5 || rule > line + 6) out.problems.push('rule to disclaimer ' + Math.round(rule) + ' px (one line: ' + Math.round(line) + ')');
     }
   }
-  if (!document.documentElement.classList.contains('no-doc-scroll')) {
+  // (v3.8: in AI Chat the line ends the chat list, not the page: it has to stand at the foot of that card)
+  const list = g.closest('.ai-list');
+  if (list) {
+    const lr = list.getBoundingClientRect();
+    if (gr.top < lr.top || gr.bottom > lr.bottom + 0.5 || (innerWidth > 900 && lr.bottom - gr.bottom > 24)) out.problems.push('AI Chat: the line is not at the foot of the chat list (' + Math.round(lr.bottom - gr.bottom) + ' px above its end)');
+  } else if (!document.documentElement.classList.contains('no-doc-scroll')) {
     const p = document.createElement('div'); p.style.cssText = 'position:fixed;padding-bottom:env(safe-area-inset-bottom)'; document.body.append(p);
     const safe = parseFloat(getComputedStyle(p).paddingBottom) || 0; p.remove();
     const below = document.documentElement.scrollHeight - (gr.bottom + scrollY);
@@ -2257,7 +2286,7 @@ def sh8_summary(rc, lang, theme, size):
         make_result(d, 4)
         goto(d, SETUP, 1.8)
     problems = []
-    if not d.js("!!document.querySelector('.home-latest button.aip-sum-btn')"):
+    if not until(d, "document.querySelector('.home-latest button.aip-sum-btn')", 8):
         rc.rec('W-SH-8', 'home', 'summary', 'sam', size, lang, theme, None, 'no AI summary button on Home')
         return
     d.tap_sel('.home-latest button.aip-sum-btn', wait=1.0)
@@ -2433,10 +2462,12 @@ def l26_case(rc, lang, theme, size):
     without a reload"""
     d = rc.dev('admin', lang, theme, size)
     goto(d, SETUP, 2.0)
-    # an AI+ bank in the scope greys the button: untick the AI+ banks first (order-independent)
-    d.js("""(() => { for (const row of document.querySelectorAll('.home-setup input[type=checkbox]')) { const host = row.closest('.home-bankhead'); if (row.checked && host && host.querySelector('.ai-badge')) row.click(); } return 1 })()""")
-    time.sleep(0.5)
-    if not d.js("!!document.querySelector('.home-setup-head .gen-btn:not([aria-disabled=true])')"):
+    # nothing is ticked at first (v2.4), and an AI+ bank in the scope greys the button: tick every bank, then untick the AI+ ones
+    until(d, "document.querySelector('.home-picklist input[type=checkbox]')", 8)
+    d.js(TICK_ALL_JS)
+    time.sleep(0.3)
+    d.js(AIBTN_UNTICK)
+    if not until(d, "document.querySelector('.home-setup-head .gen-btn:not([aria-disabled=true])')", 5):
         rc.rec('W-L26', 'home', 'refresh', 'admin', size, lang, theme, None, 'no usable AI button on Home on this stack')
         return
     name = 'L26walk%s%d' % (lang, size[0])
@@ -2446,10 +2477,18 @@ def l26_case(rc, lang, theme, size):
         return
     d.js("(() => { const i = document.querySelector('dialog[open] #gen-name'); i.value = %r; i.dispatchEvent(new Event('input', {bubbles: true})); return 1 })()" % name)
     d.js("document.querySelector('dialog[open] .acts .btn.primary').click()")
-    ok = until(d, "document.body.innerText.includes(%r)" % name, 60.0)
+    # the row of the bank list, not the card of the running job, which shows the name from the start
+    ok = until(d, "[...document.querySelectorAll('.home-bank')].some((b) => b.textContent.includes(%r))" % name, 90.0)
     rc.rec('W-L26', 'home', 'refresh', 'admin', size, lang, theme, ok,
-           'the new bank row appeared on Home without a reload' if ok else 'the finished job did not redraw Home (no row %s after 60 s)' % name,
+           'the new bank row appeared on Home without a reload' if ok else 'the finished job did not redraw Home (no row %s after 90 s)' % name,
            d if not ok else None)
+    s = rc.session('admin')
+    job = (s.call('/api/ai/status').get('gen') or {}).get('job')
+    if job and job.get('state') not in ('queued', 'running'):
+        s.call('/api/ai/gen/dismiss', {'id': job['id']})
+    for b in s.call('/api/banks')['banks']:
+        if b['name'] == name:
+            s.call('/api/banks/delete', {'id': b['id'], 'withRecords': True})
 
 
 # A-OWNER-64.3 / 65 / 65b / 65c: the AI+ action buttons (AI import, Home and Bank-management generation) share the darker orange
@@ -2520,6 +2559,11 @@ def aibtn_tip(d, sel, what, problems):
 def aibtn_banks(d, who, problems, seen, coarse):
     """The Bank management toolbar generation button and the AI import button of the signed-in device, in whatever state they are"""
     goto(d, '#/banks', 2.0)
+    until(d, "document.querySelector('.bk-bank .bk-box')", 15.0)
+    # v3.8: a phone shows the toolbar only while something is ticked: an AI+ bank (the greyed button), else the first bank
+    if d.js("(() => { const b = document.querySelector('.bk-selbar'); return !!b && !b.getClientRects().length })()"):
+        d.js("(() => { const bs = [...document.querySelectorAll('.bk-bank')]; const b = bs.find((x) => x.querySelector('.ai-badge')) || bs[0]; b.querySelector('.bk-box').click(); return 1 })()")
+        time.sleep(0.4)
     st = d.js(AIBTN_JS % json.dumps('.bk-selbar .gen-sel'))
     if st is not None:
         aibtn_look(d, '.bk-selbar .gen-sel', who + 'Banks toolbar', problems, st['dis'], coarse)
@@ -2628,7 +2672,7 @@ def im2_case(rc, lang, theme, size):
     The made-up file has no text, so it fails on the server with no AI call and no daily job used."""
     d = rc.dev('sam', lang, theme, size)
     goto(d, '#/banks', 2.0)
-    if not d.js("!!document.querySelector('#bk-aifile')"):
+    if not until(d, "document.querySelector('#bk-aifile')", 15):
         rc.rec('W-IM-2', 'banks', 'failed-card', 'sam', size, lang, theme, None, 'no AI card (AI+ not usable for this account on this stack)')
         return
     until(d, "document.querySelector('.bk-aicard .gen-impbtn:not([disabled])')", 10.0)
@@ -2693,7 +2737,12 @@ def bk29_case(rc, lang, theme, size):
         if (rc.width < fs * 3 && rc.height > fs * 2.2) out.narrow.push((el.className || el.tagName) + ' ' + Math.round(rc.width) + 'px: ' + own.slice(0, 20));
       }
       out.badge = [];
-      const bar = document.querySelector('.bk-selbar'); out.barShown = !!bar && !bar.hidden && bar.getClientRects().length > 0;
+      out.phone = matchMedia('(max-width: 600px), (orientation: landscape) and (max-height: 500px)').matches;
+      const bar = document.querySelector('.bk-selbar'), shown = () => !!bar && !bar.hidden && bar.getClientRects().length > 0;
+      // v3.8: wide screens always show the toolbar, phones while something is ticked (at the bottom of the screen, W-V38-BAR)
+      out.barIdle = shown();
+      const tick = document.querySelector('.bk-bank .bk-box:not(:disabled)'); if (tick && out.phone) tick.click();
+      out.barShown = shown();
       out.barBtns = bar ? [...bar.querySelectorAll('button')].map((b) => Math.round(b.getBoundingClientRect().height)) : [];
       out.coarse = matchMedia('(pointer: coarse)').matches;
       for (const card of document.querySelectorAll('.bk-bank')) {
@@ -2706,14 +2755,17 @@ def bk29_case(rc, lang, theme, size):
       const x = document.querySelector('.bk-choose'), a = document.querySelector('.gen-impbtn');
       if (x && a) { const rx = x.getBoundingClientRect(), ra = a.getBoundingClientRect();
         out.twin = {dw: Math.round(Math.abs(rx.width - ra.width)), dh: Math.round(Math.abs(rx.height - ra.height)), dl: Math.round(Math.abs(rx.left - ra.left))}; }
+      if (tick && out.phone) tick.click();
       return out; })()""")
     problems = []
     if r['narrow']:
         problems.append('narrow text: ' + '; '.join(r['narrow'][:3]))
     if r['rowGen']:
         problems.append('a per-row AI action is back')
+    if r['barIdle'] and r['phone']:
+        problems.append('the selection toolbar is there with nothing ticked')
     if not r['barShown']:
-        problems.append('the selection toolbar is not always shown (the list jumps on the first tick)')
+        problems.append('no selection toolbar with a bank ticked' if r['phone'] else 'the selection toolbar is not always shown (the list jumps on the first tick)')
     elif r['coarse'] and any(h < 44 for h in r['barBtns']):
         problems.append('toolbar buttons under 44 px: %s' % r['barBtns'])
     if r['badge']:
@@ -2728,6 +2780,7 @@ def bk29_case(rc, lang, theme, size):
 def gb1_case(rc, lang, theme, size):
     d = rc.dev('sam', lang, theme, size)
     goto(d, SETUP, 2.0)
+    until(d, "document.querySelector('.home-setup-head .gen-btn')", 8)
     r = d.js("""(() => { const b = document.querySelector('.home-setup-head .gen-btn'); if (!b) return null;
       const r = b.getBoundingClientRect(); return {h: Math.round(r.height), w: Math.round(r.width), right: Math.round(r.right), vw: innerWidth} })()""")
     if r is None:
@@ -2764,6 +2817,7 @@ def bt1_case(rc, lang, theme, size):
 def fp1_case(rc, lang, theme, size):
     d = rc.dev('admin', lang, theme, size)
     goto(d, '#/ai-settings?tab=users', 2.5)
+    until(d, '(%s).length > 0' % FEAT_ROWS, 8)
     rows = d.js(FEAT_ROWS) or []
     if not rows:
         rc.rec('W-FP-1', 'ai-settings', 'features', 'admin', size, lang, theme, None, 'no AI+ users listed')
@@ -2823,6 +2877,7 @@ def uc1_case(rc, lang, theme, size):
     title follows), a tip on a bar and near the line, the line 3 px"""
     d = rc.dev('admin', lang, theme, size)
     goto(d, '#/ai-settings?tab=usage', 3.0)
+    until(d, '(%s).length >= 3' % LABEL_OVERLAP, 8)
     charts = d.js(LABEL_OVERLAP) or []
     if len(charts) < 3:
         rc.rec('W-UC-1', 'ai-settings', 'charts', 'admin', size, lang, theme, None, '%d charts (no usage in the period yet)' % len(charts))
@@ -2963,8 +3018,9 @@ def uc2_case(rc, lang, theme, size):
     4.5:1), token mode shows the input / output areas with a legend that matches them, K/M ticks, the exact tip against the API,
     End / ArrowLeft, the choice is remembered; the switches do not move; no label leaves its card"""
     d = rc.dev('admin', lang, theme, size)
-    d.js("Object.keys(localStorage).filter(k => /^xexam\.uc\.u\d+\.period$/.test(k)).forEach(k => localStorage.removeItem(k))")
+    d.js("Object.keys(localStorage).filter(k => /^xexam\\.uc\\.u\\d+\\.period$/.test(k)).forEach(k => localStorage.removeItem(k))")
     goto(d, '#/ai-settings?tab=usage', 3.0)
+    until(d, "document.querySelector('.uc-line')", 8)
     r = d.js(UC2_JS)
     if not r or r.get('none'):
         rc.rec('W-UC-2', 'ai-settings', 'by-time', 'admin', size, lang, theme, None, 'no by-time chart (no usage in the period yet)')
@@ -3023,7 +3079,7 @@ def uc2_case(rc, lang, theme, size):
     # tokens is the default, so remember the NON-default (calls): only a real read of the stored value shows it after the reload
     d.js("document.querySelector('.uc-line').closest('.uc-card').querySelectorAll('.uc-sw-btn')[0].click()")
     goto(d, '#/ai-settings?tab=usage', 3.0)
-    rem = d.js("(() => { const c = document.querySelector('.uc-line').closest('.uc-card'); const pk = Object.keys(localStorage).find(k => /^xexam\.uc\.u\d+\.period$/.test(k)); return [pk ? localStorage.getItem(pk) : null, c.querySelector('.uc-title').textContent, [...c.querySelectorAll('.uc-sw-btn')].map(b => b.getAttribute('aria-pressed'))] })()")
+    rem = d.js("(() => { const c = document.querySelector('.uc-line').closest('.uc-card'); const pk = Object.keys(localStorage).find(k => /^xexam\\.uc\\.u\\d+\\.period$/.test(k)); return [pk ? localStorage.getItem(pk) : null, c.querySelector('.uc-title').textContent, [...c.querySelectorAll('.uc-sw-btn')].map(b => b.getAttribute('aria-pressed'))] })()")
     if not rem or rem[0] != 'calls' or rem[1] != T[0] or rem[2] != ['true', 'false']:
         p.append('calls not remembered after a reload: %r' % (rem,))
     # the input-line hit test needs the token mode (the default): switch back, then test
@@ -3080,7 +3136,7 @@ def ab1_case(rc, lang, theme, size):
         d.js('(%s)(5)' % FINISH_JS)
         time.sleep(1.0)
         d.js(CHECKS_JS)
-        if d.js("!document.querySelector('.ai-badge.ai-set')") and d.js("!!document.querySelector('.rv-card, .review-card, .result-item')"):
+        if d.js("!document.querySelector('.ai-badge.ai-set')") and d.js("!!document.querySelector('.rvlist .rv .paper')"):
             problems.append('no AI+题集 badge on the review cards of the result')
         rc.rec('W-AB-1', 'quiz', 'ai-badge', 'admin', size, lang, theme, not problems,
                '; '.join(problems) or 'AI+题集 badge with its tip on the question card and on the result', d if problems else None)
@@ -3137,6 +3193,7 @@ def as1_case(rc, lang, theme, size):
 def ft1_case(rc, lang, theme, size):
     d = rc.dev('sam', lang, theme, size)
     goto(d, '#/about', 1.6)
+    until(d, "document.querySelector('.foot')", 8)
     r = d.js("""(() => { const f = document.querySelector('.main .foot, .foot'); if (!f) return null;
       const note = f.querySelector('.foot-note') || f.firstElementChild; const fr = f.getBoundingClientRect();
       const gh = f.querySelector('.gh-line');
@@ -3154,6 +3211,7 @@ def ft1_case(rc, lang, theme, size):
 def si1_case(rc, lang, theme, size):
     d = rc.dev(None, lang, theme, size)
     goto(d, '#/', 1.6)
+    until(d, "document.querySelector('.auth-bottom')", 8)
     r = d.js("""(() => { const c = document.querySelector('.auth-card'), l = document.querySelector('.auth-lang'), b = document.querySelector('.auth-bottom');
       if (!c || !l || !b) return null; const cr = c.getBoundingClientRect(), lr = l.getBoundingClientRect(), br = b.getBoundingClientRect();
       return {gap: Math.round(lr.top - cr.bottom), bottomGap: Math.round(innerHeight - br.bottom), vh: innerHeight, sh: document.documentElement.scrollHeight} })()""")
@@ -3226,6 +3284,7 @@ def pt_case(rc, gid, tab, id_, row, lang, theme, size):
     cards = tab != 'usage' and size[0] <= 900   # A-OWNER-59: the usage table is a mini table on phones, never cards
     first_head = '#%s-q' % id_
     problems = []
+    until(d, "document.getElementById('%s-q')" % id_, 8)
     s0 = pt(d, id_, row)
     if not s0:
         rc.rec(gid, 'ai-settings', 'paging', 'admin', size, lang, theme, None, 'no table in the %s tab yet' % tab)
@@ -3771,88 +3830,6 @@ def l57_checks(rc, d, lang, theme, size):
            '; '.join(problems) or 'name box pre-filled, empty -> "%s" and the button off, refusal shown, trimmed name sent' % need, d if problems else None)
 
 
-def g_tk(rc):
-    """W-TK-1 (A-OWNER-67c/67d, 68): the token line stays on one line at every width / language; the cancel button is a red outline button"""
-    if not rc.want('W-TK-1') or not rc.walk.wants_page('banks'):
-        return
-    for lang in rc.langs(['zh', 'en', 'ja']):
-        for size in rc.sizes([(320, 640), (360, 740), (390, 844), (430, 932), (1280, 800)], lambda s: True):
-            for source in ('file', 'bank'):
-                rc.guard('W-TK-1', 'banks', tk_case, rc, lang, rc.themes(['light'])[0], size, source)
-                if size[0] <= 360:  # worst case: 3-digit calls and 6-digit tokens (the count drops, the numbers never cut)
-                    rc.guard('W-TK-1', 'banks', tk_case, rc, lang, rc.themes(['light'])[0], size, source, True)
-    if not rc.args.themes and not rc.args.full:
-        rc.guard('W-TK-1', 'banks', tk_case, rc, 'zh', 'dark', (390, 844), 'bank')
-
-
-TK_JS = """(() => { const u = document.querySelector('.gen-usage'); const c = document.querySelector('.gen-cancel'); if (!u || !c) return null;
-  const cs = getComputedStyle(u); const lh = parseFloat(cs.lineHeight) || 18; const r = document.createRange(); r.selectNodeContents(u);
-  const lines = new Set([...r.getClientRects()].map(x => Math.round(x.top))).size;
-  const rgb = (v) => (v.match(/[\d.]+/g) || []).slice(0, 3).map(Number);
-  const lum = (a) => { const f = a.map(x => { x /= 255; return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4) }); return 0.2126 * f[0] + 0.7152 * f[1] + 0.0722 * f[2] };
-  const bgOf = (e) => { for (; e; e = e.parentElement) { const b = getComputedStyle(e).backgroundColor; const m = b.match(/[\d.]+/g) || []; if (m.length >= 3 && (m.length < 4 || +m[3] > 0.9)) return rgb(b) } return [255, 255, 255] };
-  const cc = getComputedStyle(c); const fg = lum(rgb(cc.color)); const bg = lum(bgOf(c)); const ratio = (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05);
-  const cb = c.getBoundingClientRect(); const ub = u.getBoundingClientRect();
-  return {text: u.textContent, lines, fit: u.scrollWidth <= u.clientWidth, fs: parseFloat(cs.fontSize), nowrap: cs.whiteSpace, tab: cs.fontVariantNumeric, right: ub.right, vw: innerWidth,
-    side: document.documentElement.scrollWidth <= innerWidth + 1, cH: cb.height, ic: !!c.querySelector('svg'), border: cc.borderTopColor, ratio, label: c.textContent.trim(),
-    tip: (u.closest('.has-tip').querySelector('.tip') || {}).textContent, coarse: matchMedia('(pointer: coarse)').matches} })()"""
-
-
-def tk_case(rc, lang, theme, size, source, big=False):
-    d = rc.dev('admin', lang, theme, size)
-    now = 'Math.floor(Date.now() / 1000)'
-    job_js = """window.__fakeJob = {id: 987002, state: 'running', phase: 'writing', source: '%s', name: 'Made-up bank_admin_20261113120000', from: [], fromCount: 0,
-      file: %s, mode: null, found: null, read: null, confirmBy: null, made: 4, goal: 20, calls: 9, createdAt: %s - 60, startedAt: %s - 50, bankId: null, error: null, charged: false,
-      usage: {calls: %s, tokensIn: %s, tokensOut: %s, tokensCacheWrite: %s}}; 1""" % (
-        source, "{name: 'Made-up notes.docx', type: 'docx', size: 2048}" if source == 'file' else 'null', now, now, *((120, 999949, 987654, 1234567) if big else (12, 1434, 21907, 13000)))
-    script = d.cdp.call('Page.addScriptToEvaluateOnNewDocument', source=FAKE_JS + ';' + job_js)
-    try:
-        goto(d, '#/banks', 1.0)
-        d.reload(3.0)
-        if not until(d, "!!document.querySelector('.gen-usage')", 12):
-            rc.rec('W-TK-1', 'banks', source, 'admin', size, lang, theme, False, 'no token line on the running card', d)
-            return
-        time.sleep(0.6)
-        r = d.js(TK_JS)
-    finally:
-        try:
-            d.cdp.call('Page.removeScriptToEvaluateOnNewDocument', identifier=(script or {}).get('identifier'))
-        except Exception:
-            pass
-        d.js("window.__fakeJob = null; 1")
-        d.reload(1.5)
-    problems = []
-    if r is None:
-        problems.append('no token line or no cancel button')
-    else:
-        if r['lines'] != 1 or not r['fit'] or r['nowrap'] != 'nowrap':
-            problems.append('token line not on one line (lines %s, fit %s, %s): %s' % (r['lines'], r['fit'], r['nowrap'], r['text']))
-        if not 12 <= r['fs'] <= 13 or 'tabular' not in r['tab']:
-            problems.append('token line type %s / %s' % (r['fs'], r['tab']))
-        if ('999.9K/987.7K' if big else '1.4K/21.9K') not in r['text'].replace(' ', ''):
-            problems.append('numbers missing in "%s"' % r['text'])
-        # A-OWNER-74b: the cache-write figure ends the line (words may shorten, the number never)
-        if ('1.2M' if big else '13K') not in r['text'].replace(' ', ''):
-            problems.append('cache-write figure missing in "%s"' % r['text'])
-        # A-OWNER-74b: the cache words shorten before the call count goes
-        calls = 120 if big else 12
-        long_words = cat(lang, 'aigen.card.cw').split('{n}')[0].strip(' ,，、')
-        if not re.search(r'(?<![\d.,])%d(?![\d.,KM])' % calls, r['text']) and long_words in r['text']:
-            problems.append('the call count is gone while the cache words are still long: "%s"' % r['text'])
-        if not any(x in (r['tip'] or '') for x in (('1,234,567', '1.234.567', '1 234 567') if big else ('13,000', '13.000', '13 000'))):
-            problems.append('the tip has no exact cache-write number: %s' % r['tip'])
-        if r['right'] > r['vw'] + 0.5 or not r['side']:
-            problems.append('the token line runs past the screen')
-        if not any(x in (r['tip'] or '') for x in (('999,949', '999.949', '999 949') if big else ('1,434', '1.434', '1 434'))):
-            problems.append('the tip has no exact numbers: %s' % r['tip'])
-        if r['coarse'] and r['cH'] < 43.5:
-            problems.append('cancel button %s px high' % r['cH'])
-        if not r['ic'] or r['ratio'] < 4.5 or r['label'] != cat(lang, 'aigen.card.cancel') and r['label'] != cat(lang, 'aigen.imp.card.cancel'):
-            problems.append('cancel button: icon %s, contrast %.2f, label "%s"' % (r['ic'], r['ratio'], r['label']))
-    rc.rec('W-TK-1', 'banks', source, 'admin', size, lang, theme, not problems,
-           '; '.join(problems) or 'one line "%s", cancel button red %.1f:1' % (r['text'], r['ratio']), d if problems else None)
-
-
 # ---------------------------------------------------------------------------------------------------- entry point
 # ---------------------------------------------------------------------------------------------------- sprint 13
 # W-RS-9: a not-completed hotspot question is not judged: its items carry no right / wrong tag and no "n of m right" line
@@ -3971,8 +3948,11 @@ from checks_v34_strike import GROUPS_V34_ST  # noqa: E402
 from checks_v35 import GROUPS_V35  # noqa: E402
 from checks_v36 import GROUPS_V36  # noqa: E402
 from checks_v37 import GROUPS_V37  # noqa: E402
+from checks_v38_lists import GROUPS_V38_LISTS  # noqa: E402
+from checks_v38_look import GROUPS_V38_LOOK  # noqa: E402
+from checks_v38_sync import GROUPS_V38  # noqa: E402
 
-GROUPS = GROUPS + GROUPS_V12_QUIZ + GROUPS_V12_AI + GROUPS_V12_TOKENS + GROUPS_V12_CHARTS + GROUPS_V13 + GROUPS_V22 + GROUPS_V23 + GROUPS_V25 + GROUPS_V26 + GROUPS_V27 + GROUPS_V30 + GROUPS_V31_CAT + GROUPS_V31_PUSH + GROUPS_V311 + GROUPS_V33 + GROUPS_V34_CAT + GROUPS_V34_ST + GROUPS_V35 + GROUPS_V36 + GROUPS_V37
+GROUPS = GROUPS + GROUPS_V12_QUIZ + GROUPS_V12_AI + GROUPS_V12_TOKENS + GROUPS_V12_CHARTS + GROUPS_V13 + GROUPS_V22 + GROUPS_V23 + GROUPS_V25 + GROUPS_V26 + GROUPS_V27 + GROUPS_V30 + GROUPS_V31_CAT + GROUPS_V31_PUSH + GROUPS_V311 + GROUPS_V33 + GROUPS_V34_CAT + GROUPS_V34_ST + GROUPS_V35 + GROUPS_V36 + GROUPS_V37 + GROUPS_V38_LISTS + GROUPS_V38_LOOK + GROUPS_V38
 
 
 def run(walk):

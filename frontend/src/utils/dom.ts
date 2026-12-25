@@ -1,7 +1,7 @@
 // A tiny DOM builder: all text is written into the page with createTextNode and HTML is never concatenated (content from Excel is untrusted).
 // v1.0 adds the page-scroll helpers (scrollToY / isAppScroll), the on-screen keyboard variables (--vvh, --kb, html.kb-open),
 // undoViewportPan and keepInView (spec SH-7, SH-13).
-import { keyboardInset, revealDelta, shouldUndoPan } from '../domain/viewport.ts';
+import { isZoomed, keyboardInset, revealDelta, shouldUndoPan } from '../domain/viewport.ts';
 import { TOUCH_MQ, matches } from './media.ts';
 
 export type Child = Node | string | number | false | null | undefined | Child[];
@@ -119,6 +119,26 @@ function caretOf(el: Element | null): Caret | null {
   }
 }
 
+/** The heading of the page (in the shell, on the quiz page) */
+const PAGE_TITLE = '#main h1, .qbar h1';
+
+/**
+ * v3.8: after a page change the focus goes to the heading of the new page, so a screen reader says where one is and Tab goes on from
+ * there (the pressed link is gone, the focus would fall back to the start of the document). In the next frame, and only when
+ * nothing else has the focus: a page that puts it somewhere itself has done so by then or does it later.
+ */
+export function focusPageTitle(): void {
+  if (typeof window.requestAnimationFrame !== 'function') return;
+  window.requestAnimationFrame(() => {
+    const at = document.activeElement;
+    if ((at && at !== document.body && at.isConnected) || document.querySelector('dialog[open]')) return;
+    const title = document.querySelector<HTMLElement>(PAGE_TITLE);
+    if (!title) return;
+    title.tabIndex = -1;
+    title.focus({ preventScroll: true });
+  });
+}
+
 /**
  * Runs a redraw and keeps the keyboard focus on the element with the same id (when it still exists). A text field drawn
  * anew with the same text also gets its caret or selection back, so typing goes on where it was (without this the caret
@@ -129,8 +149,9 @@ function caretOf(el: Element | null): Caret | null {
  * after coming back): a selector that finds the same element in the redrawn page
  */
 function focusKey(el: Element): string | null {
-  if (el.matches('.page-head h1')) return '.page-head h1';
-  for (const a of ['data-rec', 'data-user-rec']) {
+  if (el.matches(PAGE_TITLE)) return PAGE_TITLE;
+  // data-focus: the key an icon button carries for this (components/icon-button.ts)
+  for (const a of ['data-rec', 'data-user-rec', 'data-focus']) {
     const v = el.getAttribute(a);
     if (v != null) return `[${a}="${v.replace(/"/g, '')}"]`;
   }
@@ -215,8 +236,10 @@ export function installViewportVars(): void {
   let frame = 0;
   const update = (): void => {
     frame = 0;
-    const kb = keyboardInset(window.innerHeight, vv.height, vv.offsetTop);
-    root.style.setProperty('--vvh', `${vv.height}px`);
+    const scale = vv.scale;
+    const kb = keyboardInset(window.innerHeight, vv.height, vv.offsetTop, scale);
+    // (sizes of the layout, so a pinch zoom does not change them)
+    root.style.setProperty('--vvh', `${isZoomed(scale) ? Math.round(vv.height * scale) : vv.height}px`);
     root.style.setProperty('--kb', `${kb}px`);
     root.classList.toggle('kb-open', kb > 0);
     // Tell the page the variables are applied (also after the 350 ms settle pass), so measuring code never reads stale values
@@ -250,7 +273,8 @@ export function installViewportVars(): void {
  */
 export function undoViewportPan(): void {
   const locked = document.documentElement.classList.contains('no-doc-scroll');
-  if (shouldUndoPan(locked, window.scrollY, window.visualViewport?.offsetTop ?? 0)) scrollToY(0, false);
+  const vv = window.visualViewport;
+  if (shouldUndoPan(locked, window.scrollY, vv?.offsetTop ?? 0, vv?.scale ?? 1)) scrollToY(0, false);
 }
 
 /**

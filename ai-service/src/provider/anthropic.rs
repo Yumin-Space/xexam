@@ -46,10 +46,22 @@ pub struct State {
     refused: bool,
     /// `message_stop` arrived: the only normal end of an Anthropic stream (4.6)
     stopped: bool,
+    /// The input tokens reported so far
+    input: i64,
 }
 
 fn int(v: Option<&Value>) -> Option<i64> {
     v.and_then(Value::as_i64)
+}
+
+/// The whole input of a usage object: `input_tokens` plus the two cache figures; `None` without `input_tokens`.
+fn input_sum(u: Option<&Value>) -> Option<i64> {
+    let get = |k: &str| int(u.and_then(|u| u.get(k)));
+    let base = get("input_tokens")?;
+    Some(
+        base + get("cache_creation_input_tokens").unwrap_or(0)
+            + get("cache_read_input_tokens").unwrap_or(0),
+    )
 }
 
 impl State {
@@ -67,12 +79,12 @@ impl State {
         match name {
             "message_start" => {
                 let u = v.get("message").and_then(|m| m.get("usage"));
-                let base = int(u.and_then(|u| u.get("input_tokens")));
                 let c1 = int(u.and_then(|u| u.get("cache_creation_input_tokens")));
                 let c2 = int(u.and_then(|u| u.get("cache_read_input_tokens")));
-                if let Some(b) = base {
+                if let Some(n) = input_sum(u) {
+                    self.input = n;
                     out.push(Item::Usage {
-                        input: Some(b + c1.unwrap_or(0) + c2.unwrap_or(0)),
+                        input: Some(n),
                         output: None,
                     });
                 }
@@ -141,11 +153,15 @@ impl State {
                 {
                     out.push(Item::CacheWrite(n));
                 }
-                if let Some(o) = int(v.get("usage").and_then(|u| u.get("output_tokens"))) {
-                    out.push(Item::Usage {
-                        input: None,
-                        output: Some(o),
-                    });
+                // a gateway that translates another format knows the input only now (it sent 0 at the start); a smaller
+                // figure never lowers the one already reported
+                let input = input_sum(v.get("usage")).filter(|n| *n > self.input);
+                if let Some(n) = input {
+                    self.input = n;
+                }
+                let output = int(v.get("usage").and_then(|u| u.get("output_tokens")));
+                if input.is_some() || output.is_some() {
+                    out.push(Item::Usage { input, output });
                 }
                 match v
                     .get("delta")
@@ -153,7 +169,9 @@ impl State {
                     .and_then(Value::as_str)
                 {
                     Some("refusal") => self.refused = true,
-                    Some("max_tokens") => out.push(Item::Truncated),
+                    Some("max_tokens" | "model_context_window_exceeded") => {
+                        out.push(Item::Truncated)
+                    }
                     _ => {}
                 }
             }
@@ -315,6 +333,73 @@ mod tests {
         assert_eq!(out, vec![Item::Done]);
         assert_eq!(run(&[]), vec![Item::Fail(UpCode::Protocol)]);
         assert_eq!(run(&[("x", "nope")]), vec![Item::Fail(UpCode::Protocol)]);
+    }
+
+    #[test]
+    fn a_full_context_window_counts_as_cut_off() {
+        let out = run(&[
+            (
+                "content_block_delta",
+                r#"{"type":"content_block_delta","delta":{"type":"text_delta","text":"Half"}}"#,
+            ),
+            (
+                "message_delta",
+                r#"{"type":"message_delta","delta":{"stop_reason":"model_context_window_exceeded"}}"#,
+            ),
+            ("message_stop", r#"{"type":"message_stop"}"#),
+        ]);
+        assert_eq!(
+            out,
+            vec![Item::Text("Half".into()), Item::Truncated, Item::Done]
+        );
+    }
+
+    #[test]
+    fn input_tokens_of_the_end_only_raise_the_figure_of_the_start() {
+        let inputs = |start: &str, end: &str| -> Vec<i64> {
+            let a = format!(r#"{{"message":{{"usage":{start}}}}}"#);
+            let b = format!(r#"{{"delta":{{}},"usage":{end}}}"#);
+            run(&[
+                ("message_start", a.as_str()),
+                ("message_delta", b.as_str()),
+                ("message_stop", "{}"),
+            ])
+            .into_iter()
+            .filter_map(|i| match i {
+                Item::Usage { input, .. } => input,
+                _ => None,
+            })
+            .collect()
+        };
+        assert_eq!(
+            inputs(
+                r#"{"input_tokens":0}"#,
+                r#"{"input_tokens":900,"output_tokens":3}"#
+            ),
+            [0, 900]
+        );
+        // without an output figure too, with the cache figures of the same object
+        assert_eq!(
+            inputs(
+                r#"{"input_tokens":0}"#,
+                r#"{"input_tokens":900,"cache_read_input_tokens":100}"#
+            ),
+            [0, 1000]
+        );
+        assert_eq!(
+            inputs(
+                r#"{"input_tokens":10}"#,
+                r#"{"input_tokens":10,"output_tokens":3}"#
+            ),
+            [10]
+        );
+        assert_eq!(
+            inputs(
+                r#"{"input_tokens":4,"cache_read_input_tokens":2000}"#,
+                r#"{"input_tokens":4,"output_tokens":3}"#
+            ),
+            [2004]
+        );
     }
 
     #[test]

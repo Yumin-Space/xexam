@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  DENIED_STEPS, deniedHelp, detectEnv, devicePushState, guideStep, guideStepNumber, installView, notifyActions, pushGate,
+  DENIED_STEPS, cannotSubscribe, deniedHelp, detectEnv, devicePushState, guideStep, guideStepNumber, installView, notifyActions, pushGate, pushNeedsDraw,
   type EnvInputs, type GateInputs, type GuideInputs, type PushEnv,
 } from './push-env.ts';
 
@@ -281,4 +281,37 @@ test('guideStep: with the notification feature off only the install steps remain
   assert.equal(guideStep(base({ notifyOff: true, fromSettings: true }, { standalone: true })), 'hidden');
   assert.equal(guideStep(base({ notifyOff: true, fromSettings: true }, { ua: IPHONE_OLD })), 'hidden');
   assert.equal(guideStep(base({}, { standalone: true })), 'notify');
+});
+
+test('pushGate: a device that allowed notifications but cannot subscribe is not held back', () => {
+  assert.equal(pushGate(gate({ permission: 'granted', cannotSubscribe: true, required: true })), 'none');
+  assert.equal(pushGate(gate({ permission: 'granted', cannotSubscribe: true })), 'none');
+  // without the permission the person can still do something
+  assert.equal(pushGate(gate({ permission: 'default', cannotSubscribe: true, required: true })), 'required');
+  assert.equal(pushGate(gate({ permission: 'denied', cannotSubscribe: true, required: true })), 'required');
+});
+
+test('cannotSubscribe: a refusal that one tap may turn is not final, a refused tap is', () => {
+  assert.equal(cannotSubscribe('AbortError', false), true);
+  assert.equal(cannotSubscribe('', false), true, 'no answer');
+  assert.equal(cannotSubscribe('NotAllowedError', false), false);
+  assert.equal(cannotSubscribe('InvalidStateError', false), false);
+  assert.equal(cannotSubscribe('NotAllowedError', true), true);
+});
+
+test('pushNeedsDraw: only what shows the notification state is drawn again', () => {
+  const at = (g: 'none' | 'pending' | 'choice' | 'required', key = 'a'): { gate: typeof g; key: string } => ({ gate: g, key });
+  // the waiting page and the gate always follow, on every page
+  assert.equal(pushNeedsDraw(at('pending'), at('none'), 'records', false), true);
+  assert.equal(pushNeedsDraw(at('pending'), at('none'), 'quiz', false), true);
+  assert.equal(pushNeedsDraw(at('none'), at('required'), 'records', false), true);
+  assert.equal(pushNeedsDraw(at('required'), at('required', 'b'), 'records', false), true, 'its button waits');
+  // nothing changed
+  assert.equal(pushNeedsDraw(at('none'), at('none'), 'home', true), false);
+  // changed: Home, Settings, User management and the open menu show it, the other pages do not
+  for (const [route, menu, want] of [['home', false, true], ['settings', false, true], ['users', false, true], ['records', false, false], ['records', true, true], ['ai', false, false]] as const) {
+    assert.equal(pushNeedsDraw(at('none'), at('none', 'b'), route, menu), want, route);
+  }
+  // never under the hands in a quiz
+  assert.equal(pushNeedsDraw(at('none'), at('required', 'b'), 'quiz', false), false);
 });

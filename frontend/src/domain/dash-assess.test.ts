@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { controlState, type ControlState } from './ai-plus.ts';
-import { afterRun, assessDay, capsuleAction, capsuleVisible, IDLE, parseAssessLatest, remainingNote, runReduce, STARTING, type AssessRun } from './dash-assess.ts';
+import { afterRun, assessDay, assessOtherLang, capsuleAction, capsuleVisible, IDLE, parseAssessLatest, remainingNote, runReduce, STARTING, type AssessRun } from './dash-assess.ts';
 
 const usable: ControlState = { show: true, usable: true };
 const base = { ctl: usable, hasSaved: false, remaining: null, running: false, few: false };
@@ -10,11 +10,11 @@ const base = { ctl: usable, hasSaved: false, remaining: null, running: false, fe
 describe('parseAssessLatest', () => {
   it('reads a saved assessment', () => {
     const r = parseAssessLatest({
-      assess: { text: ' Steady work. ', day: '2026-11-22', createdAt: 100, latestAt: '2026-11-22 09:10', records: 4, answered: 70, model: 'm' },
+      assess: { text: ' Steady work. ', day: '2026-11-22', createdAt: 100, latestAt: '2026-11-22 09:10', records: 4, answered: 70, model: 'm', lang: 'zh-CN' },
       today: '2026-11-22', perDay: 3, remaining: 0,
     });
     assert.deepEqual(r, {
-      assess: { text: 'Steady work.', day: '2026-11-22', createdAt: 100, latestAt: '2026-11-22 09:10', records: 4, answered: 70, model: 'm' },
+      assess: { text: 'Steady work.', day: '2026-11-22', createdAt: 100, latestAt: '2026-11-22 09:10', records: 4, answered: 70, model: 'm', lang: 'zh-CN' },
       today: '2026-11-22', perDay: 3, remaining: 0, running: false,
     });
   });
@@ -32,6 +32,14 @@ describe('parseAssessLatest', () => {
     assert.equal(parseAssessLatest({ assess: null, today: '2026-11-22', remaining: null })!.assess, null);
     assert.equal(parseAssessLatest({ assess: { text: '  ' }, today: 'd' })!.assess, null);
     assert.equal(parseAssessLatest({ assess: { text: 'x', day: 'd' }, today: 'd' })!.assess!.model, null);
+  });
+  it('the language: missing or unknown is null; the card names it only when it is not the one of the settings', () => {
+    const lang = (l: unknown) => parseAssessLatest({ assess: { text: 'x', day: 'd', lang: l }, today: 'd' })!.assess!;
+    assert.equal(lang(undefined).lang, null);
+    assert.equal(lang('fr').lang, null);
+    assert.equal(assessOtherLang(lang('zh-CN'), 'en'), 'zh-CN');
+    assert.equal(assessOtherLang(lang('en'), 'en'), null);
+    assert.equal(assessOtherLang(lang(undefined), 'en'), null);
   });
   it('another shape is null', () => {
     assert.equal(parseAssessLatest(null), null);

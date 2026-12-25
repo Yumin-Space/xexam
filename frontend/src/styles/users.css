@@ -57,7 +57,7 @@
    two tap areas share ground (US-3) */
 .us-acts { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; min-height: 40px; }
 .us-icons { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px; max-width: 100%; margin-left: auto; }
-.us-busy { margin-right: 6px; font-size: 12.5px; color: var(--ink3); }
+.us-busy { white-space: nowrap; margin-right: 6px; font-size: 12.5px; color: var(--ink3); }
 /* AI+ of a row (v0.8): a small switch for a plain user (administrators always have AI while it is enabled: no line) */
 .us-ailine { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; line-height: 1.5; color: var(--ink2); }
 .us-ai-l .l-short { display: none; }
@@ -105,7 +105,7 @@
   position: relative; display: inline-flex; align-items: center; gap: 6px; min-height: 28px; font-size: 13.5px; line-height: 1.4; color: var(--ink2);
   cursor: pointer; white-space: nowrap; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none;
 }
-.us-tool input { margin: 0; flex: none; accent-color: var(--print); }
+.us-tool input { margin: 0; flex: none; }
 .us-tool:has(input:disabled) { cursor: default; opacity: .55; }
 /* "Deselect all" with nothing ticked: shown ticked, dimmed, the click does nothing (still focusable) */
 .us-tool:has(input[aria-disabled="true"]) { cursor: default; color: var(--ink3); }
@@ -115,7 +115,7 @@
   -webkit-touch-callout: none;
 }
 @media (hover: hover) { .us-bank:hover:not(:has(input:disabled)) { background: var(--hover); } }
-.us-bank input { margin: 1px 0 0; flex: none; accent-color: var(--print); }
+.us-bank input { margin: 1px 0 0; flex: none; }
 .us-bank:has(input:disabled) { cursor: default; }
 .us-bank .us-mi { margin-top: 2px; }
 /* The name, and who uploaded the bank in small grey text after it (under it when the line is full) */
@@ -138,7 +138,7 @@
 dialog .us-banklist { max-height: none; overflow: visible; }
 
 /* The page's own checkboxes (account enabled, AI+) are blue, not the red of the delete confirmations */
-.us-check input { accent-color: var(--print); }
+.us-check input { --ck: var(--print); }
 .us-check:has(input:disabled) { cursor: default; }
 /* Why the AI+ switches are hidden (one short line under the page title) */
 .us-ainote { margin: 0 0 12px; padding: 8px 12px; border-radius: 8px; background: var(--hover); color: var(--ink2); font-size: 13px; line-height: 1.6; }
@@ -318,7 +318,11 @@ dialog .us-banklist { max-height: none; overflow: visible; }
 .us-geo-fld, .us-geo-keyrow, .us-geo-hdr { margin: 8px 0; min-width: 0; }
 .us-geo-fld input, .us-geo-fld select, .us-geo-preset { width: 100%; max-width: 100%; box-sizing: border-box; min-height: 44px; font-size: 16px; }
 .us-geo-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; }
+.us-geo-fld select, .us-geo-preset { padding: 6px 10px; }
 .us-geo-fld input[aria-invalid="true"] { border-color: var(--danger); }
+/* Add user: the field the form was refused for, with the reason under it */
+.us-add input[aria-invalid="true"] { border-color: var(--danger); }
+.us-ferr { margin: 0; font-size: 13px; line-height: 1.5; color: var(--danger); overflow-wrap: anywhere; }
 .us-geo-http { margin: 0 0 8px; font-size: 13px; line-height: 1.5; color: var(--danger); overflow-wrap: anywhere; }
 .us-geo-http[hidden] { display: none; }
 .us-geo-keyrow { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
@@ -326,7 +330,7 @@ dialog .us-banklist { max-height: none; overflow: visible; }
 .btn.us-geo-keyclear { min-height: 44px; }
 .btn.us-geo-keyclear[aria-pressed="true"] { border-color: var(--danger); color: var(--danger); }
 .us-geo-check { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 14px; cursor: pointer; overflow-wrap: anywhere; }
-.us-geo-check input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--print); }
+.us-geo-check input { flex: none; width: 20px; height: 20px; margin: 0; }
 .us-geo-map { margin: 4px 0 8px; }
 .us-geo-maps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
 .us-geo-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
@@ -355,14 +359,15 @@ dialog .us-banklist { max-height: none; overflow: visible; }
   .us-tabs button { flex: 1 1 0; min-height: 44px; gap: 4px; padding-inline: 6px; }
 }
 
-/* v2.6: the display name under the login; muted, one line with an ellipsis ("not set yet" is quieter still) */
+/* v2.6: the display name under the login; muted, one line with an ellipsis */
 .us-disp { margin: 0; min-width: 0; font-size: 13px; line-height: 1.5; color: var(--ink3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.us-disp.none { opacity: .8; }
 .us-row.off .us-disp { opacity: .8; }
 
 /* ---------- v3.1: the devices dialog and the category rows of the bank choice ---------- */
 dialog.us-devdlg { max-width: 560px; }
 .us-dev-note { margin: 0 0 12px; }
+.us-dev-fail { margin: 0 0 12px; }
+.us-dev-fail:empty { display: none; }
 .us-devbody { min-width: 0; }
 .us-devbody:focus { outline: none; }
 .us-dev-loading { margin: 0; color: var(--ink3); }
@@ -372,7 +377,7 @@ dialog.us-devdlg { max-width: 560px; }
 .us-banklist li[hidden] { display: none; }
 .us-cat-row { display: flex; align-items: center; gap: 4px; margin: 8px 0 2px; padding: 0 0 0 4px; border-radius: 8px; background: var(--cat-head); color: var(--cat-ink); }
 .us-cat-l { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 6px; cursor: pointer; font-weight: 600; }
-.us-cat-box { margin: 0; flex: none; accent-color: var(--print); }
+.us-cat-box { margin: 0; flex: none; }
 .us-cat-n { min-width: 0; display: flex; align-items: center; gap: 6px; overflow-wrap: anywhere; color: inherit; }
 .us-cat-n.cat-folder::before { width: 16px; height: 16px; }
 .us-cat-c { flex: none; font-size: 12.5px; font-weight: 400; color: inherit; opacity: .85; }

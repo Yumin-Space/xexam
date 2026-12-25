@@ -62,6 +62,8 @@ pub struct State {
     text: bool,
     refusal: bool,
     filtered: bool,
+    /// A finish reason or `[DONE]` arrived: the answer was not cut off by the end of the body
+    ended: bool,
     /// Inline reasoning span handling for the content stream
     think: Think,
     /// Undecided start of the content, or the tail of an open reasoning span
@@ -95,6 +97,7 @@ impl State {
     /// Handles the `data` of one event.
     pub fn on_data(&mut self, data: &str, out: &mut Vec<Item>) {
         if data.trim() == "[DONE]" {
+            self.ended = true;
             self.flush(out);
             out.push(self.finish());
             return;
@@ -125,10 +128,11 @@ impl State {
             if let Some(r) = reasoning {
                 out.push(Item::Reasoning(r.to_string()));
             }
-            if let Some(t) = delta.and_then(|d| d.get("content")).and_then(Value::as_str) {
-                if !t.is_empty() {
-                    self.content(t, out);
-                }
+            match delta.and_then(|d| d.get("content")) {
+                Some(Value::String(t)) if !t.is_empty() => self.content(t, out),
+                // Some services send a list of parts when the model thinks, in whole answers and in single chunks
+                Some(Value::Array(parts)) => self.parts(parts, reasoning.is_some(), out),
+                _ => {}
             }
             if delta
                 .and_then(|d| d.get("refusal"))
@@ -143,6 +147,13 @@ impl State {
                 _ => {}
             }
         }
+        self.ended |= v
+            .get("choices")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|c| c.get("finish_reason"))
+            .any(|r| !r.is_null() && r.as_str() != Some(""));
         if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
             let input = u.get("prompt_tokens").and_then(Value::as_i64);
             let output = u.get("completion_tokens").and_then(Value::as_i64);
@@ -165,6 +176,37 @@ impl State {
                 .and_then(Value::as_i64);
             if let Some(n) = write {
                 out.push(Item::CacheWrite(n));
+            }
+        }
+    }
+
+    /// Content sent as a list, in its order: `text` parts are answer text, `thinking` parts (a list of texts or one
+    /// string) are reasoning, unless the same chunk already gave its reasoning in a field of its own; other parts are
+    /// ignored.
+    fn parts(&mut self, parts: &[Value], has_reasoning: bool, out: &mut Vec<Item>) {
+        for p in parts {
+            match p.get("type").and_then(Value::as_str) {
+                Some("text" | "output_text") => {
+                    if let Some(t) = p.get("text").and_then(Value::as_str) {
+                        if !t.is_empty() {
+                            self.content(t, out);
+                        }
+                    }
+                }
+                Some("thinking") if !has_reasoning => {
+                    let r: String = match p.get("thinking") {
+                        Some(Value::String(s)) => s.clone(),
+                        Some(Value::Array(a)) => a
+                            .iter()
+                            .filter_map(|x| x.get("text").and_then(Value::as_str))
+                            .collect(),
+                        _ => String::new(),
+                    };
+                    if !r.is_empty() {
+                        out.push(Item::Reasoning(r));
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -254,6 +296,16 @@ impl State {
         }
     }
 
+    /// The end of the body. A text that ends without a finish reason and without `[DONE]` was cut off on the way: it is
+    /// kept and reported as truncated.
+    pub fn body_end(&mut self, out: &mut Vec<Item>) {
+        self.flush(out);
+        if self.text && !self.ended {
+            out.push(Item::Truncated);
+        }
+        out.push(self.finish());
+    }
+
     /// The end: `[DONE]` or the end of the body.
     pub fn finish(&mut self) -> Item {
         if self.chunks == 0 {
@@ -281,9 +333,79 @@ mod tests {
                 return out;
             }
         }
-        s.flush(&mut out);
-        out.push(s.finish());
+        s.body_end(&mut out);
         out
+    }
+
+    #[test]
+    fn a_body_that_just_ends_is_cut_off() {
+        let part = r#"{"choices":[{"delta":{"content":"Half an"},"finish_reason":null}]}"#;
+        let text = Item::Text("Half an".into());
+        assert_eq!(
+            run(&[part]),
+            vec![text.clone(), Item::Truncated, Item::Done]
+        );
+        // an empty finish reason is none
+        let empty = r#"{"choices":[{"delta":{},"finish_reason":""}]}"#;
+        assert_eq!(
+            run(&[part, empty]),
+            vec![text.clone(), Item::Truncated, Item::Done]
+        );
+        // either marker alone is a normal end
+        let stop = r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#;
+        assert_eq!(run(&[part, stop]), vec![text.clone(), Item::Done]);
+        assert_eq!(run(&[part, "[DONE]"]), vec![text, Item::Done]);
+        // the undecided start of a text is released and marked too
+        assert_eq!(
+            run(&[&delta("<th")]),
+            vec![Item::Text("<th".into()), Item::Truncated, Item::Done]
+        );
+    }
+
+    #[test]
+    fn content_sent_as_parts_keeps_its_text_and_its_reasoning() {
+        // a whole answer
+        let whole = json!({"choices": [{"message": {"content": [
+            {"type": "thinking", "thinking": [{"type": "text", "text": "made-up "}, {"type": "text", "text": "idea"}]},
+            {"type": "text", "text": "Answer"}]}, "finish_reason": "stop"}]});
+        assert_eq!(
+            run(&[&whole_as_chunk(&whole).to_string(), "[DONE]"]),
+            vec![
+                Item::Reasoning("made-up idea".into()),
+                Item::Text("Answer".into()),
+                Item::Done
+            ]
+        );
+        // a stream: thinking lists, the mixed chunk, then plain strings
+        let out = run(&[
+            r#"{"choices":[{"delta":{"content":[{"type":"thinking","thinking":[{"type":"text","text":"one"}]}]}}]}"#,
+            r#"{"choices":[{"delta":{"content":[{"type":"thinking","thinking":" two"},{"type":"text","text":"The "}]}}]}"#,
+            r#"{"choices":[{"delta":{"content":"answer"},"finish_reason":"stop"}]}"#,
+        ]);
+        assert_eq!(
+            out,
+            vec![
+                Item::Reasoning("one".into()),
+                Item::Reasoning(" two".into()),
+                Item::Text("The ".into()),
+                Item::Text("answer".into()),
+                Item::Done
+            ]
+        );
+        // unknown and empty parts are ignored; a chunk with its own reasoning field does not say it twice
+        let out = run(&[
+            r#"{"choices":[{"delta":{"content":[5,{"type":"image_url"},{"type":"text","text":""},{"type":"thinking"},{"type":"output_text","text":"t"}]}}]}"#,
+            r#"{"choices":[{"delta":{"reasoning":"r","content":[{"type":"thinking","thinking":"r"}]}}]}"#,
+            "[DONE]",
+        ]);
+        assert_eq!(
+            out,
+            vec![
+                Item::Text("t".into()),
+                Item::Reasoning("r".into()),
+                Item::Done
+            ]
+        );
     }
 
     #[test]

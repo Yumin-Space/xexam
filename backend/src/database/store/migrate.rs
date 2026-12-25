@@ -1,4 +1,4 @@
-//! Schema v1 → v2 (v0.5), run by `Store::open` (the whole chain below ends at schema 14).
+//! Schema v1 → v2 (v0.5), run by `Store::open` (the whole chain below ends at schema 15).
 //!
 //! - `meta.schema` missing or `"1"`: if the database holds any data, first write a consistent copy with `VACUUM INTO` to
 //!   `<dir of the database>/backups/xexam-schema1-<YYYYmmdd-HHMMSS>.db` (never overwriting: `-2`, `-3`, … suffixes). If that fails,
@@ -111,6 +111,12 @@
 //! the v13 step in the same transaction and with the same single backup (`xexam-schema13-...`). The `system.migrate` row now
 //! says `"to": 14`. A v3.6 binary opens a v14 file unchanged.
 //!
+//! Schema v14 -> v15 (v3.8): the v15 step adds `saved_sessions.rev` / `state` / `ended` / `ended_at` (0 and NULL for every
+//! existing row: a marker without a state) and the index `idx_saved_sessions_open`, builds `idx_questions_bank` again with `seq`
+//! and adds `idx_user_stats_totals` and three partial indexes of `activity_log`, after the v14 step in the same transaction and
+//! with the same single backup (`xexam-schema14-...`). The `system.migrate` row now says `"to": 15`. A v3.7 binary opens a v15
+//! file unchanged.
+//!
 //! Any surprise rolls the whole transaction back: the file is unchanged, the backup stays, `meta.schema` is unchanged and the
 //! next start tries again (with a new backup; when that start fails too, its copy is removed again, so a restart loop keeps
 //! one copy per schema: [`drop_repeated_copy`]). A v1.9 binary opens a v11 file as it is (it treats a newer schema as
@@ -122,16 +128,17 @@ use super::super::schema::{
     MIGRATE_V4_INDEXES, MIGRATE_V4_TABLES, MIGRATE_V7_INDEXES, MIGRATE_V8_INDEXES,
     MIGRATE_V8_TABLES, SCHEMA_VERSION, V10_COLUMNS, V11_REBUILDS, V11_USERS_UID_INDEX, V12_COLUMNS,
     V12_DISPLAY_NAME_INDEX, V13_BANK_COLUMNS, V13_BANK_INDEX, V13_DROP_INDEXES, V13_EXTRA_INDEXES,
-    V13_EXTRA_INDEX_NAMES, V13_SESSION_COLUMNS, V13_SESSION_INDEX, V2_COLUMNS, V3_COLUMNS,
-    V4_COLUMNS, V5_COLUMNS, V6_COLUMNS, V7_COLUMNS, V8_COLUMNS, V8_HEAL_INDEXES,
-    V8_HEAL_INDEX_NAMES, V9_COLUMNS,
+    V13_EXTRA_INDEX_NAMES, V13_SESSION_COLUMNS, V13_SESSION_INDEX, V15_COLUMNS, V15_INDEXES,
+    V15_INDEX_NAMES, V15_SAVED_INDEX, V2_COLUMNS, V3_COLUMNS, V4_COLUMNS, V5_COLUMNS, V6_COLUMNS,
+    V7_COLUMNS, V8_COLUMNS, V8_HEAL_INDEXES, V8_HEAL_INDEX_NAMES, V9_COLUMNS,
 };
 use super::super::timefmt::{local_file_stamp, Clock};
 use super::{banks, get_meta, run_tx, users};
 use crate::error::DbError;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde_json::json;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Directory (next to the database file) that receives the pre-migration backups.
 pub const BACKUP_DIR: &str = "backups";
@@ -149,7 +156,7 @@ pub(super) struct Upgrade {
     pub report: MigrationReport,
 }
 
-/// Brings the database opened at `db_path` up to schema v14.
+/// Brings the database opened at `db_path` up to schema v15.
 pub(super) fn upgrade(
     conn: &Connection,
     db_path: &Path,
@@ -171,12 +178,13 @@ pub(super) fn upgrade(
         Some("11") => 11,
         Some("12") => 12,
         Some("13") => 13,
-        // "14", or a newer schema written by a later version: nothing to migrate
-        Some(_) => 14,
+        Some("14") => 14,
+        // "15", or a newer schema written by a later version: nothing to migrate
+        Some(_) => 15,
     };
     // Read-only check, before anything is written
     let pre = from == 4 && is_prerelease_v4(conn)?;
-    if from < 14 || pre {
+    if from < 15 || pre {
         // ONE backup of the state before this open, named after the schema the file had
         let had_data = has_any_data(conn)?;
         if had_data {
@@ -184,8 +192,9 @@ pub(super) fn upgrade(
         }
         let now = clock.now();
         // Foreign keys are switched off OUTSIDE the transaction (the pragma is a no-op inside one) and always back on after it
+        // An error of the transaction rolled everything back, whatever step it came from
         let done = with_foreign_keys_off(conn, |conn| {
-            run_tx(conn, |c| {
+            let done = run_tx(conn, |c| {
                 if from < 2 {
                     migrate_v2(c, &now)?;
                 }
@@ -213,18 +222,20 @@ pub(super) fn upgrade(
                 migrate_v9(c)?;
                 migrate_v10(c)?;
                 let report = if from < 11 {
-                    migrate_v11(c).map_err(stopped)?
+                    migrate_v11(c)?
                 } else {
                     MigrationReport::default()
                 };
                 migrate_v12(c)?;
                 migrate_v13(c)?;
                 migrate_v14(c)?;
+                migrate_v15(c)?;
                 if had_data {
                     write_migrate_row(c, from, report.orphans_removed(), clock.unix())?;
                 }
                 Ok((created, report))
-            })
+            });
+            done.map_err(stopped)
         });
         let (created, report) = match done {
             Ok(v) => v,
@@ -299,9 +310,9 @@ fn has_any_data(conn: &Connection) -> Result<bool, DbError> {
     )?)
 }
 
-/// `VACUUM INTO` a fresh file under `<dir of db_path>/backups/`. The target path is absolute, so it can never be taken for a
-/// `file:` URI.
-fn write_backup(conn: &Connection, db_path: &Path, schema: u32) -> Result<PathBuf, DbError> {
+/// The backup directory of the database at `db_path` (created when missing), as an absolute path, so that a path in it can
+/// never be taken for a `file:` URI.
+fn backup_dir(db_path: &Path) -> Result<PathBuf, DbError> {
     let parent = db_path
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
@@ -310,16 +321,126 @@ fn write_backup(conn: &Connection, db_path: &Path, schema: u32) -> Result<PathBu
         .map_err(|e| DbError::Backup(format!("cannot resolve the backup directory: {e}")))?;
     std::fs::create_dir_all(&dir)
         .map_err(|e| DbError::Backup(format!("cannot create {}: {}", dir.display(), e.kind())))?;
-    let path = free_backup_path_for(&dir, schema, &local_file_stamp());
-    let target = path
+    Ok(dir)
+}
+
+/// Added to the name of a copy while it is written. A kill in the middle must not leave something that looks like a backup:
+/// SQLite even opens such a file, as an empty database.
+const UNFINISHED: &str = ".unfinished";
+/// SQLite's own file next to an unfinished copy.
+const UNFINISHED_JOURNAL: &str = ".unfinished-journal";
+
+/// Writes a consistent copy of the open database to `path` (free, absolute): under a temporary name first, renamed once the
+/// copy is complete and on the disk.
+fn write_copy(conn: &Connection, path: &Path) -> Result<(), DbError> {
+    let named = |suffix: &str| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        PathBuf::from(name)
+    };
+    let temporary = named(UNFINISHED);
+    let target = temporary
         .to_str()
         .ok_or_else(|| DbError::Backup("the backup path is not valid UTF-8".to_string()))?;
-    conn.execute("VACUUM INTO ?1", params![target])
-        .map_err(|e| {
-            // SQLite leaves the unfinished file behind. The name was free, so the file is the one just started
-            let _ = std::fs::remove_file(&path);
-            DbError::Backup(format!("VACUUM INTO {}: {e}", path.display()))
-        })?;
+    let failed = |what: String| DbError::Backup(format!("VACUUM INTO {}: {what}", path.display()));
+    let written = conn
+        .execute("VACUUM INTO ?1", params![target])
+        .map_err(|e| failed(e.to_string()))
+        .and_then(|_| {
+            if !is_complete_copy(&temporary) {
+                return Err(failed("the copy is not complete".to_string()));
+            }
+            // SQLite does not promise that the copy is on the disk (opened for writing: Windows asks for that)
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&temporary)
+                .and_then(|f| f.sync_all())
+                .and_then(|()| std::fs::rename(&temporary, path))
+                .map_err(|e| failed(e.to_string()))
+        });
+    if written.is_err() {
+        // The names are this copy's own, so the files are the ones just started
+        let _ = std::fs::remove_file(&temporary);
+        let _ = std::fs::remove_file(named(UNFINISHED_JOURNAL));
+    } else if let Some(Ok(dir)) = path.parent().map(std::fs::File::open) {
+        // The new name, too (Windows cannot open a directory and needs no such step)
+        let _ = dir.sync_all();
+    }
+    written
+}
+
+/// Whether `name` is `<prefix><rest>.db<suffix>` with a rest that starts with a digit.
+fn is_copy_name(name: &str, prefix: &str, suffix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .and_then(|n| n.strip_suffix(suffix))
+        .and_then(|n| n.strip_suffix(".db"))
+        .is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// The regular files of `dir` that are copies made before an upgrade (`xexam-schema<N>-….db`), with their size. A cut-off one
+/// of an older version counts too.
+pub fn upgrade_copies(dir: &Path) -> Vec<(PathBuf, u64)> {
+    let Ok(files) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    files
+        .filter_map(Result::ok)
+        .filter(|f| {
+            f.file_name()
+                .to_str()
+                .is_some_and(|n| is_copy_name(n, "xexam-schema", ""))
+        })
+        .filter_map(|f| Some((f.path(), f.metadata().ok().filter(|m| m.is_file())?.len())))
+        .collect()
+}
+
+/// Deletes what an interrupted copy left in `dir` (`<prefix>….db.unfinished` and its journal, regular files not written to for `age`).
+fn drop_unfinished(dir: &Path, prefix: &str, age: Duration) {
+    let files = std::fs::read_dir(dir).into_iter().flatten();
+    for f in files.filter_map(Result::ok) {
+        let old = |m: std::fs::Metadata| {
+            m.is_file()
+                && (age.is_zero()
+                    || m.modified()
+                        .is_ok_and(|t| t.elapsed().is_ok_and(|since| since >= age)))
+        };
+        if f.file_name().to_str().is_some_and(|n| {
+            is_copy_name(n, prefix, UNFINISHED) || is_copy_name(n, prefix, UNFINISHED_JOURNAL)
+        }) && f.metadata().is_ok_and(old)
+        {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
+}
+
+/// The copy before an upgrade: a fresh file under `<dir of db_path>/backups/`.
+fn write_backup(conn: &Connection, db_path: &Path, schema: u32) -> Result<PathBuf, DbError> {
+    let dir = backup_dir(db_path)?;
+    drop_unfinished(&dir, "xexam-schema", Duration::ZERO);
+    let path = free_backup_path_for(&dir, schema, &local_file_stamp());
+    // The next line comes after the upgrade: with a large file somebody who watches the log should know what takes so long
+    let size = std::fs::metadata(db_path).map_or(0, |m| m.len());
+    tracing::info!(
+        "Upgrading the database from schema {schema} to {SCHEMA_VERSION}: a copy of it ({} MB) is written first. This can take minutes.",
+        size.div_ceil(1024 * 1024)
+    );
+    write_copy(conn, &path)?;
+    Ok(path)
+}
+
+/// The `backup` command: a consistent copy of the database at `db_path`, also while the server is running, as
+/// `backups/xexam-manual-<YYYYmmdd-HHMMSS>.db`. The database is opened as it is: never created, never upgraded.
+pub fn backup_now(db_path: &Path) -> Result<PathBuf, DbError> {
+    let conn = Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(Duration::from_millis(5000))?;
+    let dir = backup_dir(db_path)?;
+    // Another copy may be running right now, so only old left-overs
+    drop_unfinished(&dir, "xexam-manual-", Duration::from_secs(86_400));
+    let path = free_path(&dir, &format!("xexam-manual-{}", local_file_stamp()));
+    write_copy(&conn, &path)?;
     Ok(path)
 }
 
@@ -352,7 +473,7 @@ fn drop_repeated_copy(conn: &Connection, copy: &Path, schema: u32, stamped: Opti
 }
 
 /// Whether the file is a whole SQLite database: as long as its header says (an interrupted copy is not).
-fn is_complete_copy(path: &Path) -> bool {
+pub fn is_complete_copy(path: &Path) -> bool {
     use std::io::Read;
     let mut head = [0u8; 32];
     let Ok(mut f) = std::fs::File::open(path) else {
@@ -373,12 +494,16 @@ fn is_complete_copy(path: &Path) -> bool {
 /// `xexam-schema<schema>-<stamp>.db` (the schema the database had before the migration), or `…-2.db`, `…-3.db`, … when that
 /// name is taken (by anything, even a dangling link).
 pub fn free_backup_path_for(dir: &Path, schema: u32, stamp: &str) -> PathBuf {
+    free_path(dir, &format!("xexam-schema{schema}-{stamp}"))
+}
+
+fn free_path(dir: &Path, stem: &str) -> PathBuf {
     let mut n = 1u32;
     loop {
         let name = if n == 1 {
-            format!("xexam-schema{schema}-{stamp}.db")
+            format!("{stem}.db")
         } else {
-            format!("xexam-schema{schema}-{stamp}-{n}.db")
+            format!("{stem}-{n}.db")
         };
         let p = dir.join(name);
         if std::fs::symlink_metadata(&p).is_err() {
@@ -912,13 +1037,15 @@ fn with_foreign_keys_off<T>(
         }
         f(conn)
     };
-    // The guard has switched them on again; read it back
+    let value = result?;
+    // The guard has switched them on again; read it back. The upgrade is committed by now, so this is not a
+    // `DbError::Migration` (which says that nothing was changed)
     if setting(conn)? != 1 {
-        return Err(DbError::Migration(
-            "foreign keys could not be switched back on".to_string(),
+        return Err(super::invalid_input(
+            "the database was upgraded, but foreign keys could not be switched back on; start again",
         ));
     }
-    result
+    Ok(value)
 }
 
 fn count(c: &Connection, sql: &str) -> Result<i64, DbError> {
@@ -1089,8 +1216,8 @@ fn rebuild_table(c: &Connection, r: &Rebuild) -> Result<(), DbError> {
     Ok(())
 }
 
-/// Turns a SQLite error of the v11 step into [`DbError::Migration`] (so the start-up message names the stopped upgrade and
-/// says that nothing was changed); other errors pass through.
+/// Turns a SQLite error of the upgrade transaction into [`DbError::Migration`] (so the start-up message names the stopped
+/// upgrade and says that nothing was changed); other errors pass through.
 fn stopped(e: DbError) -> DbError {
     match e {
         DbError::Sqlite(e) => DbError::Migration(e.to_string()),
@@ -1188,12 +1315,24 @@ fn migrate_v13(c: &Connection) -> Result<(), DbError> {
 /// The v14 step (v3.7): the pictures of the questions; stamps the schema.
 fn migrate_v14(c: &Connection) -> Result<(), DbError> {
     c.execute_batch(MIGRATE_V14_FIGURES)?;
+    set_schema(c, "14")
+}
+
+/// The v15 step (v3.8): the state of an unfinished session and how it ended, and the better indexes; stamps the schema.
+fn migrate_v15(c: &Connection) -> Result<(), DbError> {
+    for (table, column, definition) in V15_COLUMNS {
+        if !has_column(c, table, column)? {
+            c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {definition};"))?;
+        }
+    }
+    c.execute_batch(V15_SAVED_INDEX)?;
+    c.execute_batch(V15_INDEXES)?;
     set_schema(c, SCHEMA_VERSION)
 }
 
 /// The one `system.migrate` activity row of an upgrade of a file that held data.
 fn write_migrate_row(c: &Connection, from: u32, removed: i64, unix: i64) -> Result<(), DbError> {
-    let to: u32 = SCHEMA_VERSION.parse().unwrap_or(14);
+    let to: u32 = SCHEMA_VERSION.parse().unwrap_or(15);
     let detail = if removed > 0 {
         json!({ "from": from, "to": to, "orphansRemoved": removed })
     } else {
@@ -1238,7 +1377,8 @@ fn missing_indexes(c: &Connection, names: &[&str]) -> Result<i64, DbError> {
 /// - `stats` / `settings` re-created by an older version after a rollback (v1.9 runs the v1 `SCHEMA` on every open): dropped
 ///   when empty, kept (and reported) when they hold rows;
 /// - `idx_users_uid` missing: created once no non-empty stamp is shared; while some are, the count is reported;
-/// - (schema 13) a missing v3.1 extra index, and (v3.4) a missing v8 activity index ([`V8_HEAL_INDEXES`]): added.
+/// - (schema 13) a missing v3.1 extra index, (v3.4) a missing v8 activity index ([`V8_HEAL_INDEXES`]) and (schema 15) missing
+///   or older forms of [`V15_INDEXES`]: added.
 ///
 /// No full `foreign_key_check` here: its cost grows with `attempt_items`, and enforcement keeps new orphans out.
 fn post_checks(c: &Connection, report: &mut MigrationReport) -> Result<(), DbError> {
@@ -1279,6 +1419,19 @@ fn post_checks(c: &Connection, report: &mut MigrationReport) -> Result<(), DbErr
         // that is missing (`IF NOT EXISTS`, so a complete database is left alone)
         if missing_indexes(c, &V13_EXTRA_INDEX_NAMES)? > 0 {
             run_tx(c, |c| Ok(c.execute_batch(V13_EXTRA_INDEXES)?))?;
+        }
+    }
+    // v3.8: a file stamped 15 by a development build lacks some of them, or has the older `idx_questions_bank`
+    if matches!(
+        get_meta(c, "schema")?.and_then(|v| v.parse::<u32>().ok()),
+        Some(n) if n >= 15
+    ) {
+        let old_form = count(
+            c,
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_questions_bank' AND sql NOT LIKE '%seq%'",
+        )?;
+        if old_form > 0 || missing_indexes(c, &V15_INDEX_NAMES)? > 0 {
+            run_tx(c, |c| Ok(c.execute_batch(V15_INDEXES)?))?;
         }
     }
     // v3.4: the v8 activity indexes a pre-release v1.3 build may have left out (activity retention names

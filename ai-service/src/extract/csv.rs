@@ -1,6 +1,7 @@
-//! CSV (RFC 4180: comma, `"` quoting with `""`, CRLF / LF, a quoted field may span lines) → one block per record (IX-3).
+//! CSV (RFC 4180: comma, `"` quoting with `""`, CRLF / LF, a quoted field may span lines) → one block per record (IX-3);
+//! an empty field between filled ones keeps its place.
 use super::textenc;
-use super::{Collector, Doc, ExtractError, FileKind, LangHint, Limits};
+use super::{join_cells, Collector, Doc, ExtractError, FileKind, LangHint, Limits};
 
 /// Parses `text` into records of fields. Fields per record and characters per field are capped.
 pub fn records(text: &str, limits: &Limits) -> Result<Vec<Vec<String>>, ExtractError> {
@@ -74,13 +75,8 @@ pub fn extract(bytes: &[u8], hint: LangHint, limits: &Limits) -> Result<Doc, Ext
     let mut col = Collector::new(limits.max_chars);
     col.begin("");
     for r in recs {
-        let fields: Vec<&str> = r
-            .iter()
-            .map(|f| f.trim())
-            .filter(|f| !f.is_empty())
-            .collect();
-        if !fields.is_empty() {
-            col.add(&fields.join(" | "))?;
+        if let Some(line) = join_cells(&r) {
+            col.add(&line)?;
         }
     }
     Ok(col.finish(FileKind::Csv, 0, Some(enc.to_string())))
@@ -109,15 +105,15 @@ mod tests {
     }
 
     #[test]
-    fn empty_fields_are_dropped_from_the_join() {
+    fn empty_fields_between_filled_ones_keep_their_place() {
         let limits = Limits {
             min_meaningful: 0,
             ..Limits::default()
         };
-        let doc = extract(b"alpha,,gamma\n,,\none,two,three", LangHint::En, &limits).unwrap();
+        let doc = extract(b"alpha,,gamma\n,,\none,two,three,,", LangHint::En, &limits).unwrap();
         assert_eq!(
             doc.sections[0].blocks,
-            vec!["alpha | gamma", "one | two | three"]
+            vec!["alpha |  | gamma", "one | two | three"]
         );
     }
 

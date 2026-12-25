@@ -17,9 +17,12 @@
 .dv-empty { margin: 0; }
 
 .dv-ua-btn {
-  display: inline-flex; align-items: center; min-height: 32px; margin: 4px 0 0 -4px; padding: 0 4px; border: 0; background: transparent;
-  color: var(--print); font: inherit; font-size: 13px; text-decoration: underline; cursor: pointer; border-radius: 4px;
+  /* The same small pill as in the user list; the invisible area around it keeps it easy to tap */
+  position: relative; margin: 8px 0 4px; padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; background: none;
+  color: var(--ink2); font: inherit; font-size: 12px; line-height: 18px; cursor: pointer;
 }
+.dv-ua-btn::after { content: ""; position: absolute; inset: -12px -6px; }
+.dv-ua-btn[aria-expanded="true"] { color: var(--ink); border-color: var(--ink3); }
 .dv-ua-btn:focus-visible { outline: 2px solid var(--print); outline-offset: 1px; }
 .dv-ua { margin: 4px 0 0; font-size: 12.5px; color: var(--ink3); }
 .dv-ua[hidden] { display: none; }
@@ -27,7 +30,6 @@
 .dv-ua dd { margin: 0; overflow-wrap: anywhere; word-break: break-word; }
 
 @media (pointer: coarse) {
-  .dv-ua-btn { min-height: 44px; }
   .dv-out { min-width: 44px; min-height: 44px; }
 }
 @media (max-width: 600px) {

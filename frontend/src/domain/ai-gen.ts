@@ -184,6 +184,21 @@ export function runningLine(job: GenJob): { key: 'aigen.card.queued' | 'aigen.ph
   return { key: 'aigen.card.writing', pct };
 }
 
+/**
+ * What a job's card is built from. While this stays the same the card on screen is kept and only its numbers change in place
+ * (questions written, calls, tokens, segments read), so scrolling, an open tip, the focus and a tap in progress survive a poll.
+ */
+export function cardShape(j: GenJob): string {
+  if (j.state !== 'queued' && j.state !== 'running') return JSON.stringify(j);
+  return JSON.stringify({ ...j, made: 0, calls: 0, usage: null, read: j.read != null && j.read.total > 0 });
+}
+
+/** The first line of a finished generation's card: complete, some questions left out by the checks, or ended early (`stop`) */
+export function doneKey(j: GenJob): 'aigen.card.done' | 'aigen.card.donePartial' | 'aigen.card.doneStopped' {
+  if (j.goal <= j.made) return 'aigen.card.done';
+  return j.stop ? 'aigen.card.doneStopped' : 'aigen.card.donePartial';
+}
+
 /** The active job (queued / running), or null */
 export const activeJob = (gen: GenStatus | null): GenJob | null =>
   gen?.job && (gen.job.state === 'queued' || gen.job.state === 'running') ? gen.job : null;

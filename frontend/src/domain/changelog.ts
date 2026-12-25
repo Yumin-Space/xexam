@@ -40,20 +40,23 @@ export function parseChangelog(markdown: string): ChangelogEntry[] {
 export type Inline =
   | { kind: 'text'; text: string }
   | { kind: 'bold'; text: string }
+  | { kind: 'em'; text: string }
   | { kind: 'code'; text: string }
   | { kind: 'link'; text: string; href: string };
 
 /**
- * Splits one line into text, **bold**, `code` and [link](href) pieces. A bold piece keeps its inside as written: the About page
- * runs it through this function again for a link or code inside bold (it holds no `*`, so that ends after one level). */
+ * Splits one line into text, **bold**, *emphasis*, `code` and [link](href) pieces. A bold or emphasised piece keeps its inside as
+ * written: the About page runs it through this function again for a link or code inside (a `*` there stands only in code, so that
+ * ends after one level). */
 export function inlineTokens(line: string): Inline[] {
   const out: Inline[] = [];
-  const re = /\*\*([^*]+)\*\*|`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)/g;
+  const re = /\*\*((?:`[^`]+`|[^*`])+)\*\*|`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)|\*([^*\s`](?:(?:`[^`]+`|[^*`])*[^*\s`])?)\*/g;
   let last = 0;
   for (let m = re.exec(line); m; m = re.exec(line)) {
     if (m.index > last) out.push({ kind: 'text', text: line.slice(last, m.index) });
     if (m[1] != null) out.push({ kind: 'bold', text: m[1] });
     else if (m[2] != null) out.push({ kind: 'code', text: m[2] });
+    else if (m[5] != null) out.push({ kind: 'em', text: m[5] });
     else out.push({ kind: 'link', text: m[3] ?? '', href: m[4] ?? '' });
     last = m.index + m[0].length;
   }

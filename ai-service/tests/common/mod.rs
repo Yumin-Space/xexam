@@ -2190,6 +2190,20 @@ impl TestApp {
         content_type: &str,
         extra: &[(&str, &str)],
     ) -> (u16, Value) {
+        let ident = self.ident(who);
+        self.upload_as(ident, name, bytes, content_type, extra)
+            .await
+    }
+
+    /// An upload with a given identity statement.
+    pub async fn upload_as(
+        &self,
+        ident: String,
+        name: &str,
+        bytes: Vec<u8>,
+        content_type: &str,
+        extra: &[(&str, &str)],
+    ) -> (u16, Value) {
         let mut enc = String::new();
         for b in name.bytes() {
             if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
@@ -2201,7 +2215,7 @@ impl TestApp {
         let mut b = Request::builder()
             .method(Method::POST)
             .uri("/api/ai/import/upload")
-            .header("x-xexam-identity", self.ident(who))
+            .header("x-xexam-identity", ident)
             .header("content-type", content_type)
             .header("content-length", bytes.len())
             .header("x-filename", enc);

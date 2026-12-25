@@ -249,6 +249,63 @@ test('without a time limit no abort signal is added', async () => {
   assert.equal(signal, undefined);
 });
 
+/** A connection that is dead: nothing ever comes back, only the time limit ends a try */
+function deadLine(): void {
+  globalThis.fetch = ((input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    calls.push({ url: String(input), method: init?.method ?? 'GET' });
+    return new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(aborted())));
+  }) as typeof fetch;
+}
+const turns = async (): Promise<void> => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
+
+test('v3.8: saving a result on a dead connection: three tries of 30 s, then it has failed; once = one try', async (ctx) => {
+  const { submitAttempt } = await import('./progress.ts');
+  ctx.mock.timers.enable({ apis: ['setTimeout'] });
+  deadLine();
+  for (const [once, tries] of [[false, 3], [true, 1]] as const) {
+    calls.length = 0;
+    let e: unknown = null;
+    submitAttempt({ results: [], sheets: [], mode: 'all', seconds: 1 }, once).catch((x: unknown) => { e = x; });
+    for (let i = 1; i <= tries; i++) {
+      assert.deepEqual([calls.length, e], [i, null]);
+      ctx.mock.timers.tick(30_000);
+      await turns();
+    }
+    assert.ok(e instanceof ApiError && e.kind === 'network', String(e));
+    assert.equal(calls.length, tries);
+  }
+});
+
+test('v3.8: the question banks: the answer must begin within 15 s, its body may take longer on a slow line', async (ctx) => {
+  const { fetchBank } = await import('./bank.ts');
+  ctx.mock.timers.enable({ apis: ['setTimeout'] });
+  deadLine();
+  let e: unknown = null;
+  fetchBank().catch((x: unknown) => { e = x; });
+  for (let i = 0; i < 3; i++) {
+    ctx.mock.timers.tick(15_000);
+    await turns();
+  }
+  assert.ok(e instanceof ApiError && e.kind === 'network', String(e));
+  let finish: () => void = () => {};
+  globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit): Promise<Response> => new Response(new ReadableStream<Uint8Array>({
+    start(c) {
+      c.enqueue(new TextEncoder().encode('{"questions":['));
+      init?.signal?.addEventListener('abort', () => c.error(aborted()));
+      finish = () => {
+        c.enqueue(new TextEncoder().encode(']}'));
+        c.close();
+      };
+    },
+  }), { status: 200, headers: { 'Content-Type': 'application/json' } })) as typeof fetch;
+  const slow = fetchBank();
+  await turns();
+  ctx.mock.timers.tick(90_000);
+  await turns();
+  finish();
+  assert.deepEqual((await slow).questions, []);
+});
+
 // ---------------------------------------------------------------- v0.8: the AI routes and the streamed answer
 
 /** A 200 event stream whose body arrives in the given chunks (bytes, so a character can be split) */
@@ -260,7 +317,7 @@ const sse = (...chunks: Array<string | Uint8Array>) => (): Response =>
     },
   }), { status: 200, headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } });
 
-async function collect(path: string, body: unknown, opts: { signal?: AbortSignal } = {}): Promise<{ events: StreamEvent[]; error: unknown }> {
+async function collect(path: string, body: unknown, opts: { signal?: AbortSignal; idleMs?: number } = {}): Promise<{ events: StreamEvent[]; error: unknown }> {
   const events: StreamEvent[] = [];
   try {
     await postStream(path, body, { ...opts, onEvent: (ev) => events.push(ev) });
@@ -393,6 +450,44 @@ test('postStream: aborting rejects with an AbortError; a read error that is not 
   const lost = await collect('/api/ai/send', { chatId: null, text: 'x' });
   assert.equal(lost.events.length, 1);
   assert.ok(lost.error instanceof ApiError && lost.error.kind === 'network', String(lost.error));
+});
+
+test('v3.8: a stream that goes silent is a lost connection; keep-alive comments keep it open; an abort stays an abort', async () => {
+  const bytes = (s: string): Uint8Array => new TextEncoder().encode(s);
+  const streamOf = (feed: (c: ReadableStreamDefaultController<Uint8Array>) => void) => (async (_input: string | URL | Request, init?: RequestInit): Promise<Response> =>
+    new Response(new ReadableStream<Uint8Array>({
+      start(c) {
+        init?.signal?.addEventListener('abort', () => c.error(aborted()));
+        feed(c);
+      },
+    }), { status: 200, headers: { 'Content-Type': 'text/event-stream' } })) as typeof fetch;
+
+  globalThis.fetch = streamOf((c) => c.enqueue(bytes('event: delta\ndata: {"text":"a"}\n\n')));
+  const silent = await collect('/api/ai/send', {}, { idleMs: 40 });
+  assert.equal(silent.events.length, 1);
+  assert.ok(silent.error instanceof ApiError && silent.error.kind === 'network', String(silent.error));
+
+  globalThis.fetch = streamOf((c) => {
+    let n = 0;
+    const timer = setInterval(() => {
+      n += 1;
+      if (n < 8) {
+        c.enqueue(bytes(': keep-alive\n\n'));
+        return;
+      }
+      clearInterval(timer);
+      c.enqueue(bytes('event: done\ndata: {}\n\n'));
+      c.close();
+    }, 50);
+  });
+  const slow = await collect('/api/ai/send', {}, { idleMs: 300 });
+  assert.equal(slow.error, null, 'open for longer than the limit, but never silent for so long');
+  assert.deepEqual(slow.events.map((e) => e.event), ['done']);
+
+  const ctrl = new AbortController();
+  globalThis.fetch = streamOf(() => {});
+  setTimeout(() => ctrl.abort(), 20);
+  assert.ok(isAbortError((await collect('/api/ai/send', {}, { signal: ctrl.signal, idleMs: 5000 })).error));
 });
 
 test('postStream: data that is not JSON, or a 200 that is not an event stream, is "unexpected"', async () => {

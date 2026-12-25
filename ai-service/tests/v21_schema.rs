@@ -70,7 +70,7 @@ fn slot_effort(c: &Connection, slot: &str) -> Option<String> {
     .expect("effort")
 }
 
-/// A schema-11 file turned into a v2.0 (schema 10) one: the two new columns removed, the stamp moved back.
+/// A current file turned into a v2.0 (schema 10) one: the two new columns removed, the stamp moved back.
 fn downgrade_to_10(dir: &Path) {
     let c = raw(dir);
     c.execute_batch(
@@ -106,7 +106,7 @@ fn set_slot(c: &Connection, slot: &str, model: Option<i64>, effort: Option<&str>
     .expect("slot");
 }
 
-/// A schema-11 file with seven made-up connections, a pool, slots and one chat pick, still carrying the new columns.
+/// A current file with seven made-up connections, a pool, slots and one chat pick, still carrying the new columns.
 fn seeded(dir: &Path) {
     drop(open(dir));
     let c = raw(dir);
@@ -151,24 +151,24 @@ fn seeded(dir: &Path) {
 }
 
 #[test]
-fn a_fresh_file_is_schema_11_with_the_two_columns() {
+fn a_fresh_file_has_the_two_columns() {
     let dir = tempfile::tempdir().expect("dir");
     drop(open(dir.path()));
     let c = raw(dir.path());
-    assert_eq!(schema::SCHEMA_VERSION, "11");
-    assert_eq!(schema_of(&c), "11");
+    assert_eq!(schema::SCHEMA_VERSION, "12");
+    assert_eq!(schema_of(&c), "12");
     assert!(has_column(&c, "connections", "effort_family"));
     assert!(has_column(&c, "chats", "pick_effort"));
     assert!(backups(dir.path()).is_empty());
 }
 
 #[test]
-fn the_ten_to_eleven_upgrade_infers_families_clears_slots_and_backs_up_first() {
+fn the_upgrade_of_a_schema_10_file_infers_families_clears_slots_and_backs_up_first() {
     let dir = tempfile::tempdir().expect("dir");
     seeded(dir.path());
     drop(open(dir.path()));
     let c = raw(dir.path());
-    assert_eq!(schema_of(&c), "11");
+    assert_eq!(schema_of(&c), "12");
     for (id, want) in [
         (1, "anthropic"),
         (2, "anthropic"),
@@ -209,7 +209,7 @@ fn the_ten_to_eleven_upgrade_infers_families_clears_slots_and_backs_up_first() {
 }
 
 #[test]
-fn reopening_a_schema_11_file_writes_nothing_and_takes_no_backup() {
+fn reopening_an_upgraded_file_writes_nothing_and_takes_no_backup() {
     let dir = tempfile::tempdir().expect("dir");
     seeded(dir.path());
     drop(open(dir.path()));
@@ -262,7 +262,7 @@ fn an_upgraded_file_has_the_same_sqlite_master_as_a_new_one() {
 }
 
 #[test]
-fn a_schema_11_file_missing_a_new_column_gets_it_back_without_a_backup() {
+fn a_current_file_missing_a_new_column_gets_it_back_without_a_backup() {
     let dir = tempfile::tempdir().expect("dir");
     drop(open(dir.path()));
     raw(dir.path())
@@ -440,6 +440,12 @@ fn v21_file(dir: &Path, rpm: i64, tpm: i64) {
     drop(open(dir));
     set_pace(dir, rpm, tpm);
     raw(dir)
+        .execute_batch(
+            "ALTER TABLE messages DROP COLUMN answer_key;
+             UPDATE meta SET value = '11' WHERE key = 'schema';",
+        )
+        .expect("downgrade");
+    raw(dir)
         .execute(
             "DELETE FROM meta WHERE key = ?1",
             [schema::PACE_DEFAULT_KEY],
@@ -454,7 +460,7 @@ fn a_v21_default_pace_moves_to_230k_once_after_a_backup() {
     assert!(backups(dir.path()).is_empty());
     drop(open(dir.path()));
     assert_eq!(pace_of(&raw(dir.path())), (13, 230_000));
-    assert_eq!(schema_of(&raw(dir.path())), "11");
+    assert_eq!(schema_of(&raw(dir.path())), "12");
     let b = backups(dir.path());
     assert_eq!(b.len(), 1);
     assert_eq!(
@@ -469,12 +475,13 @@ fn a_v21_default_pace_moves_to_230k_once_after_a_backup() {
 }
 
 #[test]
-fn another_v21_pace_is_left_alone_without_a_backup() {
+fn another_v21_pace_is_left_alone() {
     let dir = tempfile::tempdir().expect("dir");
     v21_file(dir.path(), 12, 216_000);
     drop(open(dir.path()));
     assert_eq!(pace_of(&raw(dir.path())), (12, 216_000));
-    assert!(backups(dir.path()).is_empty());
+    // the copy of the upgrade to schema 12, no further one
+    assert_eq!(backups(dir.path()).len(), 1);
     // the flag is set: a later 13 / 240000 stays
     set_pace(dir.path(), 13, 240_000);
     drop(open(dir.path()));

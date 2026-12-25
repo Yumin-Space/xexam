@@ -6,10 +6,11 @@
 //! fixed codes of [`errors`].
 use crate::config::Timeouts;
 use crate::effort::{Effort, EffortFamily};
-use crate::limits::MAX_ANSWER_CHARS;
+use crate::limits::{TokenCount, MAX_ANSWER_CHARS};
 use crate::settings::{Format, GatewayAuth, Provider, ANTHROPIC_VERSION};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
@@ -57,6 +58,16 @@ impl Role {
 pub struct Turn {
     pub role: Role,
     pub content: String,
+}
+
+/// Estimated input tokens of a request: the system prompt and every turn.
+pub fn estimate_input(system: &str, turns: &[Turn]) -> i64 {
+    let mut n = TokenCount::default();
+    n.add(system);
+    for t in turns {
+        n.add(&t.content);
+    }
+    n.tokens()
 }
 
 /// What a stream handler produced from one event.
@@ -409,13 +420,13 @@ pub fn put_prefix_marked(format: Format, body: &mut Value, prefix: &str) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TokenMemo {
     pub field: TokenField,
-    /// Anthropic: the ceiling the model accepted
+    /// The largest answer length the model is known to accept (Anthropic: also the stored one that worked)
     pub cap: Option<i64>,
 }
 
 /// The first request's limit: the answer length converted to tokens (`want`), in the field the remembered step of this
-/// route says (OpenAI-compatible), or clamped to what the model is known to accept (Anthropic: the
-/// remembered cap, else 4096 when the stored connection test found 8192 too large).
+/// route says (OpenAI-compatible), clamped to what the model is known to accept (the remembered cap; Anthropic: else 4096
+/// when the stored connection test found 8192 too large).
 pub fn first_token_limit(
     format: Format,
     want: i64,
@@ -423,6 +434,7 @@ pub fn first_token_limit(
     memo: Option<TokenMemo>,
 ) -> TokenLimit {
     let unlimited = want >= crate::limits::UNLIMITED_TOKENS;
+    let capped = |n: i64| memo.and_then(|m| m.cap).map_or(n, |c| n.min(c));
     match format {
         Format::OpenAi if unlimited => TokenLimit::omit(),
         Format::OpenAi => TokenLimit {
@@ -431,7 +443,7 @@ pub fn first_token_limit(
                 .map(|m| m.field)
                 .filter(|f| *f != TokenField::MaxOutputTokens)
                 .unwrap_or(TokenField::MaxTokens),
-            value: want,
+            value: capped(want),
         },
         Format::Responses if unlimited => TokenLimit::omit(),
         Format::Responses => TokenLimit {
@@ -440,7 +452,7 @@ pub fn first_token_limit(
                 .filter(|f| matches!(f, TokenField::MaxOutputTokens | TokenField::Omit))
                 .unwrap_or(TokenField::MaxOutputTokens),
             // the API refuses a limit below 16
-            value: want.max(16),
+            value: capped(want).max(16),
         },
         Format::Anthropic => {
             // the API requires a value: the largest one a model accepts, lowered by the ladder when refused
@@ -496,6 +508,110 @@ fn body_names(error_body: &str, field: &str) -> bool {
     candidates.iter().flatten().any(|text| text.contains(field))
 }
 
+/// The names services use for the answer-length limit in an error body.
+const TOKEN_NAMES: [&str; 4] = [
+    "max_tokens",
+    "max_completion_tokens",
+    "max_output_tokens",
+    "maxOutputTokens",
+];
+
+/// The error message in lower case when the refusal is about the VALUE of the answer length (too large), not about an
+/// unknown field.
+fn value_refusal(status: u16, error_body: &str) -> Option<String> {
+    if !matches!(status, 400 | 422) || !TOKEN_NAMES.iter().any(|n| body_names(error_body, n)) {
+        return None;
+    }
+    let v = serde_json::from_str::<Value>(error_body).ok()?;
+    let err = v.get("error");
+    let text = err
+        .and_then(|e| e.get("message"))
+        .and_then(Value::as_str)
+        .or_else(|| err.and_then(Value::as_str))
+        .or_else(|| v.get("message").and_then(Value::as_str))?
+        .to_ascii_lowercase();
+    let words = [
+        "too large",
+        "too high",
+        "too big",
+        "at most",
+        "maximum",
+        "exceed",
+        "range",
+        "less than",
+        "not be greater than",
+        "is greater than",
+        ">",
+        "<=",
+    ];
+    words.iter().any(|w| text.contains(w)).then_some(text)
+}
+
+/// `true` when the refusal is about the size of this one request (the input plus the answer do not fit the context
+/// window): it says nothing about the next request. A note that the allowed maximum "is less than the `context_window`"
+/// of the model is not such a refusal.
+fn about_context(message: &str) -> bool {
+    message
+        .replace('`', "")
+        .replace("is less than the context", "")
+        .contains("context")
+}
+
+/// Numbers below this in a refusal are not an answer length (the lower end of a range, a status, an index).
+const MIN_NAMED_CAP: i64 = 256;
+
+/// The largest answer length a refusal of `sent` tokens allows (`at most 16384`, `64000 > 32000`, `[1, 8192]`): the
+/// largest number of the message below `sent`. Digits inside a word (a model name) do not count. `None` when the message
+/// names none or speaks of the context window.
+fn refused_cap(status: u16, error_body: &str, sent: i64) -> Option<i64> {
+    let text = value_refusal(status, error_body)?;
+    if about_context(&text) {
+        return None;
+    }
+    let b = text.as_bytes();
+    let in_word = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b'/');
+    let digit = |i: usize| b.get(i).is_some_and(u8::is_ascii_digit);
+    let mut best = None;
+    let mut i = 0;
+    while i < b.len() {
+        if !in_word(b[i]) {
+            i += 1;
+            continue;
+        }
+        let end = (i..b.len()).find(|j| !in_word(b[*j])).unwrap_or(b.len());
+        if !b[i..end].iter().any(u8::is_ascii_alphabetic) {
+            // `16,384` is one number, `1,8192` are two
+            let mut stop = end;
+            while b.get(stop) == Some(&b',') && (1..=3).all(|k| digit(stop + k)) && !digit(stop + 4)
+            {
+                stop += 4;
+            }
+            for part in text[i..stop].split(|c: char| !(c.is_ascii_digit() || c == ',')) {
+                let Ok(n) = part.replace(',', "").parse::<i64>() else {
+                    continue;
+                };
+                // `to 8193 (exclusive)`
+                let n = n - i64::from(text[stop..].trim_start().starts_with("(exclusive"));
+                if (MIN_NAMED_CAP..sent).contains(&n) && best.is_none_or(|x| n > x) {
+                    best = Some(n);
+                }
+            }
+            i = stop;
+        } else {
+            i = end;
+        }
+    }
+    best
+}
+
+/// The same request with another value in its token field.
+fn with_token_value(mut req: reqwest::Request, key: &str, value: i64) -> Option<reqwest::Request> {
+    let mut body: Value = serde_json::from_slice(req.body()?.as_bytes()?).ok()?;
+    *body.get_mut(key)? = Value::from(value);
+    *req.body_mut() = Some(serde_json::to_vec(&body).ok()?.into());
+    Some(req)
+}
+
 /// `true` for any 400 / 422: when a thinking parameter was sent, every such refusal gets the one retry without it
 /// (a generic body such as Workers AI's "Invalid input" names no parameter). The caller only asks when a thinking
 /// parameter was sent; a structured-output refusal still reaches the schema ladders afterwards.
@@ -504,7 +620,8 @@ pub fn effort_refused(status: u16, _error_body: &str) -> bool {
 }
 
 /// The next step of the ladder after an HTTP refusal answered before any stream event: only for status 400 or 422
-/// whose error body names the field that was sent; otherwise `None` (the refusal stays the ordinary upstream error).
+/// whose error body names the field that was sent, or calls the value too large under another name of the field;
+/// otherwise `None` (the refusal stays the ordinary upstream error).
 pub fn next_token_limit(
     format: Format,
     sent: &TokenLimit,
@@ -520,14 +637,14 @@ pub fn next_token_limit(
         (Format::Anthropic, None) => "max_tokens",
         (Format::OpenAi | Format::Responses, None) => return None,
     };
-    if !body_names(error_body, field) {
+    if !body_names(error_body, field) && value_refusal(status, error_body).is_none() {
         return None;
     }
     ladder_after(format, sent, stored_max)
 }
 
-/// Called with the step that was accepted after a refusal.
-pub type Remember = Arc<dyn Fn(&TokenLimit) + Send + Sync>;
+/// Called with the step that was accepted after a refusal; `true` when its value is the largest one the refusal named.
+pub type Remember = Arc<dyn Fn(&TokenLimit, bool) + Send + Sync>;
 
 /// The requests of one model call, in ladder order: the first request and, behind it, each fallback that can follow a
 /// refused token field. Built together while the key is decrypted; the reader sends a next one only on such a refusal.
@@ -886,17 +1003,12 @@ impl Handler {
         }
     }
 
-    fn flush(&mut self, out: &mut Vec<Item>) {
-        if let Handler::OpenAi(s) = self {
-            s.flush(out);
-        }
-    }
-
-    fn finish(&mut self) -> Item {
+    /// The body ended without a terminal event.
+    fn body_end(&mut self, out: &mut Vec<Item>) {
         match self {
-            Handler::OpenAi(s) => s.finish(),
-            Handler::Anthropic(s) => s.finish(),
-            Handler::Responses(s) => s.finish(),
+            Handler::OpenAi(s) => s.body_end(out),
+            Handler::Anthropic(s) => out.push(s.finish()),
+            Handler::Responses(s) => out.push(s.finish()),
         }
     }
 }
@@ -966,10 +1078,11 @@ pub async fn stream_chat(
 }
 
 /// Runs a plan: the first request, and after an HTTP 400 / 422 that names the token field it sent (before any stream
-/// event) the next step of the ladder. A marked OpenAI-compatible request that is refused with 400 / 422 for any other
-/// reason is retried once, unmarked (same token step), and a success is remembered (`remember_plain`); a request with a structured output field that is still refused with
-/// 400 / 422 is retried without it (`remember_unformatted`). Several requests,
-/// but one call: the caller counts, times and records it once. Ends with exactly one `Done` or `Fail` on `tx`.
+/// event) the same request with the largest value the refusal names, or else the next step of the ladder. A marked
+/// OpenAI-compatible request that is refused with 400 / 422 for any other reason is retried once, unmarked (same token
+/// step), and a success is remembered (`remember_plain`); a request with a structured output field that is still refused
+/// with 400 / 422 is retried without it (`remember_unformatted`). Several requests, but one call: the caller counts,
+/// times and records it once. Ends with exactly one `Done` or `Fail` on `tx`.
 pub async fn stream_plan(
     client: &reqwest::Client,
     plan: Plan,
@@ -990,7 +1103,17 @@ pub async fn stream_plan(
         remember_uneffort,
         whole,
     } = plan;
-    let args = (client, format, whole, stored_max, t, &tx, &remember);
+    let one_off = AtomicBool::new(false);
+    let args = LadderArgs {
+        client,
+        format,
+        whole,
+        stored_max,
+        t,
+        tx: &tx,
+        remember: &remember,
+        one_off: &one_off,
+    };
     let (mut last, mut at) = match run_ladder(args, steps, 0).await {
         Ok(_) => return,
         Err(r) => r,
@@ -1050,52 +1173,82 @@ pub async fn stream_plan(
     let _ = tx.send(Up::Fail(refusal_error(&last)));
 }
 
-type LadderArgs<'a> = (
-    &'a reqwest::Client,
-    Format,
-    bool,
-    i64,
-    Timeouts,
-    &'a UnboundedSender<Up>,
-    &'a Option<Remember>,
-);
+#[derive(Clone, Copy)]
+struct LadderArgs<'a> {
+    client: &'a reqwest::Client,
+    format: Format,
+    whole: bool,
+    stored_max: i64,
+    t: Timeouts,
+    tx: &'a UnboundedSender<Up>,
+    remember: &'a Option<Remember>,
+    /// A refusal of this call was about its own size, without a number to learn from: the fallback that worked must not
+    /// become the rule for smaller calls
+    one_off: &'a AtomicBool,
+}
 
 /// Runs the steps of a ladder from index `skip`; `Ok(clean)` when a request ran (its result went to the channel;
 /// `clean` = 2xx and finished with `Done`), else the
 /// final refusal (status, body, index of the step).
 async fn run_ladder(
-    (client, format, whole, stored_max, t, tx, remember): LadderArgs<'_>,
+    a: LadderArgs<'_>,
     steps: Vec<(TokenLimit, reqwest::Request)>,
     skip: usize,
 ) -> Result<bool, (Refusal, usize)> {
     let total = steps.len();
-    for (i, (sent, req)) in steps.into_iter().enumerate().skip(skip) {
-        match stream_once(client, req, format, whole, t, tx).await {
-            Attempt::Ran { ok } => {
-                if i > 0 {
-                    if let Some(r) = remember {
-                        r(&sent);
+    for (i, (mut sent, first)) in steps.into_iter().enumerate().skip(skip) {
+        // The value was lowered to the one the refusal named (once per step)
+        let mut capped = false;
+        let mut next = Some(first);
+        while let Some(req) = next.take() {
+            let again = if capped { None } else { req.try_clone() };
+            match stream_once(a.client, req, a.format, a.whole, a.t, a.tx).await {
+                Attempt::Ran { ok } => {
+                    // dropping the limit (Anthropic: the small stored one) after a "too large" is right for this call
+                    // only
+                    let one_off = a.one_off.load(Ordering::Relaxed)
+                        && !capped
+                        && (sent.field == TokenField::Omit || a.format == Format::Anthropic);
+                    if (i > 0 || capped) && !one_off {
+                        if let Some(r) = a.remember {
+                            r(&sent, capped);
+                        }
                     }
+                    return Ok(ok);
                 }
-                return Ok(ok);
-            }
-            Attempt::Refused {
-                status,
-                body,
-                retry_ms,
-            } => {
-                let text = String::from_utf8_lossy(&body);
-                let retry = i + 1 < total
-                    && next_token_limit(format, &sent, status, &text, stored_max).is_some();
-                if !retry {
-                    return Err((
-                        Refusal {
-                            status,
-                            body,
-                            retry_ms,
-                        },
-                        i,
-                    ));
+                Attempt::Refused {
+                    status,
+                    body,
+                    retry_ms,
+                } => {
+                    let text = String::from_utf8_lossy(&body);
+                    if let (Some(req), Some(key)) = (again, sent.field.key()) {
+                        if let Some(n) = refused_cap(status, &text, sent.value) {
+                            next = with_token_value(req, key, n);
+                            if next.is_some() {
+                                sent.value = n;
+                                capped = true;
+                                continue;
+                            }
+                        }
+                    }
+                    if value_refusal(status, &text)
+                        .is_some_and(|m| a.format != Format::Anthropic || about_context(&m))
+                    {
+                        a.one_off.store(true, Ordering::Relaxed);
+                    }
+                    let retry = i + 1 < total
+                        && next_token_limit(a.format, &sent, status, &text, a.stored_max).is_some();
+                    if !retry {
+                        return Err((
+                            Refusal {
+                                status,
+                                body,
+                                retry_ms,
+                            },
+                            i,
+                        ));
+                    }
                 }
             }
         }
@@ -1226,8 +1379,7 @@ async fn stream_once(
             }
         }
         if chunk.is_none() && !matches!(items.last(), Some(Item::Done | Item::Fail(_))) {
-            handler.flush(&mut items);
-            items.push(handler.finish());
+            handler.body_end(&mut items);
         }
         for item in items {
             let up = match item {
@@ -1319,7 +1471,7 @@ fn send_items(
     None
 }
 
-/// A finished, collected answer (verify and memory suggestion).
+/// A collected answer: finished, or what had arrived when the call broke off.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Collected {
     pub text: String,
@@ -1331,6 +1483,36 @@ pub struct Collected {
     pub tokens_cached: Option<i64>,
     /// Input tokens the provider wrote to its prompt cache (when it says so)
     pub tokens_cache_write: Option<i64>,
+    /// Text and reasoning that arrived, as estimated tokens
+    pub received: TokenCount,
+    /// The model was heard (text or reasoning)
+    pub heard: bool,
+}
+
+impl Collected {
+    /// The token figures (input, output) of a call that did not finish: `failed` = its error, `None` when it was stopped.
+    /// The figures the provider named, completed by an estimate when the call reached the model (`sent` = the estimated
+    /// input, see [`crate::limits::broken_off_tokens`]); a call refused before any answer keeps what is known.
+    pub fn broken_off(&self, failed: Option<&UpError>, sent: i64) -> (Option<i64>, Option<i64>) {
+        let reached = self.heard || failed.is_none_or(|e| e.code == UpCode::Timeout);
+        if reached {
+            crate::limits::broken_off_tokens(self.tokens_in, self.tokens_out, sent, self.received)
+        } else {
+            (self.tokens_in, self.tokens_out)
+        }
+    }
+
+    /// The token figures (input, output) of a call that ended without an error: those of the provider. An answer that is
+    /// not complete (cut off, or only reasoning arrived) and has no output figure is estimated like a broken-off one; a
+    /// complete answer without figures stays without them.
+    pub fn finished(&self, sent: i64) -> (Option<i64>, Option<i64>) {
+        let incomplete = self.truncated || (self.heard && self.text.is_empty());
+        if incomplete && self.tokens_out.is_none() {
+            self.broken_off(None, sent)
+        } else {
+            (self.tokens_in, self.tokens_out)
+        }
+    }
 }
 
 /// Aborts a spawned task when dropped.
@@ -1349,13 +1531,26 @@ pub async fn collect_chat(
     t: Timeouts,
     total: Duration,
 ) -> Result<Collected, UpError> {
+    let mut out = Collected::default();
+    collect_chat_into(client, plan, t, total, &mut out).await?;
+    Ok(out)
+}
+
+/// [`collect_chat`] into the caller's `out`: what arrived (above all the token figures) is also there after an error and
+/// after the future was dropped (a stop, a deadline).
+pub async fn collect_chat_into(
+    client: &reqwest::Client,
+    plan: Plan,
+    t: Timeouts,
+    total: Duration,
+    out: &mut Collected,
+) -> Result<(), UpError> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let started = std::time::Instant::now();
     let client = client.clone();
     let reader = tokio::spawn(async move { stream_plan(&client, plan, t, tx).await });
     // Dropping this future (a cancel, a stop, a deadline) drops the in-flight request too
     let _abort_on_drop = AbortOnDrop(reader.abort_handle());
-    let mut out = Collected::default();
     let deadline = tokio::time::sleep(total);
     tokio::pin!(deadline);
     let result = loop {
@@ -1366,11 +1561,16 @@ pub async fn collect_chat(
                     if out.first_byte_ms.is_none() {
                         out.first_byte_ms = Some(ms(started.elapsed()));
                     }
+                    out.heard = true;
+                    out.received.add(&s);
                     out.text.push_str(&s);
                 }
-                // the test call and the memory suggestion wait for the text only
-                Some(Up::Reasoning(_)) => {}
-                Some(Up::Thinking) => {}
+                // the callers wait for the text only; the reasoning is paid for all the same
+                Some(Up::Reasoning(s)) => {
+                    out.heard = true;
+                    out.received.add(&s);
+                }
+                Some(Up::Thinking) => out.heard = true,
                 Some(Up::Usage { input, output }) => {
                     if input.is_some() { out.tokens_in = input; }
                     if output.is_some() { out.tokens_out = output; }
@@ -1385,7 +1585,7 @@ pub async fn collect_chat(
         }
     };
     reader.abort();
-    result.map(|_| out)
+    result
 }
 
 /// Milliseconds of a duration (saturating).
@@ -1801,6 +2001,357 @@ mod tests {
             next_token_limit(a, &big, 422, refused, 4096),
             Some(TokenLimit::max_tokens(4096))
         );
+    }
+
+    #[test]
+    fn the_largest_length_a_refusal_names() {
+        let cap = |msg: &str, sent: i64| {
+            let body = json!({"error": {"message": msg, "param": "max_tokens"}}).to_string();
+            refused_cap(400, &body, sent)
+        };
+        for (msg, sent, want) in [
+            ("max_tokens is too large: 20000. This model supports at most 16384 completion tokens, whereas you provided 20000.", 20000, Some(16384)),
+            ("max_tokens: 64000 > 32000, which is the maximum allowed number of output tokens for demo-8-1000", 64000, Some(32000)),
+            ("Invalid max_tokens value, the valid range of max_tokens is [1, 8192]", 20000, Some(8192)),
+            ("the valid range is [1,8192]", 20000, Some(8192)),
+            ("the supported range is 1-8192", 20000, Some(8192)),
+            ("maximum is 16,384.", 20000, Some(16384)),
+            ("`max_tokens` must be less than or equal to `16384`, the maximum value for `max_tokens` is less than the `context_window` for this model", 20000, Some(16384)),
+            ("max_tokens=20000 cannot be greater than 8192", 20000, Some(8192)),
+            ("the supported range is from 1 (inclusive) to 8193 (exclusive)", 20000, Some(8192)),
+            // no number to use: none, only small ones, only the digits of a model name, only the value sent
+            ("max_tokens: too large", 20000, None),
+            ("must be in the range 1 to 128", 20000, None),
+            ("too large for demo-4-1106-preview", 20000, None),
+            ("20000 is too large", 20000, None),
+            // not about the value, or about this one request
+            ("Unsupported parameter: 'max_tokens' is not supported with this model since 2048.", 20000, None),
+            ("input length and `max_tokens` exceed context limit: 190000 + 20000 > 200000 of 15000", 20000, None),
+            ("max_tokens is too large: 20000. The context_window of this model is 8192 tokens", 20000, None),
+            ("max_tokens must be greater than 1024", 20000, None),
+        ] {
+            assert_eq!(cap(msg, sent), want, "{msg}");
+        }
+        // only a 400 / 422 that names the limit
+        let body = r#"{"error":{"message":"max_tokens: 20000 > 8192"}}"#;
+        assert_eq!(refused_cap(422, body, 20000), Some(8192));
+        assert_eq!(refused_cap(429, body, 20000), None);
+        assert_eq!(
+            refused_cap(
+                400,
+                r#"{"error":{"message":"at most 8192 messages"}}"#,
+                20000
+            ),
+            None
+        );
+        assert_eq!(refused_cap(400, "max_tokens at most 8192", 20000), None);
+    }
+
+    #[test]
+    fn a_learned_cap_clamps_every_format_but_not_an_unlimited_call() {
+        let memo = |field| {
+            Some(TokenMemo {
+                field,
+                cap: Some(8192),
+            })
+        };
+        for (f, field) in [
+            (Format::OpenAi, TokenField::MaxTokens),
+            (Format::OpenAi, TokenField::MaxCompletionTokens),
+            (Format::Responses, TokenField::MaxOutputTokens),
+            (Format::Anthropic, TokenField::MaxTokens),
+        ] {
+            for (want, value) in [(20000, 8192), (3000, 3000)] {
+                assert_eq!(
+                    first_token_limit(f, want, 8192, memo(field)),
+                    TokenLimit { field, value }
+                );
+            }
+        }
+        let u = crate::limits::UNLIMITED_TOKENS;
+        assert_eq!(
+            first_token_limit(Format::OpenAi, u, 8192, memo(TokenField::MaxTokens)),
+            TokenLimit::omit()
+        );
+    }
+
+    /// A stub server that answers a chat request with `refuse(body)` as a 400, else with a short answer.
+    async fn length_stub(refuse: fn(&Value) -> Option<String>) -> (String, Seen) {
+        use axum::{body::Bytes, http::StatusCode, response::IntoResponse, Router};
+        let seen: Seen = Default::default();
+        let log = seen.clone();
+        let app = Router::new().fallback(move |body: Bytes| {
+            let log = log.clone();
+            async move {
+                let v: Value = serde_json::from_slice(&body).expect("json");
+                let answer = refuse(&v);
+                log.lock().expect("log").push(v);
+                match answer {
+                    Some(m) => (
+                        StatusCode::BAD_REQUEST,
+                        json!({"error": {"message": m}}).to_string(),
+                    )
+                        .into_response(),
+                    None => (
+                        [("content-type", "text/event-stream")],
+                        sse_of(&[json!({"content": "ok"})]),
+                    )
+                        .into_response(),
+                }
+            }
+        });
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = l.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(l, app).await;
+        });
+        (format!("http://{addr}/v1"), seen)
+    }
+
+    /// Runs one call of `want` tokens; the limits that were sent and what was remembered.
+    async fn length_call(
+        refuse: fn(&Value) -> Option<String>,
+        want: i64,
+    ) -> (Vec<Value>, Vec<(TokenLimit, bool)>) {
+        let (base, seen) = length_stub(refuse).await;
+        let client = provider_client(None, &Timeouts::default()).expect("client");
+        let learned: Arc<std::sync::Mutex<Vec<(TokenLimit, bool)>>> = Default::default();
+        let log = learned.clone();
+        let remember: Remember = Arc::new(move |s, capped| {
+            log.lock().expect("log").push((*s, capped));
+        });
+        let turns = one_turn("TASK now");
+        let plan = build_plan(
+            &openai_target(&base),
+            &client,
+            &spec(&turns, None, false),
+            TokenLimit::max_tokens(want),
+            8192,
+            Some(remember),
+            false,
+            None,
+            false,
+            None,
+            false,
+            None,
+        )
+        .expect("plan");
+        let ups = run(plan).await;
+        assert!(matches!(ups.last(), Some(Up::Done)), "{ups:?}");
+        let sent = seen
+            .lock()
+            .expect("seen")
+            .iter()
+            .map(|b| {
+                let mut m = b.as_object().expect("object").clone();
+                m.retain(|k, _| k.starts_with("max_"));
+                Value::Object(m)
+            })
+            .collect();
+        let learned = learned.lock().expect("log").clone();
+        (sent, learned)
+    }
+
+    #[tokio::test]
+    async fn a_refused_length_is_sent_again_with_the_value_the_refusal_names() {
+        // the same field, once
+        let (sent, learned) = length_call(
+            |b| {
+                let n = b.get("max_tokens")?.as_i64()?;
+                (n > 16384).then(|| format!("max_tokens is too large: {n}. At most 16384 allowed."))
+            },
+            20000,
+        )
+        .await;
+        assert_eq!(
+            sent,
+            [json!({"max_tokens": 20000}), json!({"max_tokens": 16384})]
+        );
+        assert_eq!(learned, [(TokenLimit::max_tokens(16384), true)]);
+        // another field name AND a cap: both are learned
+        let (sent, learned) = length_call(
+            |b| {
+                if b.get("max_tokens").is_some() {
+                    return Some(
+                        "Unsupported parameter: 'max_tokens'. Use 'max_completion_tokens' instead."
+                            .into(),
+                    );
+                }
+                let n = b.get("max_completion_tokens")?.as_i64()?;
+                (n > 8192).then(|| format!("max_tokens: {n} > 8192"))
+            },
+            20000,
+        )
+        .await;
+        assert_eq!(
+            sent,
+            [
+                json!({"max_tokens": 20000}),
+                json!({"max_completion_tokens": 20000}),
+                json!({"max_completion_tokens": 8192})
+            ]
+        );
+        let mct = TokenLimit {
+            field: TokenField::MaxCompletionTokens,
+            value: 8192,
+        };
+        assert_eq!(learned, [(mct, true)]);
+    }
+
+    #[tokio::test]
+    async fn a_too_large_length_without_a_number_never_switches_the_limit_off_for_good() {
+        // refused by value under the one name, whatever field was sent
+        let (sent, learned) = length_call(
+            |b| {
+                ["max_tokens", "max_completion_tokens"]
+                    .iter()
+                    .any(|k| b.get(*k).is_some())
+                    .then(|| "max_tokens: too large".to_string())
+            },
+            20000,
+        )
+        .await;
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent[2], json!({}), "this call still gets its answer");
+        assert!(learned.is_empty(), "{learned:?}");
+        // fields the service does not know at all are remembered as before
+        let (sent, learned) = length_call(
+            |b| {
+                ["max_tokens", "max_completion_tokens"]
+                    .iter()
+                    .find(|k| b.get(**k).is_some())
+                    .map(|k| format!("Unsupported parameter: '{k}'"))
+            },
+            20000,
+        )
+        .await;
+        assert_eq!(sent.len(), 3);
+        assert_eq!(learned.len(), 1);
+        assert_eq!(learned[0].0.field, TokenField::Omit);
+    }
+
+    /// A server that sends `answer` as it is and then closes the connection.
+    async fn cut_stub(answer: &'static str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = l.local_addr().expect("addr");
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                let mut buf = [0u8; 16 * 1024];
+                let _ = s.read(&mut buf).await;
+                let _ = s.write_all(answer.as_bytes()).await;
+                let _ = s.shutdown().await;
+            }
+        });
+        format!("http://{addr}/v1")
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_breaks_in_the_body_is_a_network_error() {
+        // a whole answer shorter than its content-length
+        let base = cut_stub(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 500\r\n\r\n{\"choices\":[",
+        )
+        .await;
+        let client = provider_client(None, &Timeouts::default()).expect("client");
+        let turns = one_turn("TASK now");
+        let mut sp = spec(&turns, None, false);
+        sp.whole = true;
+        let plan = build_plan(
+            &openai_target(&base),
+            &client,
+            &sp,
+            TokenLimit::omit(),
+            8192,
+            None,
+            false,
+            None,
+            false,
+            None,
+            false,
+            None,
+        )
+        .expect("plan");
+        let ups = run(plan).await;
+        assert_eq!(
+            ups,
+            [Up::Fail(UpError::new(UpCode::Connect, Some(200)))],
+            "never an unreadable answer"
+        );
+        // a chunked stream cut after its first text: the text arrived, then the network error
+        let base = cut_stub(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n32\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"Half\"}}]}\n\n\r\n",
+        )
+        .await;
+        let (_c, plan) = plan_for(&base).await;
+        let ups = run(plan).await;
+        assert_eq!(
+            ups,
+            [
+                Up::Text("Half".into()),
+                Up::Fail(UpError::new(UpCode::Connect, Some(200)))
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_figures_of_a_broken_call_survive_an_error_and_a_drop() {
+        let start = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":70}}\n\ndata: {\"choices\":[{\"delta\":{\"reasoning\":\"made-up\",\"content\":\"Half\"}}]}\n\n";
+        let client = provider_client(None, &Timeouts::default()).expect("client");
+        let base = fixed_stub(format!(
+            "{start}data: {{\"error\":{{\"message\":\"m\"}}}}\n\n"
+        ))
+        .await;
+        let (_c, plan) = plan_for(&base).await;
+        let mut got = Collected::default();
+        let e = collect_chat_into(
+            &client,
+            plan,
+            Timeouts::default(),
+            Duration::from_secs(10),
+            &mut got,
+        )
+        .await
+        .expect_err("broken");
+        assert_eq!((got.tokens_in, got.text.as_str()), (Some(70), "Half"));
+        assert_eq!(got.broken_off(Some(&e), 500), (Some(70), Some(3)));
+        // nothing was heard: a refusal costs nothing, a stop or a time limit does
+        let none = Collected::default();
+        let refused = UpError::new(UpCode::Overloaded, Some(503));
+        let late = UpError::new(UpCode::Timeout, None);
+        assert_eq!(none.broken_off(Some(&refused), 500), (None, None));
+        assert_eq!(none.broken_off(Some(&late), 500), (Some(500), None));
+        assert_eq!(none.broken_off(None, 500), (Some(500), None));
+    }
+
+    #[test]
+    fn an_incomplete_answer_without_figures_is_estimated() {
+        let mut c = Collected {
+            text: "Half".into(),
+            heard: true,
+            ..Collected::default()
+        };
+        c.received.add("Half");
+        // complete: nothing is made up
+        assert_eq!(c.finished(500), (None, None));
+        c.truncated = true;
+        assert_eq!(c.finished(500), (Some(500), Some(1)));
+        // the figures of the provider win
+        c.tokens_in = Some(70);
+        c.tokens_out = Some(9);
+        assert_eq!(c.finished(500), (Some(70), Some(9)));
+        // the body ended while the model was still thinking
+        let mut r = Collected {
+            heard: true,
+            ..Collected::default()
+        };
+        r.received.add("made-up idea");
+        assert_eq!(r.finished(500), (Some(500), Some(3)));
+        assert_eq!(Collected::default().finished(500), (None, None));
     }
 
     #[test]

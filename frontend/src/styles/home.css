@@ -2,13 +2,8 @@
    Colours come only from the tokens in main.css, so light and dark themes both work.
    Look: soft blocks on the sheet, rows split by hairlines inside a block, soft hover fills, small tags (see main.css). */
 
-/* Moved from main.css (W0 of v1.0): the .home-grid part of its 880px rule */
-@media (max-width: 880px) {
-  .home-grid { grid-template-columns: minmax(0, 1fr); }
-}
-
 .home-grid { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 16px; align-items: start; }
-.home-main, .home-side { display: grid; gap: 16px; align-content: start; min-width: 0; }
+.home-main, .home-side { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-content: start; min-width: 0; }
 /* The columns space their blocks with `gap`; drop the shared stacking margins */
 .home-grid .panel + .panel { margin-top: 0; }
 .home-grid .resume { margin-bottom: 0; }
@@ -23,6 +18,11 @@
 .home-resume .rs-text { position: relative; flex: 1 1 18em; min-width: 0; }
 .home-resume h2 { font-size: 15px; font-weight: 600; margin: 0; }
 .home-resume .rs-meta { margin: 0; font-size: 13.5px; color: var(--ink2); overflow-wrap: anywhere; }
+/* The bank and how far it is: the name is cut with an ellipsis, the count stays */
+.home-resume .rs-bank { display: flex; gap: 0 6px; font-size: 13px; }
+.home-resume .rs-bank-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.home-resume .rs-bank-n { flex: none; white-space: nowrap; }
+.home-resume .rs-bank-n::before { content: "· "; }
 .home-resume .rs-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; }
 .home-resume .rs-where { font-size: 12.5px; color: var(--ink3); }
 .home-resume .rs-acts { display: flex; gap: 4px; flex: none; }
@@ -42,6 +42,8 @@
 /* v1.1 GB-3: the AI button and the switch share the right side of the header; at 360 px and below the header wraps (title on
    line 1, button and switch on line 2) */
 .home-setup-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 10px; min-width: 0; }
+/* the narrowest phones: both still fit one line */
+@media (max-width: 340px) { .home-setup-tools { column-gap: 4px; } }
 .home-gen-slot { display: inline-flex; }
 .home-gen-slot:empty { display: none; }
 .home-setup-head + .mseg-hint { margin: -8px 0 16px; }
@@ -68,7 +70,7 @@
 }
 .mseg:has(input:checked) .mseg-n { background: var(--fill); }
 .mseg:has(input:focus-visible) { outline: 2px solid var(--print); outline-offset: 2px; }
-.mseg.off { opacity: .5; cursor: not-allowed; }
+.mseg.off { opacity: .65; cursor: not-allowed; }
 .mseg-hint { margin: 6px 0 0; font-size: 13px; color: var(--ink3); }
 
 /* ---------- Banks and sheets ---------- */
@@ -83,7 +85,7 @@
 .home-bank { border: 1px solid var(--line-soft); border-radius: 8px; overflow: hidden; }
 .home-bank + .home-bank { margin-top: 8px; }
 .home-bankrow, .home-sheetrow { display: flex; align-items: center; gap: 10px; cursor: pointer; }
-.home-bankrow input, .home-sheetrow input { accent-color: var(--print); flex: none; margin: 0; }
+.home-bankrow input, .home-sheetrow input { flex: none; margin: 0; }
 .home-bankrow { padding: 9px 8px 9px 12px; min-height: 44px; }
 .home-bankhead { display: flex; align-items: center; padding-right: 6px; transition: background-color .12s ease; }
 .home-bankhead .home-bankrow { flex: 1; min-width: 0; }
@@ -129,10 +131,7 @@
 .home-sheetrow { position: relative; min-height: 38px; padding: 6px 14px 6px 38px; transition: background-color .12s ease; }
 /* Hairlines between sheets start at the sheet column, like a nested list */
 .home-sheetrow + .home-sheetrow::before { content: ""; position: absolute; left: 38px; right: 0; top: 0; border-top: 1px solid var(--line-soft); }
-@media (hover: hover) { .home-sheetrow:not(.off):hover { background-color: var(--hover); } }
-.home-sheetrow.off { cursor: not-allowed; }
-.home-sheetrow.off input, .home-sheetrow.off .name { opacity: .55; }
-.home-pick .chipnum { flex: none; }
+@media (hover: hover) { .home-sheetrow:hover { background-color: var(--hover); } }
 
 /* ---------- Empty state (no banks / no questions): a quiet callout with the way to the banks page ---------- */
 .home-setup .emptybank { padding: 16px; border-radius: 8px; background: var(--fill); }
@@ -166,16 +165,23 @@
 .home-go-btns .btn.home-go-exam:active:not(:disabled) { background: var(--go-exam-active); border-color: var(--go-exam-active); }
 .home-go-btns .btn.home-go-practice:active:not(:disabled) { background: var(--go-practice-active); border-color: var(--go-practice-active); }
 .home-go-btns .btn.home-go-exam:focus-visible, .home-go-btns .btn.home-go-practice:focus-visible { outline: 2px solid var(--print); outline-offset: 2px; }
-.home-scope { flex: 1 1 10em; min-width: 0; font-size: 14px; font-weight: 400; color: var(--ink2); }
+.home-scoperow { flex: 1 1 10em; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.home-scope { min-width: 0; font-size: 14px; font-weight: 400; color: var(--ink2); }
+/* Why something cannot start is one readable line above the buttons, never a narrow column beside them */
+.home-scoperow:has(> :is(.home-scope-warn, .home-scope-line)) { flex: 1 0 100%; order: -1; }
+/* "Same as last time": quiet, on the line that says nothing is ticked yet; the bank's name where there is room for it */
+.btn.home-again { position: relative; flex: 0 1 auto; min-width: 0; min-height: 28px; padding: 0 8px; font-size: 13px; font-weight: 500; color: var(--print); white-space: nowrap; }
+.btn.home-again[hidden] { display: none; }
+.home-again-of { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ink3); font-weight: 400; }
 /* Count and shuffle sit in the bar, next to the scope text */
 .home-go-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; flex: none; font-size: 14px; color: var(--ink2); }
 .home-count, .home-shuffle { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; cursor: pointer; }
 .home-count input { width: 64px; min-height: 38px; padding: 2px 8px; font: 500 15px var(--num), var(--en); }
 @media (hover: hover) { .home-count input:hover:not(:focus):not(:disabled) { border-color: var(--ink3); } }
-.home-shuffle input { margin: 0; accent-color: var(--print); }
+.home-shuffle input { margin: 0; }
 /* v1.1 TL-1: the exam time limit: a tick box, a number field of the count field's size, the unit */
 .home-limit { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; cursor: pointer; }
-.home-limit input[type="checkbox"] { margin: 0; accent-color: var(--print); }
+.home-limit input[type="checkbox"] { margin: 0; }
 .home-limit .home-limit-field { width: 64px; min-height: 38px; padding: 2px 8px; font: 500 15px var(--num), var(--en); cursor: text; }
 @media (hover: hover) { .home-limit .home-limit-field:hover:not(:focus):not(:disabled) { border-color: var(--ink3); } }
 .home-limit-err { flex: 1 0 100%; margin: 0; font-size: 13px; color: var(--danger); }
@@ -187,8 +193,6 @@
 
 /* ---------- Latest exam ---------- */
 .home-latest .stat { flex-wrap: wrap; }
-
-/* ---------- Overview: soft tiles ---------- */
 
 /* ---------- Narrower content areas ---------- */
 /* One column once the page is too narrow for two */
@@ -204,16 +208,20 @@
   .home-go-btns { order: 2; width: 100%; }
   .home-go-btns .btn.big { min-width: 0; padding-inline: 12px; }
   .home-scope { font-size: 13px; line-height: 1.35; }
-  /* v1.1: the options may shrink and wrap (the time limit is a line of its own), never wider than the screen */
-  .home-go-opts { flex: 1 1 auto; min-width: 0; gap: 4px 10px; font-size: 13px; }
+  .home-scoperow { flex: 1 0 100%; }
+  .home-again-of { display: none; }
+  /* count, shuffle and the time limit on one line; ticked, the time limit gets a line of its own with its field. The line wraps
+     where a language or a small screen has no room; never wider than the screen */
+  .home-go-opts { flex: 1 1 auto; min-width: 0; gap: 4px 12px; font-size: 13px; }
   .home-count, .home-shuffle, .home-limit { gap: 6px; }
   .home-count input, .home-limit .home-limit-field { width: 52px; padding-inline: 6px; }
-  /* line 1: count + shuffle; line 2: the time limit */
-  .home-limit { flex: 0 0 100%; }
+  .home-limit:has(> input:checked) { flex: 0 0 100%; }
+  .home-limit:not(:has(> input:checked)) > :is(.home-limit-field, .home-limit-unit) { display: none; }
 }
 /* Touch screens: small controls stay small to look at, but an invisible margin (or the row) makes them ~44px to tap */
 @media (pointer: coarse), (max-width: 480px) {
   .home-pickacts .btn.quiet { min-height: 28px; }
+  .home-again::after { content: ""; position: absolute; inset: -9px -3px; }
   /* -9px: the ::after is placed from the padding box, inside the 1px border (28 - 2 + 18 = 44px) */
   .home-pickacts .btn.quiet::after { content: ""; position: absolute; inset: -9px -3px; }
   /* the segments sit 2px apart, so their tap areas only grow up and down */
@@ -334,9 +342,10 @@
   .home-go { flex-wrap: wrap; gap: 6px 8px; padding-top: 6px; padding-bottom: calc(6px + env(safe-area-inset-bottom)); }
   .home-go-btns { gap: 6px; grid-auto-columns: minmax(0, 1fr); }
   .home-go-btns .btn.big { min-width: 0; padding-inline: 10px; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .home-scope { flex: 1 1 0; min-width: 0; font-size: 13px; line-height: 1.3; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .home-scoperow { flex: 1 1 0; }
+  .home-scope { font-size: 13px; line-height: 1.3; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   /* v3.5: the text that says why a Start button is grey is never cut: a line of its own above the buttons */
-  .home-scope:is(.home-scope-warn, .home-scope-line) { flex: 1 0 100%; order: -1; white-space: normal; }
+  .home-scope:is(.home-scope-warn, .home-scope-line) { white-space: normal; }
   .home-go-opts { flex-wrap: nowrap; gap: 4px 8px; font-size: 13px; }
   .home-count, .home-shuffle, .home-limit { gap: 6px; }
   .home-count input, .home-limit .home-limit-field { width: 52px; padding-inline: 6px; font-size: 14px; }
@@ -389,10 +398,10 @@ html[data-hand] :is(.home-go-exam, .home-go-practice) { display: inline-flex; al
 .home-catfold:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 .home-catfold .ico { width: 18px; height: 18px; transition: transform .15s ease; }
 .home-catfold[aria-expanded="false"] .ico { transform: rotate(-90deg); }
-.home-catbox { accent-color: var(--print); flex: none; margin: 0; width: 20px; height: 20px; cursor: pointer; }
+.home-catbox { flex: none; margin: 0; width: 20px; height: 20px; cursor: pointer; }
 .home-catlabel { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
 .home-catname { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; overflow-wrap: anywhere; }
-.home-catcount { flex: none; font-size: 12.5px; color: inherit; opacity: .85; white-space: nowrap; }
+.home-catcount { flex: none; font-size: 12.5px; color: inherit; white-space: nowrap; }
 .home-catbody { position: relative; padding: 10px 10px 10px 26px; }
 .home-catbody[hidden] { display: none; }
 /* The rail and one short branch to each bank card */

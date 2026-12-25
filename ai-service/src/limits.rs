@@ -375,10 +375,45 @@ pub fn tokens_to_chars(tokens: i64) -> i64 {
 }
 
 /// Estimated tokens of a text: ASCII characters 1/4 token each, every other character 3/2 token, rounded up. Used only
-/// where the service has to enforce a token setting itself (the memory length).
+/// where the service has to enforce a token setting itself (the memory length) or a call ended before the provider named
+/// its figures ([`broken_off_tokens`]).
 pub fn estimate_tokens(s: &str) -> i64 {
-    let quarters: i64 = s.chars().map(|c| if c.is_ascii() { 1 } else { 6 }).sum();
-    (quarters + 3) / 4
+    let mut n = TokenCount::default();
+    n.add(s);
+    n.tokens()
+}
+
+/// [`estimate_tokens`] of a text that arrives in pieces (kept in quarter tokens, so the pieces round only once).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TokenCount(i64);
+
+impl TokenCount {
+    pub fn add(&mut self, s: &str) {
+        let quarters: i64 = s.chars().map(|c| if c.is_ascii() { 1 } else { 6 }).sum();
+        self.0 = self.0.saturating_add(quarters);
+    }
+
+    pub fn tokens(&self) -> i64 {
+        self.0.saturating_add(3) / 4
+    }
+}
+
+/// The token figures (input, output) of a call that reached the model but was broken off (Stop, a time limit, a broken
+/// stream): most services name the figures only at the end of an answer, yet such a call is paid for, so the daily
+/// budget and the usage page get an estimate for what is missing. Figures of the provider win, except an output figure
+/// below what really arrived (some services send a small first figure).
+pub fn broken_off_tokens(
+    input: Option<i64>,
+    output: Option<i64>,
+    sent: i64,
+    received: TokenCount,
+) -> (Option<i64>, Option<i64>) {
+    let input = input.filter(|n| *n > 0).or(Some(sent));
+    let output = match received.tokens() {
+        0 => output,
+        n => Some(output.unwrap_or(0).max(n)),
+    };
+    (input, output)
 }
 
 /// The longest prefix of `s` whose [`estimate_tokens`] is at most `max`.
@@ -410,10 +445,10 @@ pub const MAX_BODY: usize = 128 * 1024;
 /// A hint is cut after this many characters (the guard enforces it; the run ends as `done`, truncated).
 pub const HINT_MAX_CHARS: usize = 6_000;
 /// Characters of items one wrong answer may add to a summary prompt (v1.3: the budget is this times `summaryMaxItems`).
-pub const SUMMARY_CHARS_PER_ITEM: usize = 750;
-/// The summary prompt budget at the largest `summaryMaxItems` (70) rounded up: a ceiling for callers that have no
+pub const SUMMARY_CHARS_PER_ITEM: usize = 1_000;
+/// The summary prompt budget at the largest `summaryMaxItems` (70): a ceiling for callers that have no
 /// [`Limits`] at hand. Prefer [`Limits::summary_prompt_chars`].
-pub const SUMMARY_PROMPT_CHARS: usize = 60_000;
+pub const SUMMARY_PROMPT_CHARS: usize = 70_000;
 
 impl Default for Limits {
     fn default() -> Self {
@@ -581,7 +616,7 @@ impl Limits {
         }
     }
 
-    /// A summary prompt never carries more than this many characters of items: `750 * summaryMaxItems`.
+    /// A summary prompt never carries more than this many characters of items: `1000 * summaryMaxItems`.
     pub fn summary_prompt_chars(&self) -> usize {
         SUMMARY_CHARS_PER_ITEM.saturating_mul(Limits::usize_of(self.summary_max_items))
     }
@@ -1024,11 +1059,11 @@ mod tests {
     #[test]
     fn the_summary_prompt_budget_follows_the_item_limit() {
         let l = Limits::default();
-        assert_eq!(l.summary_prompt_chars(), 30_000);
+        assert_eq!(l.summary_prompt_chars(), 40_000);
         let n = l
             .apply_update(&obj(json!({"summaryMaxItems": 70})))
             .expect("ok");
-        assert_eq!(n.summary_prompt_chars(), 52_500);
+        assert_eq!(n.summary_prompt_chars(), 70_000);
         assert!(n.summary_prompt_chars() <= SUMMARY_PROMPT_CHARS);
     }
 

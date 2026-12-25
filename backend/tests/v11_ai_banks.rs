@@ -3207,7 +3207,7 @@ fn sheet_count(c: &Connection, bank: i64, sheet: &str) -> i64 {
 }
 
 #[tokio::test]
-async fn deleting_sheets_removes_their_questions_and_answers_like_bank_delete() {
+async fn deleting_sheets_removes_their_questions_and_keeps_the_study_data_unless_asked() {
     let a = app();
     let l = library(&a);
     let c = raw(&a.db);
@@ -3225,13 +3225,13 @@ async fn deleting_sheets_removes_their_questions_and_answers_like_bank_delete() 
         33,
         "the other sheet is untouched"
     );
-    // wrong-answer statistics of the deleted questions are gone for everyone, the others stay
+    // like a bank deletion without its records: the statistics stay (importing the sheet again brings them back)
     assert_eq!(
         count(
             &c,
             "SELECT COUNT(*) FROM user_stats WHERE question_id IN ('kn1','kn2')"
         ),
-        0
+        2
     );
     assert_eq!(
         count(

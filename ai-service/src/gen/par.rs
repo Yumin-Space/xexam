@@ -8,7 +8,7 @@
 //! the model's cache minimum goes out without cache markers (and without the alone-first wait).
 use crate::gen::run::{attempt_line, Next, Run};
 use crate::gen::runner::{
-    log_failed_slots, random_bytes, CallOpts, CallResult, Ctx, Stop, StopWhy,
+    log_failed_slots, random_bytes, CallOpts, CallResult, Ctx, Halt, Stop, StopWhy,
 };
 use crate::pace::{PaceCfg, Window};
 use futures_util::stream::{FuturesUnordered, StreamExt};
@@ -119,14 +119,99 @@ pub async fn drive(
 ) -> Result<(), Stop> {
     let mut flying: FuturesUnordered<Flight<'_>> = FuturesUnordered::new();
     let r = drive_inner(ctx, par, run, step_for, &mut flying).await;
-    if matches!(r, Err(Stop::Cancelled(_)) | Err(Stop::Shutdown)) {
-        // the calls still in flight see the same signal and write their stopped rows
+    let Err(mut stop) = r else {
+        return Ok(());
+    };
+    let jobs = &ctx.app.0.jobs;
+    if stop == Stop::Fail("ai.gen.providerDaily") && run.allows_partial() {
+        // the calls sent before the quota was empty may still answer, and their questions count for a partial bank
+        jobs.halt(ctx.task, Halt::NoNew);
+        while let Some((batch, result)) = flying.next().await {
+            let r = match result {
+                Ok(c) => absorb(ctx, par, run, &batch, c),
+                Err(Stop::Fail(_)) => Ok(()),
+                Err(e) => Err(e),
+            };
+            if let Err(e) = r {
+                stop = e;
+                break;
+            }
+        }
+    }
+    if !flying.is_empty() {
+        if matches!(stop, Stop::Fail(_)) {
+            jobs.halt(ctx.task, Halt::Now);
+        }
+        // the calls still in flight see the stop and write their own rows; one that had just ended is written here
         let _ = tokio::time::timeout(Duration::from_secs(3), async {
-            while flying.next().await.is_some() {}
+            while let Some((_, result)) = flying.next().await {
+                if stop == Stop::Cancelled(StopWhy::Purged) {
+                    continue;
+                }
+                if let Ok(CallResult::Answer { row, .. } | CallResult::Error { row, .. }) = result {
+                    ctx.write_call(&row, None, None);
+                }
+            }
         })
         .await;
     }
-    r
+    jobs.halt(ctx.task, Halt::Off);
+    Err(stop)
+}
+
+/// Feeds the result of one call to the run and writes its row.
+fn absorb(
+    ctx: &Ctx,
+    par: &Par<'_>,
+    run: &mut Run,
+    batch: &[usize],
+    result: CallResult,
+) -> Result<(), Stop> {
+    let ok = match result {
+        CallResult::Answer {
+            text,
+            truncated,
+            mut row,
+        } => {
+            let before = run.per_call();
+            let was: Vec<bool> = batch.iter().map(|&i| run.is_filled(i)).collect();
+            let report = run.on_answer(batch, &text, truncated);
+            if par.cap_batches && run.per_call() < before {
+                ctx.app.0.note_gen_per_call(&ctx.route.key, run.per_call());
+            }
+            row.accepted = i64::try_from(report.accepted).unwrap_or(0);
+            log_failed_slots(ctx.task, run.calls(), &report);
+            let made = i64::try_from(run.made()).unwrap_or(0);
+            let items: Vec<(i64, String)> = if par.items {
+                batch
+                    .iter()
+                    .zip(&was)
+                    .filter(|(_, w)| !**w)
+                    .filter_map(|(&i, _)| {
+                        let q = run.question_of(i)?;
+                        let no = run.plan().slots.get(i)?.no;
+                        Some((
+                            i64::try_from(no).unwrap_or(0),
+                            crate::gen::assemble::item_json(q).to_string(),
+                        ))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            ctx.write_call_items(&row, Some(made), Some("writing"), &items)
+        }
+        CallResult::Error { code, row, .. } => {
+            run.on_provider_error(batch, code.code());
+            let made = i64::try_from(run.made()).unwrap_or(0);
+            ctx.write_call(&row, Some(made), Some("writing"))
+        }
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(Stop::Cancelled(StopWhy::Purged))
+    }
 }
 
 async fn drive_inner<'a>(
@@ -138,7 +223,6 @@ async fn drive_inner<'a>(
 ) -> Result<(), Stop> {
     let app = &ctx.app;
     let mut finished = 0usize;
-    let mut fp: Option<String> = None;
     loop {
         ctx.check()?;
         // fill the places
@@ -175,15 +259,12 @@ async fn drive_inner<'a>(
             if par.cap_batches {
                 let call_chars =
                     crate::limits::Limits::usize_of(crate::limits::tokens_to_chars(default_want));
-                {
-                    let ceiling = app.token_ceiling(&ctx.route, default_want);
-                    let mut n = crate::gen::plan::per_call(call_chars, ceiling);
-                    if let Some(m) = app.0.gen_per_call_cap(&ctx.route.key) {
-                        n = n.min(m);
-                    }
-                    run.cap_per_call(n);
-                    fp = Some(ctx.route.key.clone());
+                let ceiling = app.token_ceiling(&ctx.route, default_want);
+                let mut n = crate::gen::plan::per_call(call_chars, ceiling);
+                if let Some(m) = app.0.gen_per_call_cap(&ctx.route.key) {
+                    n = n.min(m);
                 }
+                run.cap_per_call(n);
             }
             let batch = match run.next() {
                 Next::Finish => break,
@@ -234,52 +315,7 @@ async fn drive_inner<'a>(
             return Ok(());
         };
         finished += 1;
-        match result? {
-            CallResult::Answer {
-                text,
-                truncated,
-                mut row,
-            } => {
-                let before = run.per_call();
-                let was: Vec<bool> = batch.iter().map(|&i| run.is_filled(i)).collect();
-                let report = run.on_answer(&batch, &text, truncated);
-                if let Some(fp) = &fp {
-                    if run.per_call() < before {
-                        app.0.note_gen_per_call(fp, run.per_call());
-                    }
-                }
-                row.accepted = i64::try_from(report.accepted).unwrap_or(0);
-                log_failed_slots(ctx.task, run.calls(), &report);
-                let made = i64::try_from(run.made()).unwrap_or(0);
-                let items: Vec<(i64, String)> = if par.items {
-                    batch
-                        .iter()
-                        .zip(&was)
-                        .filter(|(_, w)| !**w)
-                        .filter_map(|(&i, _)| {
-                            let q = run.question_of(i)?;
-                            let no = run.plan().slots.get(i)?.no;
-                            Some((
-                                i64::try_from(no).unwrap_or(0),
-                                crate::gen::assemble::item_json(q).to_string(),
-                            ))
-                        })
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                if !ctx.write_call_items(&row, Some(made), Some("writing"), &items) {
-                    return Err(Stop::Cancelled(StopWhy::Purged));
-                }
-            }
-            CallResult::Error { code, row, .. } => {
-                run.on_provider_error(&batch, code.code());
-                let made = i64::try_from(run.made()).unwrap_or(0);
-                if !ctx.write_call(&row, Some(made), Some("writing")) {
-                    return Err(Stop::Cancelled(StopWhy::Purged));
-                }
-            }
-        }
+        absorb(ctx, par, run, &batch, result?)?;
     }
 }
 

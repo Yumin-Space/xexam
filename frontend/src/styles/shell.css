@@ -46,7 +46,7 @@
      positioned over anything else); the name is in the tip a tap shows. The badge's hung "+" gets its room on the right. */
   .acct-name { display: none; }
   .acct-btn { gap: 4px; padding-inline: 6px; min-width: 44px; justify-content: center; }
-  .acct-btn .ai-badge { margin-left: 0; margin-right: 2px; }
+  .acct-btn .ai-badge { margin-left: 2px; margin-right: 2px; }
   /* The badge's tip wrapper never shrinks under the badge's own width (a shrunk wrapper let the badge be drawn over the
      admin tag, and hid the overflow from the fitting steps of components/shell.ts fitBar) */
   .acct-btn .ai-badge-tip { flex: none; }
@@ -72,6 +72,18 @@
 @media (prefers-reduced-motion: reduce) {
   .topbar-pin { transition: none; }
 }
+
+/* ---------- v3.8: a new version of the app waits for a reload (components/update-bar.ts): one quiet line above the page ---------- */
+.upd-bar { display: flex; flex: none; align-items: center; gap: 8px 12px; margin: 0 0 16px; padding: 6px 6px 6px 14px; border-radius: 8px; background: var(--print-soft); }
+.upd-text { flex: 1 1 auto; min-width: 0; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+.upd-bar .btn { flex: none; }
+.upd-close { flex: none; }
+.upd-close-ic { width: 16px; height: 16px; }
+@media (max-width: 600px), (orientation: landscape) and (max-height: 500px) { /* PHONE */
+  .upd-bar { margin-bottom: 8px; padding-left: 12px; gap: 6px; }
+}
+/* AI Chat fills the screen up to its edges there */
+html.no-doc-scroll .upd-bar { margin-inline: 12px; }
 
 /* ---------- The GitHub line (v1.0 footer): [icon] GitHub | Xexam <version>, centered, muted; hover / focus turn it to the main text colour ---------- */
 .gh-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0 8px; margin: 0; font-size: 12.5px; line-height: 1.6; color: var(--ink3); }

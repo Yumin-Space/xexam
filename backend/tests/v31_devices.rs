@@ -1463,78 +1463,15 @@ fn place() -> Place {
 }
 
 #[test]
-fn geo_apply_devices_fills_only_placeless_devices_under_the_eye_and_the_api_source() {
+fn a_place_is_never_written_to_a_device_with_the_eye_closed_or_the_cloudflare_source() {
     let a = app();
-    eye(&a, true);
-    source(&a, true);
-    let sign = device_with_address(&a, IP, true);
-    let act = device_with_address(&a, IP, false);
-    // an empty place or no ids writes nothing
-    assert!(!a
-        .store
-        .geo_apply_devices(IP, &Place::default(), 0, &[sign], &[act])
-        .expect("empty"));
-    assert!(!a
-        .store
-        .geo_apply_devices(IP, &place(), 0, &[], &[])
-        .expect("no ids"));
-    // a different address than the stored one never matches
-    assert!(!a
-        .store
-        .geo_apply_devices("198.51.100.1", &place(), 0, &[sign], &[act])
-        .expect("other ip"));
-    assert!(a
-        .store
-        .geo_apply_devices(IP, &place(), 0, &[sign], &[act])
-        .expect("apply"));
-    let read = |a: &App,
-                id: i64|
-     -> (
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    ) {
-        raw(&a.db)
-            .query_row(
-                "SELECT signin_country, signin_region, active_country, active_region FROM devices WHERE id = ?1",
-                [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .expect("row")
-    };
-    // `signin` ids fill the signin_* columns, `active` ids the active_* columns
-    assert_eq!(read(&a, sign).0.as_deref(), Some("ZZ"));
-    assert_eq!(read(&a, sign).2, None);
-    assert_eq!(read(&a, act).2.as_deref(), Some("ZZ"));
-    // never overwritten
-    let other = Place {
-        country: Some("YY".into()),
-        ..Place::default()
-    };
-    assert!(!a
-        .store
-        .geo_apply_devices(IP, &other, 0, &[sign], &[act])
-        .expect("again"));
-    assert_eq!(read(&a, sign).0.as_deref(), Some("ZZ"));
-}
-
-#[test]
-fn geo_apply_devices_writes_nothing_with_the_eye_closed_or_the_cloudflare_source() {
-    let a = app();
-    let sign = device_with_address(&a, IP, true);
+    device_with_address(&a, IP, true);
     // the eye is closed by default; the source is `cloudflare` by default
     source(&a, true);
-    assert!(!a
-        .store
-        .geo_apply_devices(IP, &place(), 0, &[sign], &[])
-        .expect("eye closed"));
+    assert!(!a.store.geo_fill_all(IP, &place()).expect("eye closed"));
     eye(&a, true);
     source(&a, false);
-    assert!(!a
-        .store
-        .geo_apply_devices(IP, &place(), 0, &[sign], &[])
-        .expect("cloudflare"));
+    assert!(!a.store.geo_fill_all(IP, &place()).expect("cloudflare"));
     assert_eq!(
         count(
             &a,

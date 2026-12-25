@@ -2178,6 +2178,32 @@ async fn assess_has_exactly_the_documented_keys_and_numbers() {
         params![w.id],
     )
     .expect("stats");
+    // open in the notebook are only questions the page shows there: not a deleted one (qa3), a retired one, or one of a bank
+    // the user cannot see
+    let hidden = put_bank(&c, "Hidden");
+    let shown: i64 = c
+        .query_row("SELECT bank_id FROM questions WHERE id='qa1'", [], |r| {
+            r.get(0)
+        })
+        .expect("bank");
+    put_q(&c, "qa4", Some(shown), false, &six("Retired?"), 2);
+    put_q(&c, "qa5", Some(hidden), true, &six("Hidden?"), 1);
+    c.execute(
+        "INSERT INTO user_stats(user_id, question_id, attempts, correct, wrong, streak, last, at) \
+         SELECT ?1, id, 1, 0, 1, 0, 0, '2026-11-22 09:10' FROM questions WHERE id IN ('qa4', 'qa5')",
+        params![w.id],
+    )
+    .expect("stats");
+    c.execute(
+        "INSERT OR IGNORE INTO user_banks(user_id, bank_id) VALUES(?1, ?2)",
+        params![w.id, shown],
+    )
+    .expect("grant");
+    c.execute(
+        "DELETE FROM user_banks WHERE user_id=?1 AND bank_id=?2",
+        params![w.id, hidden],
+    )
+    .expect("no grant");
     let r = ask_assess(&a, abody(&w)).await;
     let v = r.json();
     assert_eq!(
@@ -2256,7 +2282,7 @@ async fn assess_has_exactly_the_documented_keys_and_numbers() {
     assert_eq!(b["modes"], json!({"all": 3}));
     assert_eq!(
         b["allTime"],
-        json!({"records": 4, "seen": 3, "answers": 14, "correct": 9, "notebookOpen": 2, "mastered": 1})
+        json!({"records": 4, "seen": 5, "answers": 16, "correct": 9, "notebookOpen": 1, "mastered": 1})
     );
     let sum = |k: &str| {
         b[k].as_array()

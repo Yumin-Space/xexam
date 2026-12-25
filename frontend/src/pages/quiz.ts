@@ -7,7 +7,11 @@
 //     wrong. "Finish practice" saves it like an exam (kind "practice"). Auto-advance does not apply.
 import '../styles/quiz.css';
 import { githubLine } from '../components/github-line.ts';
-import { barSlots, practiceCounts, practiceMark, sheetFilterOf, sheetMatches, type BarAct, type PracticeMark, type SheetFilter } from '../domain/practice.ts';
+import {
+  barSlots, enterAct, practiceCounts, practiceMark, sheetFilterOf, sheetMatches, type BarAct, type EnterTarget, type PracticeMark, type SheetFilter,
+} from '../domain/practice.ts';
+import { verdictScroll } from '../domain/quiz-scroll.ts';
+import { revealDelta } from '../domain/viewport.ts';
 import { aiControls } from '../domain/ai-plus.ts';
 import { countdownText, remaining, timerTone } from '../domain/exam-timer.ts';
 import { grade, stateOf, type Answer } from '../domain/grading.ts';
@@ -27,10 +31,12 @@ import { holdTip } from '../components/tooltip.ts';
 import { t, type MsgKey } from '../i18n/index.ts';
 import { S, type Session } from '../state/store.ts';
 import {
-  checkAnswer, elapsed, examTick, go, isSaving, leaveQuiz, onRefresh, pick, pickItem, resetRefreshers, runRefreshers, setSessionLang, submit, toggleFlag, toggleStrike,
+  checkAnswer, continueHere, elapsed, examTick, go, isSaving, isTimeUpShown, justMoved, leaveQuiz, navigate, onRefresh, onRouteChange, pick, pickItem, resetRefreshers, runRefreshers, setSessionLang,
+  submit, toggleFlag, toggleStrike, wasCheckedHere,
 } from '../state/actions.ts';
+import type { Away } from '../state/saved-sync.ts';
 import type { Question } from '../types/api.ts';
-import { h, paras, svgMark } from '../utils/dom.ts';
+import { h, paras, scrollToY, svgMark } from '../utils/dom.ts';
 import { fmtTime } from '../utils/format.ts';
 import { BAR_MQ, PHONE_MQ, matches } from '../utils/media.ts';
 import { liftToastAbove } from '../utils/toast.ts';
@@ -57,9 +63,59 @@ function restoreFocus(root: HTMLElement, key: string | null): void {
 }
 
 /**
+ * v3.8: another question is drawn while the focus was in the old one (an option, a hotspot choice, the verdict): with the keyboard it
+ * goes to the new question's text, so the next Tab is its first option. After a tap or a click nothing keeps the focus.
+ */
+function focusStem(root: HTMLElement, byKeyboard: boolean): void {
+  queueMicrotask(() => {
+    if (!root.isConnected) return;
+    if (byKeyboard) root.querySelector<HTMLElement>('.stem')?.focus({ preventScroll: true });
+    else if (document.activeElement instanceof HTMLElement && root.contains(document.activeElement)) document.activeElement.blur();
+  });
+}
+
+/** The question on the page: tells a redraw of the same question from another one */
+let drawn = { key: '', id: '' };
+
+/** v3.8: the filter chip of the answer sheet, kept while the quiz is on screen (the sheet is built anew for every question) */
+let sheetFilter: SheetFilter = 'all';
+
+/**
+ * v3.8 (wide screens): the answer sheet scrolls inside itself. After a redraw it stands where it was, moved just enough to show the
+ * current tile. Only the sheet moves, never the page.
+ */
+function keepSheetScroll(body: HTMLElement, top: number): void {
+  if (!body.isConnected || matches(BAR_MQ)) return;
+  body.scrollTop = top;
+  const tile = body.querySelector<HTMLElement>('.tile.cur');
+  if (!tile || tile.hidden) return;
+  const box = body.getBoundingClientRect();
+  const r = tile.getBoundingClientRect();
+  body.scrollTop += revealDelta(r.top, r.bottom, box.top, box.bottom);
+}
+
+/** v3.8: screen readers hear which question is shown now: a region outside #app, because the page is built anew each time */
+function sayQuestion(text: string, lang: string | null): void {
+  const live = document.getElementById('sr-live');
+  if (!live) return;
+  if (lang) live.lang = lang;
+  live.textContent = text;
+}
+
+/** v3.8: the verdict of a checked question stands above the bar (pinned at every width), else the page moves up just enough to show it */
+function showVerdict(card: HTMLElement, verdict: HTMLElement, bar: HTMLElement): void {
+  const marked = card.querySelector('.is-bad, .is-ans, .rv-ng, .rv-ok');
+  const v = verdict.getBoundingClientRect();
+  const topH = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--top-h')) || 0;
+  const by = verdictScroll({ top: v.top, bottom: v.bottom, marked: marked?.getBoundingClientRect().top ?? null, bar: bar.getBoundingClientRect().top, topH });
+  if (by > 0) scrollToY(window.scrollY + by, true);
+}
+
+/**
  * Practice: the checked questions whose feedback was already shown. A question checked since the last drawing gets the focus
  * on its verdict, so a screen reader reads "Correct" / "Wrong" at once (the redraw would otherwise drop the focus). A
- * continued practice starts with every checked question as already shown.
+ * continued practice starts with every checked question as already shown, and (v3.8) one checked on another device meanwhile
+ * just shows its feedback.
  */
 let announcedFor: Session | null = null;
 const announced = new Set<string>();
@@ -72,7 +128,7 @@ function freshlyChecked(se: Session, id: string): boolean {
   }
   if (!se.checked.has(id) || announced.has(id)) return false;
   announced.add(id);
-  return true;
+  return wasCheckedHere(id);
 }
 
 /** v3.0: the question the answer effects belong to; another question (Next, the arrow keys, the answer sheet) ends an effect */
@@ -104,6 +160,12 @@ export function renderQuiz(): HTMLElement {
     stopAnswerFx();
   }
   const keep = focusedKey();
+  // v3.8: what this drawing changes: the quiz screen is entered, or another question is shown
+  const entered = !document.querySelector('#app .qz');
+  const moved = drawn.key !== se.key || drawn.id !== q.id;
+  drawn = { key: se.key, id: q.id };
+  const inQuestion = document.activeElement?.closest('.opts, .hs, .pverdict, .stem, .qz h1') ? document.activeElement : null;
+  const railTop = entered ? 0 : document.getElementById('rail-body')?.scrollTop ?? 0;
   // v3.0: the effects' pictures are made in idle time (a no-op once they are ready for this screen size)
   if (practice && S.settings.answerFx) prewarmAnswerFx();
   resetRefreshers();
@@ -162,7 +224,7 @@ export function renderQuiz(): HTMLElement {
       h('span', { class: 'hs-no' }, i + 1),
       h('p', { lang, class: 'pre' }, view.itemText(i)),
       h('div', { class: 'chips', role: 'group', 'aria-label': t('quiz.item', { i: i + 1 }) }, it.choices.map((_, j) => {
-        const btn = h('button', { class: 'sheet-chip', type: 'button', 'aria-pressed': 'false', onclick: () => pickItem(q, i, j) },
+        const btn = h('button', { class: 'chip', type: 'button', 'aria-pressed': 'false', 'data-focus': `hs-${i}-${j}`, onclick: () => pickItem(q, i, j) },
           // choices use what the current-language column wrote (是 / 否, Yes / No); if nothing is written, the base language's
           h('span', { class: 'dot' }), h('span', { lang: htmlLang(view.choiceLang(i, j)) }, view.choiceText(i, j)));
         onRefresh(() => {
@@ -178,7 +240,7 @@ export function renderQuiz(): HTMLElement {
       // the option text. span.strike-mark is only its look; the control is button.strike-btn, a transparent sibling of the
       // option (never inside it) that components/strike-mark.ts lays over the mark (>= 40 x 40, off the bubble)
       const mark = h('span', { class: 'strike-mark', 'aria-hidden': 'true' }, 'ab');
-      const btn = h('button', { class: 'opt', type: 'button', 'aria-pressed': 'false', onclick: () => pick(q, o.key) },
+      const btn = h('button', { class: 'opt', type: 'button', 'aria-pressed': 'false', 'data-focus': `opt-${o.key}`, onclick: () => pick(q, o.key) },
         h('span', { class: 'bubble' }, o.key), h('span', { class: 't', lang }, view.optionText(i), mark), ' ', sr);
       const label = t('quiz.strike', { k: o.key });
       const strike = h('button', {
@@ -244,11 +306,15 @@ export function renderQuiz(): HTMLElement {
     }
     if (act === 'next') {
       return h('button', {
-        class: 'btn', type: 'button', 'data-act': 'next', 'data-slot': 'next', 'data-focus': 'q-next', disabled: !enabled, onclick: () => go(se.idx + 1),
+        // v3.8: once a question is checked, Next is the thing to do: it takes the main look from the greyed Check answer
+        class: checked ? 'btn primary' : 'btn', type: 'button', 'data-act': 'next', 'data-slot': 'next', 'data-focus': 'q-next', disabled: !enabled, onclick: () => go(se.idx + 1),
       }, nextOrFinish(false, !practice));
     }
     return savingLook(h('button', {
-      class: 'btn primary', type: 'button', 'data-act': act, 'data-slot': 'next', 'data-focus': 'q-next', onclick: () => void submit(),
+      class: 'btn primary', type: 'button', 'data-act': act, 'data-slot': 'next', 'data-focus': 'q-next',
+      onclick: () => {
+        if (!justMoved()) void submit();
+      },
     }, nextOrFinish(true, act !== 'finish')));
   };
 
@@ -283,7 +349,7 @@ export function renderQuiz(): HTMLElement {
       h('span', { class: 'phead-sheet', title: q.sheet }, q.sheet),
       aiSetMark(q.bank),
       langSwitch(q, view.lang, (l) => setSessionLang(l), { focusKey: 'lang' })),
-    h('div', { class: 'stem' }, paras(view.stem, undefined, lang)),
+    h('div', { class: 'stem', tabindex: '-1' }, paras(view.stem, undefined, lang)),
     figureBlock(q, 'stem', se.lang, { no: se.idx + 1, eager: true }),
     body,
     feedback);
@@ -292,7 +358,7 @@ export function renderQuiz(): HTMLElement {
   // The AI+ dock of a practice sits right under the card (the panel itself is built by components/ai-panel.ts)
   const dock = target && hintSpec && aiState ? studyDock(target, hintSpec, aiState) : null;
   // Up to 880 px (or a phone turned sideways) the bar sits under the panel and stays pinned while the card or the panel is
-  // on screen; wider, it is the foot of the card
+  // on screen; wider, it is the foot of the card (v3.8: at the bottom of the window while that foot is below it)
   const barPinned = matches(BAR_MQ);
   if (!barPinned) {
     paper.append(pfoot);
@@ -300,14 +366,15 @@ export function renderQuiz(): HTMLElement {
   }
 
   // QZ-5 filter chips: all / open / (practice) wrong / marked, over the tiles
-  let filter: SheetFilter = 'all';
+  if (entered) sheetFilter = 'all';
   const mark0 = (x: Question, a: Answer): boolean => (practice ? !se.checked.has(x.id) : stateOf(x, a) < 2);
   const chipKinds: SheetFilter[] = practice ? ['all', 'wrong', 'open', 'flag'] : ['all', 'open', 'flag'];
   const chipBtns = chipKinds.map((f) => {
     const b = h('button', { class: 'sheet-chip', type: 'button', 'aria-pressed': 'false', 'data-focus': `chip-${f}` });
     b.addEventListener('click', () => {
-      filter = f;
+      sheetFilter = f;
       runRefreshers();
+      keepSheetScroll(sheetBody, sheetBody.scrollTop);
     });
     return b;
   });
@@ -320,12 +387,12 @@ export function renderQuiz(): HTMLElement {
         open: mark0(x, a), wrong: practice && se.checked.has(x.id) && practiceMark(x, a, true) === 'wrong', flagged: se.flags.has(x.id),
       });
     }).length);
-    filter = sheetFilterOf(filter, counts[chipKinds.indexOf(filter)] ?? 0);
+    sheetFilter = sheetFilterOf(sheetFilter, counts[chipKinds.indexOf(sheetFilter)] ?? 0);
     chipKinds.forEach((f, i) => {
       const n = counts[i]!;
       const b = chipBtns[i]!;
-      b.textContent = t(`quiz.chip.${f}`, { n });
-      b.setAttribute('aria-pressed', String(f === filter));
+      b.textContent = t(practice && f === 'open' ? 'quiz.chip.unchecked' : `quiz.chip.${f}`, { n });
+      b.setAttribute('aria-pressed', String(f === sheetFilter));
       b.disabled = n === 0 && f !== 'all';
     });
   });
@@ -346,7 +413,7 @@ export function renderQuiz(): HTMLElement {
         cls = st === 2 ? ' done' : st === 1 ? ' part' : '';
         state = TILE_STATE[st] ?? 'quiz.tile.open';
       }
-      tile.hidden = !sheetMatches(filter, { open: mark0(x, a), wrong: cls === ' ng', flagged: fl });
+      tile.hidden = !sheetMatches(sheetFilter, { open: mark0(x, a), wrong: cls === ' ng', flagged: fl });
       tile.className = 'tile num' + cls + (cur ? ' cur' : '') + (fl ? ' flag' : '');
       const parts = [t('quiz.tile.q', { i: i + 1 }), t(state)];
       if (fl) parts.push(t('quiz.tile.flagged'));
@@ -378,7 +445,7 @@ export function renderQuiz(): HTMLElement {
   // The answer sheet (QZ-5): a summary row that is always there (title, counts, Submit / Finish, and on phones the chevron)
   // above the body (tiles, legend, key hints). Phones fold the body (remembered per user and browser); 601–880 px and
   // desktop always show it (CSS only: the same DOM at every width).
-  const sheetBody = h('div', { class: 'rail-body', id: 'rail-body' }, chips, tiles, legend, h('p', { class: 'keys' }, t('quiz.keys.nav'), h('br'), keyHints(t('quiz.keys.pick'))));
+  const sheetBody = h('div', { class: 'rail-body', id: 'rail-body' }, chips, tiles, legend, h('p', { class: 'keys' }, t('quiz.keys.nav'), h('br'), keyHints(t(practice ? 'quiz.keys.pickPractice' : 'quiz.keys.pickExam'))));
   // A-OWNER-25: the summary row's finish button belongs to the side rail (> 880 px); under BAR_MQ the CSS hides it and the
   // top row's 交卷 / 完成 button takes its place
   const finishBtn = h('button', { class: 'btn primary', type: 'button', 'data-focus': 'rail-submit', onclick: () => void submit() }, h('span', null, finishLabel));
@@ -400,7 +467,7 @@ export function renderQuiz(): HTMLElement {
   const backdrop = h('div', { id: BACKDROP_ID, class: 'qz-backdrop', 'aria-hidden': 'true', hidden: true, onclick: () => closeSheet() });
   // v2.2 (owner): the sheet starts closed every time the quiz screen is entered (a new start or a resume); redraws after an
   // answer keep the drawer as it is (components/quiz-drawer.ts owns the state)
-  if (!document.querySelector('#app .qz')) resetSheet();
+  if (entered) resetSheet();
 
   // TL-3: a timed exam shows the time left (countdown); an untimed exam and a practice keep the count-up
   const limit = !practice ? se.limit : null;
@@ -415,7 +482,7 @@ export function renderQuiz(): HTMLElement {
     timerEl.className = 'timer num' + (timerTone(limit, left) === 'normal' ? '' : ' ' + timerTone(limit, left));
   };
   paintTimer();
-  S.timer = window.setInterval(() => {
+  if (!S.away) S.timer = window.setInterval(() => {
     paintTimer();
     if (limit != null) examTick();
   }, 1000);
@@ -471,48 +538,86 @@ export function renderQuiz(): HTMLElement {
       exit),
     h('div', { class: 'meter', 'aria-hidden': 'true' }, meterFill));
 
+  // The page is covered: the session goes on elsewhere or is over there (v3.8), or the time is up (TL-5)
+  const cover = S.away ? awayOverlay(S.away) : isTimeUpShown(se) ? timeUpOverlay() : null;
   const root = h('div', { class: 'wrap qz' + (practice ? ' practice' : '') },
     qbar,
-    h('div', { class: 'quiz-grid' }, h('div', { class: 'quiz-main' }, paper, dock, barPinned ? pfoot : null), rail),
+    h('div', { class: 'quiz-grid' }, h('main', { class: 'quiz-main' }, paper, dock, barPinned ? pfoot : null), rail),
     backdrop,
     githubLine(),
     // TL-4: the 30-minute notice (assertive) and the 5 / 1 minute lines (polite) for screen readers; examTick() writes them
     limit != null ? h('div', { id: 'quiz-sr-alert', class: 'sr-only', role: 'alert', 'aria-live': 'assertive' }) : null,
     limit != null ? h('div', { id: 'quiz-sr', class: 'sr-only', 'aria-live': 'polite' }) : null,
-    se.timeUp ? timeUpOverlay() : null);
-  // the drawer's state survives this rebuild (applySheet paints it); time-up closes it (no history entry is left behind)
-  if (se.timeUp && sheetOpen()) closeSheet(undefined, false);
+    cover);
+  // the drawer's state survives this rebuild (applySheet paints it); a covered page closes it (no history entry is left behind)
+  if (cover && sheetOpen()) closeSheet(undefined, false);
   applySheet(root);
-  if (fresh && verdictEl) {
+  // v3.8: nothing under a cover with buttons can be reached (Tab, a screen reader, a tap beside it)
+  if (S.away) for (const el of root.children) if (el !== cover) el.toggleAttribute('inert', true);
+  if (cover) {
+    // the cover's title has the focus
+  } else if (fresh && verdictEl) {
     const v = verdictEl;
-    // v3.0: the effect once, when a practice verdict first appears (never in an exam: `fresh` is practice only)
-    if (S.settings.answerFx) {
-      const ok = verdictOk;
-      window.requestAnimationFrame(() => { if (v.isConnected) answerFx(ok, { card: paper, key: se.key }); });
-    }
+    const ok = verdictOk;
+    const fx = S.settings.answerFx;
+    window.requestAnimationFrame(() => {
+      if (!v.isConnected) return;
+      showVerdict(paper, v, pfoot);
+      // v3.0: the effect once, when a practice verdict first appears (never in an exam: `fresh` is practice only)
+      if (fx) answerFx(ok, { card: paper, key: se.key });
+    });
     queueMicrotask(() => {
       if (v.isConnected) v.focus({ preventScroll: true });
     });
+  } else if (moved && inQuestion) {
+    focusStem(root, inQuestion.matches(':focus-visible'));
   } else {
     restoreFocus(root, keep);
   }
-  // the toasts sit above the pinned bar (QZ-6); --top-h tells the AI+ panel's scroll how much is pinned at the top (2.12 e)
-  if (barPinned) liftToastAbove(pfoot);
+  if (moved && !cover) {
+    const place = `${t('quiz.position', { i: se.idx + 1 })} ${t('quiz.of', { n })}`;
+    // (a focused question text is read by itself)
+    const focused = !fresh && inQuestion?.matches(':focus-visible');
+    sayQuestion(focused ? place : `${place}. ${view.stem}`, focused ? document.documentElement.lang : lang);
+  }
+  queueMicrotask(() => keepSheetScroll(sheetBody, railTop));
+  // the toasts sit above the bar (QZ-6); --top-h tells the AI+ panel's scroll how much is pinned at the top (2.12 e)
+  liftToastAbove(pfoot);
   topRow = qbar;
   syncTopH();
   window.requestAnimationFrame(syncTopH);
   return root;
 }
 
-/** TL-5 step 3: the locked page - a full-page overlay with the title focused and no buttons while the answers are saved */
-function timeUpOverlay(): HTMLElement {
-  const title = h('h2', { id: 'timeup-title', tabindex: '-1' }, t('quiz.timeUp.title'));
+/** A full-page cover of the quiz: its title has the focus, `kids` follow in the card */
+function coverBox(titleText: string, bodyText: string, ...kids: HTMLElement[]): HTMLElement {
+  const title = h('h2', { id: 'timeup-title', tabindex: '-1' }, titleText);
   const box = h('div', { class: 'timeup', role: 'alertdialog', 'aria-modal': 'true', 'aria-labelledby': 'timeup-title', 'aria-describedby': 'timeup-body' },
-    h('div', { class: 'timeup-card' }, title, h('p', { id: 'timeup-body' }, t('quiz.timeUp.saving'))));
+    h('div', { class: 'timeup-card' }, title, h('p', { id: 'timeup-body' }, bodyText), kids));
   queueMicrotask(() => {
     if (title.isConnected) title.focus({ preventScroll: true });
   });
   return box;
+}
+
+/** TL-5 step 3: the locked page - no buttons while the answers are saved */
+const timeUpOverlay = (): HTMLElement => coverBox(t('quiz.timeUp.title'), t('quiz.timeUp.saving'));
+
+/** v3.8: the session goes on on another device or in another window, or was finished or given up there */
+function awayOverlay(a: Away): HTMLElement {
+  const btn = (label: string, primary: boolean, onclick: () => void): HTMLElement => h('button', { class: 'btn' + (primary ? ' primary' : ''), type: 'button', onclick }, label);
+  const back = (primary: boolean): HTMLElement => btn(t('quiz.away.back'), primary, () => leaveQuiz());
+  const acts = (...kids: HTMLElement[]): HTMLElement => h('div', { class: 'timeup-acts' }, kids);
+  const { recordId } = a;
+  if (a.kind === 'finished') {
+    return coverBox(t(a.here ? 'quiz.away.finishedWindow.title' : 'quiz.away.finished.title'), t('quiz.away.finished.body'),
+      acts(btn(t('quiz.away.result'), true, () => navigate(recordId != null ? { name: 'record', id: recordId } : { name: 'records' }, { replace: true })), back(false)));
+  }
+  if (a.kind === 'discarded') {
+    return coverBox(t(a.here ? 'quiz.away.discardedWindow.title' : 'quiz.away.discarded.title'), t('quiz.away.discarded.body'), acts(back(true)));
+  }
+  return coverBox(t(a.kind === 'window' ? 'quiz.away.window.title' : 'quiz.away.moved.title'), t(a.kind === 'window' ? 'quiz.away.window.body' : 'quiz.away.moved.body'),
+    acts(btn(t('quiz.away.here'), true, continueHere), back(false)));
 }
 
 /**
@@ -608,7 +713,18 @@ function syncTopH(): void {
   document.documentElement.style.setProperty('--top-h', `${px}px`);
 }
 
-/** Keyboard (and the PHONE watcher of --top-h): ← → switch questions, A–H pick an answer, Shift+A–H cross an option out, M flags. Holding a key does not repeat; ignored while a dialog is open or an input is focused. */
+/** What Enter was pressed on: no control (the page, its heading, the question text, the verdict), a chosen answer, another answer, any other control */
+function enterTarget(target: EventTarget | null): EnterTarget {
+  const on = target instanceof Element ? target.closest('button, a, summary, [role="button"]') : null;
+  if (!on) return 'page';
+  if (!on.matches('.opt, .hs .chip')) return 'other';
+  return on.getAttribute('aria-pressed') === 'true' ? 'picked' : 'open';
+}
+
+/**
+ * Keyboard (and the PHONE watcher of --top-h): ← → switch questions, A–H or 1–8 pick an answer, Shift+A–H cross an option out, M flags,
+ * v3.8 Enter checks the answer and then goes on. Holding a key does not repeat; ignored while a dialog is open or an input is focused.
+ */
 export function installQuizKeys(): void {
   // A phone turned sideways (or a window resized across the PHONE line) changes the pinned row's height: --top-h follows
   installSheetListeners();
@@ -620,9 +736,13 @@ export function installQuizKeys(): void {
       if (S.route.name === 'quiz') syncTopH();
     });
   }
+  onRouteChange((from) => {
+    if (from.name === 'quiz') sayQuestion('', null);
+    drawn = { key: '', id: '' };
+  });
   document.addEventListener('keydown', (e) => {
     const se = S.session;
-    if (S.route.name !== 'quiz' || !se || S.authView || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+    if (S.route.name !== 'quiz' || !se || S.away || S.authView || e.ctrlKey || e.metaKey || e.altKey || (e.repeat && e.key !== 'Enter')) return;
     if (document.querySelector('dialog[open]')) return;
     // the open answer sheet owns the keyboard (Esc / Tab are handled by it)
     if (sheetOpen()) return;
@@ -640,11 +760,32 @@ export function installQuizKeys(): void {
       go(se.idx - 1);
     } else if (e.key === 'm' || e.key === 'M') {
       toggleFlag(q);
-    } else if (/^[a-hA-H]$/.test(e.key) && q.kind !== 'hotspot') {
+    } else if (/^[a-hA-H1-8]$/.test(e.key) && q.kind !== 'hotspot') {
       // pick() ignores a checked (locked) practice question; in a practice a pick only chooses, 核对答案 checks
-      const k = e.key.toUpperCase();
-      if (!q.options.some((o) => o.key === k)) return;
-      if (e.shiftKey) toggleStrike(q, k); else pick(q, k); // v3.4: Shift+A-H crosses out
+      const digit = /^[1-8]$/.test(e.key);
+      const k = digit ? String.fromCharCode(64 + Number(e.key)) : e.key.toUpperCase();
+      if ((digit && e.shiftKey) || !q.options.some((o) => o.key === k)) return;
+      if (e.shiftKey) toggleStrike(q, k); // v3.4: Shift+A-H crosses out
+      else {
+        pick(q, k);
+        // the focus follows from whatever control it stood on (another option, Next, a tile, an AI button) to the picked option, so
+        // that Enter afterwards means the answer; un-picked: to one that is still picked
+        if (target instanceof Element && target.closest('button, a, summary, [role="button"]')) {
+          const opts = [...document.querySelectorAll<HTMLElement>('.qz .opt[data-focus]')];
+          const own = opts.find((o) => o.dataset.focus === `opt-${k}`);
+          const on = own && own.getAttribute('aria-pressed') !== 'true' ? opts.find((o) => o.getAttribute('aria-pressed') === 'true') : own;
+          (on ?? own)?.focus({ preventScroll: true });
+        }
+      }
+    } else if (e.key === 'Enter' && !e.shiftKey) {
+      const act = enterAct({
+        target: enterTarget(target), practice: se.kind === 'practice', state: stateOf(q, se.answers[q.id]), checked: se.checked.has(q.id), last: se.idx === se.qs.length - 1,
+        repeat: e.repeat,
+      });
+      if (act == null) return;
+      e.preventDefault();
+      if (act === 'check') checkAnswer(q);
+      else if (act === 'next') go(se.idx + 1);
     }
   });
 }

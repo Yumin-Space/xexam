@@ -79,7 +79,7 @@ pub fn language_line(lang: Lang) -> String {
 }
 
 /// The system prompt with the language, the date and the memories (newest-updated first, whole notes only, at most
-/// 4 000 characters).
+/// 4 000 characters; a note that does not fit is skipped, shorter ones behind it still go in).
 pub fn system_prompt(lang: Lang, date: &str, memories: &[String], switched: bool) -> String {
     let mut s = SYSTEM_PROMPT.replace("{date}", date);
     let mut used = 0usize;
@@ -87,7 +87,7 @@ pub fn system_prompt(lang: Lang, date: &str, memories: &[String], switched: bool
     for m in memories {
         let n = char_len(m);
         if used + n > MEMORY_PROMPT_CHARS {
-            break;
+            continue;
         }
         used += n;
         lines.push(format!("- {m}"));
@@ -177,15 +177,18 @@ pub fn shortening_line(n: usize) -> usize {
     n.saturating_sub(FULL_RECENT) / STEP * STEP
 }
 
-/// The messages sent upstream (A2, stateless): the earlier `done` / `stopped` messages with text, oldest first, those
-/// below the shortening line [`shortening_line`] cut ([`shortened`]), starting at the smallest multiple of [`STEP`] at
+/// The messages sent upstream (A2, stateless): the earlier messages with visible text, oldest first (also the part of an
+/// answer that ended with an error: the user sees it, so "continue" must mean the same to the model; blank text would be
+/// refused by some services), those below the shortening line [`shortening_line`] cut ([`shortened`]), starting at the smallest multiple of [`STEP`] at
 /// which the history and the new message fit `budget` characters (shortened lengths counted); when no multiple fits,
 /// newest first while it fits (never half a message). A leading assistant message is dropped. `prev` is the path of the
 /// viewed branch, oldest first.
 pub fn history(prev: &[Prev<'_>], new_message: &str, budget: usize, free: bool) -> History {
     let usable: Vec<&Prev<'_>> = prev
         .iter()
-        .filter(|p| (p.status == "done" || p.status == "stopped") && !p.content.is_empty())
+        .filter(|p| {
+            matches!(p.status, "done" | "stopped" | "error") && !p.content.trim().is_empty()
+        })
         .collect();
     let n = usable.len();
     let line = shortening_line(n);
@@ -323,11 +326,18 @@ briefly; the app offers to save it to the user's memory. Today is {date}.";
             "Prefers short answers.".to_string(),
             "x".repeat(3990),
             "Last".to_string(),
+            "y".repeat(3980),
+            "End".to_string(),
         ];
         let s = system_prompt(Lang::En, "2026-01-02", &mems, true);
         assert!(s.contains("\n\nThe user asked you to remember these notes"));
         assert!(s.contains("\n- Prefers short answers."));
-        assert!(!s.contains("\n- Last"), "the third note does not fit");
+        assert!(!s.contains("xxx"), "a note that does not fit is left out");
+        assert!(!s.contains("yyy"), "together over the limit");
+        assert!(
+            s.contains("\n- Last\n- End"),
+            "short notes behind a long one still go in"
+        );
     }
 
     #[test]
@@ -416,6 +426,54 @@ briefly; the app offers to save it to the user's memory. Today is {date}.";
         mixed[0].free = false;
         mixed[1].free = false;
         assert!(!history(&mixed, "new", 1000, false).other_mode);
+    }
+
+    #[test]
+    fn a_broken_answer_is_sent_and_a_blank_one_is_not() {
+        let prev = |status, content| {
+            [
+                Prev {
+                    role: Role::User,
+                    content: "explain it",
+                    status: "done",
+                    free: false,
+                },
+                Prev {
+                    role: Role::Assistant,
+                    content,
+                    status,
+                    free: false,
+                },
+            ]
+        };
+        let sent = |status, content| -> Vec<String> {
+            history(&prev(status, content), "continue", 1000, false)
+                .turns
+                .into_iter()
+                .map(|t| t.content)
+                .collect()
+        };
+        for status in ["done", "stopped", "error"] {
+            assert_eq!(
+                sent(status, "Half an answer"),
+                ["explain it", "Half an answer", "continue"],
+                "{status}"
+            );
+            for blank in ["", "\n\n", " \t"] {
+                assert_eq!(sent(status, blank), ["explain it", "continue"], "{status}");
+            }
+        }
+        assert_eq!(
+            sent("streaming", "Half an answer"),
+            ["explain it", "continue"]
+        );
+        // the Anthropic body then joins the two user turns and holds no blank block
+        let turns = history(&prev("stopped", "\n\n"), "continue", 1000, false).turns;
+        let body = crate::provider::anthropic::body("m", "sys", &turns, 100);
+        assert_eq!(
+            body["messages"],
+            serde_json::json!([{"role": "user", "content": "explain it\n\ncontinue"}])
+        );
     }
 
     #[test]

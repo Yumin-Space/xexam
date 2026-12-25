@@ -8,7 +8,7 @@ use crate::identity::{ClientInfo, Identity};
 use crate::limits::Limits;
 use crate::link::{Link, LogLine};
 use crate::logs::{FailureLog, Throttle};
-use crate::provider::{ModelList, Target, UpCode};
+use crate::provider::{ModelList, Target, UpCode, UpError};
 use crate::quota;
 use crate::route::{KeyState, Pick, Route, Slot, View};
 use crate::secret::{self, KeySource, LoadError, MasterKey, SecretName, SecretRef};
@@ -71,7 +71,12 @@ pub type ModelsKey = (i64, i64);
 /// How many entries the in-memory memos keep (token ladder, questions per call, model lists).
 const MEMO_CAP: usize = 64;
 
-/// Consecutive live `ai.up.auth` answers that mark a connection broken.
+/// After this long the two memos that rest on one slow or cut answer (`no_whole`, `gen_per_call`) are forgotten and the
+/// better way is tried again: a slow minute at the provider must not decide for the weeks a container runs. The other
+/// memos are definite refusals of the provider and stay.
+pub const MEMO_RETRY_SECS: u64 = 6 * 3600;
+
+/// Consecutive live answers of HTTP 401 that mark a connection broken.
 const AUTH_STRIKES: u32 = 3;
 
 /// The places of one model call: the registry slot and the instance-wide gate permit.
@@ -98,6 +103,10 @@ pub struct App {
     pub shutdown: watch::Receiver<bool>,
     shutdown_tx: watch::Sender<bool>,
     pub identity_log: Throttle,
+    /// At most one line a minute: a statement refused only because of its time (the two clocks disagree)
+    pub clock_log: Throttle,
+    /// At most one line an hour: the main database has no administrator, so no AI data is removed
+    pub no_admin_log: Throttle,
     /// At most one line a minute: a request refused because its peer is not in `XEXAM_FRONTEND_PEERS`
     pub peer_log: Throttle,
     /// The addresses allowed to reach this service (`XEXAM_FRONTEND_PEERS`; unset = any)
@@ -134,16 +143,17 @@ pub struct App {
     /// Route keys whose OpenAI-compatible server refused cache markers (content parts with `cache_control`); memory only
     no_markers: Mutex<std::collections::HashSet<String>>,
     /// v2.4: route keys whose whole-answer request (`"stream": false`) of a background job timed out or got a gateway
-    /// timeout (504 / 524: a proxy that cuts a quiet response); their jobs stream again. Memory only
-    no_whole: Mutex<std::collections::HashSet<String>>,
+    /// timeout (504 / 524: a proxy that cuts a quiet response), and when; their jobs stream again for
+    /// [`MEMO_RETRY_SECS`]. Memory only
+    no_whole: Mutex<std::collections::HashMap<String, Instant>>,
     /// Route keys whose provider refused structured output (`output_config` / `response_format`); memory only
     no_schema: Mutex<std::collections::HashSet<String>>,
     /// Route keys + thinking strength (`<key>|<family>:<level>`) the provider refused; memory only
     no_effort: Mutex<std::collections::HashSet<String>>,
     /// The most questions per call a provider really delivered per route key (L-44: answers were cut below the token
-    /// setting); memory only, forgotten with the token memo
-    gen_per_call: Mutex<std::collections::HashMap<String, usize>>,
-    /// Consecutive live `ai.up.auth` answers per connection id (reset by any success); memory only
+    /// setting), and when that was last seen; memory only, forgotten after [`MEMO_RETRY_SECS`] and with the token memo
+    gen_per_call: Mutex<std::collections::HashMap<String, (usize, Instant)>>,
+    /// Consecutive live answers of HTTP 401 per connection id (reset by any success); memory only
     auth_strikes: Mutex<std::collections::HashMap<i64, u32>>,
     /// Wakes the activity delivery task when an event line was written
     outbox_wake: Arc<Notify>,
@@ -153,7 +163,7 @@ pub struct App {
     outbox: tokio::sync::Mutex<()>,
     /// Held while one state report is read and sent, so an older state never arrives after a newer one
     heartbeat: tokio::sync::Mutex<()>,
-    /// Wakes the heartbeat task for a report at once
+    /// Wakes the heartbeat task for a report at once (the link gives it too, when it loses the main service)
     heartbeat_signal: Arc<Notify>,
     /// The external IP-location lookup (v1.4): HTTP client, saved settings, per-minute count
     pub geo: crate::geo::GeoState,
@@ -185,10 +195,14 @@ pub struct Knobs {
     /// Test hook: the model context (tokens) the whole-file import fits its prefix into; 0 = the model listing's figure,
     /// else 128 000 (A-OWNER-71)
     pub import_context_tokens: std::sync::atomic::AtomicU64,
+    /// Seconds after which the memos about slow and cut answers are forgotten ([`MEMO_RETRY_SECS`]; tests lower it)
+    pub memo_retry_secs: std::sync::atomic::AtomicU64,
     /// Percent of the provider pacing spacing and waits (100 = as set; tests use 0 = no pacing delay)
     pub pace_scale: std::sync::atomic::AtomicU64,
-    /// Location lookups per wall-clock minute (`geo::GEO_PER_MIN` = 30; tests lower it)
+    /// Location lookups of the worker per wall-clock minute (`geo::GEO_WORKER_PER_MIN` = 40; tests lower it)
     pub geo_per_minute: std::sync::atomic::AtomicU64,
+    /// Lookups of the test button and of a save per minute (`geo::GEO_TEST_PER_MIN` = 5; tests change it)
+    pub geo_test_per_minute: std::sync::atomic::AtomicU64,
     /// Milliseconds the location worker asks the backend to wait for work (15 000; tests lower it)
     pub geo_wait_ms: std::sync::atomic::AtomicU64,
     /// Milliseconds the push courier asks the backend to wait for work (15 000; tests lower it)
@@ -216,8 +230,10 @@ impl Default for Knobs {
             settle_secs: AtomicU64::new(600),
             place_poll_ms: AtomicU64::new(2000),
             import_context_tokens: AtomicU64::new(0),
+            memo_retry_secs: AtomicU64::new(MEMO_RETRY_SECS),
             pace_scale: AtomicU64::new(100),
-            geo_per_minute: AtomicU64::new(crate::geo::GEO_PER_MIN),
+            geo_per_minute: AtomicU64::new(crate::geo::GEO_WORKER_PER_MIN),
+            geo_test_per_minute: AtomicU64::new(crate::geo::GEO_TEST_PER_MIN),
             geo_wait_ms: AtomicU64::new(15_000),
             push_wait_ms: AtomicU64::new(15_000),
             push_target: Mutex::new(None),
@@ -324,7 +340,7 @@ impl AppState {
     }
 
     /// The batch ceiling of a generation: `Some(first.value)` when the first step has a token field and a value below
-    /// `want` (Anthropic with a learned cap), else `None` (GP-1).
+    /// `want` (a learned cap), else `None` (GP-1).
     pub fn token_ceiling(&self, route: &Route, want: i64) -> Option<usize> {
         let first = self.first_token_limit(route, want);
         (first.field != crate::provider::TokenField::Omit && first.value < want)
@@ -346,8 +362,8 @@ impl AppState {
         let first = self.first_token_limit(route, want);
         let app = self.clone();
         let key = route.key.clone();
-        let remember: crate::provider::Remember = Arc::new(move |step| {
-            app.0.remember_token_step(&key, format, step);
+        let remember: crate::provider::Remember = Arc::new(move |step, capped| {
+            app.0.remember_token_step(&key, format, step, capped);
         });
         let no_markers = self.0.no_markers_of(&route.key);
         let app = self.clone();
@@ -398,20 +414,26 @@ impl App {
         m.get(key).copied()
     }
 
-    /// `true` when a whole-answer request of this route timed out earlier (its background jobs stream again).
+    /// Whether a memo of `at` still counts (see [`MEMO_RETRY_SECS`]).
+    fn memo_counts(&self, at: Instant) -> bool {
+        at.elapsed() < Duration::from_secs(Knobs::get(&self.knobs.memo_retry_secs))
+    }
+
+    /// `true` when a whole-answer request of this route timed out in the last hours (its background jobs stream again).
     pub fn no_whole_of(&self, key: &str) -> bool {
         let m = self.no_whole.lock().unwrap_or_else(|e| e.into_inner());
-        m.contains(key)
+        m.get(key).is_some_and(|at| self.memo_counts(*at))
     }
 
     /// Remembers that a whole-answer request of this route key timed out or got a gateway timeout (one INFO line,
     /// English, no key, URL or content). At most [`MEMO_CAP`] keys are kept.
     pub fn remember_no_whole(&self, key: &str) {
         let mut m = self.no_whole.lock().unwrap_or_else(|e| e.into_inner());
-        if m.len() >= MEMO_CAP && !m.contains(key) {
+        if m.len() >= MEMO_CAP && !m.contains_key(key) {
             m.clear();
         }
-        if m.insert(key.to_string()) {
+        let old = m.insert(key.to_string(), Instant::now());
+        if !old.is_some_and(|at| self.memo_counts(at)) {
             tracing::info!(
                 "a whole AI answer timed out on this connection; its background jobs stream again"
             );
@@ -488,14 +510,19 @@ impl App {
     }
 
     /// Remembers the token-limit step a provider accepted after refusing the earlier one, once per route key and step
-    /// (one INFO line, English, no key, URL or content). At most [`MEMO_CAP`] keys are kept.
+    /// (one INFO line, English, no key, URL or content). `capped`: the refusal named the step's value as the largest one,
+    /// which later calls then never pass; the field and that cap are learned independently. At most [`MEMO_CAP`] keys
+    /// are kept.
     fn remember_token_step(
         &self,
         key: &str,
         format: crate::settings::Format,
         step: &crate::provider::TokenLimit,
+        capped: bool,
     ) {
         use crate::provider::{TokenField, TokenMemo};
+        let mut m = self.token_memo.lock().unwrap_or_else(|e| e.into_inner());
+        let known = m.get(key).copied();
         let (memo, line) = match (format, step.field) {
             (crate::settings::Format::Anthropic, _) => (
                 TokenMemo {
@@ -507,10 +534,20 @@ impl App {
                     step.value
                 ),
             ),
+            (_, field) if capped => (
+                TokenMemo {
+                    field,
+                    cap: Some(step.value),
+                },
+                format!(
+                    "the AI provider refused the answer length; using at most {} tokens",
+                    step.value
+                ),
+            ),
             (_, TokenField::MaxCompletionTokens) => (
                 TokenMemo {
                     field: TokenField::MaxCompletionTokens,
-                    cap: None,
+                    cap: known.and_then(|k| k.cap),
                 },
                 "the AI provider refused max_tokens; using max_completion_tokens".to_string(),
             ),
@@ -530,8 +567,7 @@ impl App {
             ),
             (_, TokenField::MaxTokens | TokenField::MaxOutputTokens) => return,
         };
-        let mut m = self.token_memo.lock().unwrap_or_else(|e| e.into_inner());
-        if m.get(key) != Some(&memo) {
+        if known != Some(memo) {
             if m.len() >= MEMO_CAP && !m.contains_key(key) {
                 m.clear();
             }
@@ -555,36 +591,39 @@ impl App {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+        self.no_whole
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         self.forget_no_effort();
     }
 
-    /// Remembers that this route delivers at most `n` questions per call (keeps the smaller value).
+    /// Remembers that this route delivers at most `n` questions per call (keeps the smaller value while it counts).
     pub fn note_gen_per_call(&self, key: &str, n: usize) {
         let mut m = self.gen_per_call.lock().unwrap_or_else(|e| e.into_inner());
         let n = n.max(1);
-        match m.get_mut(key) {
-            Some(old) => {
-                if n < *old {
-                    *old = n;
-                    tracing::info!(
-                        "the AI provider cuts long answers; asking {n} questions per call"
-                    );
-                }
-            }
-            None => {
-                if m.len() >= MEMO_CAP {
-                    m.clear();
-                }
-                m.insert(key.to_string(), n);
-                tracing::info!("the AI provider cuts long answers; asking {n} questions per call");
-            }
+        let known = m
+            .get(key)
+            .filter(|(_, at)| self.memo_counts(*at))
+            .map(|(old, _)| *old);
+        if known.is_some_and(|old| n > old) {
+            return;
+        }
+        if m.len() >= MEMO_CAP && !m.contains_key(key) {
+            m.clear();
+        }
+        m.insert(key.to_string(), (n, Instant::now()));
+        if known != Some(n) {
+            tracing::info!("the AI provider cuts long answers; asking {n} questions per call");
         }
     }
 
     /// The remembered questions per call of this route key, if any.
     pub fn gen_per_call_cap(&self, key: &str) -> Option<usize> {
         let m = self.gen_per_call.lock().unwrap_or_else(|e| e.into_inner());
-        m.get(key).copied()
+        m.get(key)
+            .filter(|(_, at)| self.memo_counts(*at))
+            .map(|(n, _)| *n)
     }
 
     /// Opens the service: key, database, link, limits, key state. Logs the startup lines of section 6.3.
@@ -623,6 +662,7 @@ impl App {
         drop(env_key);
         let store = Store::open(&cfg.data_dir, cfg.journal)?;
         let link = Arc::new(Link::new(&mut cfg)?);
+        let heartbeat_signal = link.lost_signal();
         let limits = store
             .read(tables::load_limits)
             .map_err(|e| format!("cannot read the AI limits: {e}"))?;
@@ -662,6 +702,8 @@ impl App {
             shutdown,
             shutdown_tx,
             identity_log: Throttle::new(Duration::from_secs(60)),
+            clock_log: Throttle::new(Duration::from_secs(60)),
+            no_admin_log: Throttle::new(Duration::from_secs(3600)),
             peer_log: Throttle::new(Duration::from_secs(60)),
             frontend_peers: cfg.frontend_peers.clone(),
             pacer: crate::pace::Pacer::default(),
@@ -672,7 +714,7 @@ impl App {
             cap_episodes: Mutex::new(std::collections::HashMap::new()),
             token_memo: Mutex::new(std::collections::HashMap::new()),
             no_markers: Mutex::new(std::collections::HashSet::new()),
-            no_whole: Mutex::new(std::collections::HashSet::new()),
+            no_whole: Mutex::new(std::collections::HashMap::new()),
             no_schema: Mutex::new(std::collections::HashSet::new()),
             no_effort: Mutex::new(std::collections::HashSet::new()),
             gen_per_call: Mutex::new(std::collections::HashMap::new()),
@@ -681,7 +723,7 @@ impl App {
             last_paused: Mutex::new(None),
             outbox: tokio::sync::Mutex::new(()),
             heartbeat: tokio::sync::Mutex::new(()),
-            heartbeat_signal: Arc::new(Notify::new()),
+            heartbeat_signal,
             geo,
         };
         app.check_keys_at_start()?;
@@ -935,17 +977,19 @@ impl App {
         })
     }
 
-    /// What a finished live call tells about its connection: three `ai.up.auth` answers in a row mark it broken, any
-    /// success resets the count, other errors change nothing (a rate limit or a timeout never marks anything).
-    pub fn note_outcome(&self, route: &Route, code: Option<UpCode>) {
+    /// What a finished live call tells about its connection: three answers of HTTP 401 (the key is refused) in a row mark
+    /// it broken, any success resets the count, other errors change nothing. A 403 is not a refused key: services also
+    /// answer it for one flagged message or for one model the key may not use, and a user who repeats such a message must
+    /// not switch the connection off for everybody.
+    pub fn note_outcome(&self, route: &Route, error: Option<&UpError>) {
         let broke = {
             let mut m = self.auth_strikes.lock().unwrap_or_else(|e| e.into_inner());
-            match code {
+            match error {
                 None => {
                     m.remove(&route.connection_id);
                     false
                 }
-                Some(UpCode::Auth) => {
+                Some(e) if e.code == UpCode::Auth && e.http == Some(401) => {
                     let n = m.entry(route.connection_id).or_insert(0);
                     *n += 1;
                     if *n >= AUTH_STRIKES {

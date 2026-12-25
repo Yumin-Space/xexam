@@ -127,6 +127,7 @@ pub const ROUTES: &[Route] = &[
     route("GET", "/api/users/devices", Access::Admin),
     route("GET", "/api/users/push", Access::Admin),
     quiet("GET", "/api/push/config", Access::SignedIn),
+    quiet("GET", "/api/study/saved", Access::SignedIn),
     route("GET", "/api/users", Access::Admin),
     route("GET", "/api/users/records", Access::Admin),
     route("GET", "/api/users/record", Access::Admin),
@@ -231,12 +232,15 @@ pub fn local_second(secs: i64) -> String {
         .unwrap_or_default()
 }
 
-/// `{"rule", "idleSecs", "hardEndsAt"}`: what a session answers about itself (`POST /api/auth/login`, `GET /api/auth/state`).
-fn session_json(rule: Rule, hard_ends_at: Option<i64>) -> Value {
+/// `{"rule", "idleSecs", "hardEndsAt", "hardEndsIn"}`: what a session answers about itself (`POST /api/auth/login`,
+/// `GET /api/auth/state`). `hardEndsAt` is a text in the server's time zone; `hardEndsIn` (v3.8) the whole seconds left at
+/// `now`, so a page can count without knowing that zone.
+fn session_json(rule: Rule, hard_ends_at: Option<i64>, now: i64) -> Value {
     json!({
         "rule": rule.as_str(),
         "idleSecs": rule.idle_secs(),
         "hardEndsAt": hard_ends_at.map(local_second),
+        "hardEndsIn": hard_ends_at.map(|end| end.saturating_sub(now).max(0)),
     })
 }
 
@@ -303,6 +307,7 @@ pub fn purge_ended_sessions(st: &AppState, now: i64) -> Result<usize, DbError> {
     let mut users: std::collections::HashMap<i64, Option<(String, Role)>> =
         std::collections::HashMap::new();
     for e in &ended {
+        st.0.gates.note_purged(&e.token_hash, now);
         record_purged(st, e, &mut users);
     }
     if n > 0 {
@@ -403,9 +408,113 @@ fn link_session(
     }
 }
 
-/// The session `token_hash` at `now` (v1.3). Purges ended sessions at most once an hour (whichever request comes first claims
-/// it). An ended session (by the user's current role) is deleted, recorded and answered [`Looked::Ended`]. With `counts` the
-/// request is activity: the session row and `users.last_active_at` are written at most once a minute per session / user
+/// The part of [`session_lookup`] that reads and touches the session. Blocking (database).
+fn find_session(
+    st: &AppState,
+    token_hash: &str,
+    now: i64,
+    counts: bool,
+    may_resend: bool,
+    client: Option<ClientInfo>,
+    link: Option<DeviceLink>,
+) -> Result<Looked, DbError> {
+    let store = &st.0.store;
+    let Some((user, row)) = store.session_user_ro(token_hash)? else {
+        // The purge of another request (or of the start) took it: the browser it belonged to is told once
+        return Ok(if st.0.gates.take_purged(token_hash, now) {
+            Looked::Ended
+        } else {
+            Looked::None
+        });
+    };
+    let times = SessionTimes {
+        started_at: row.started_at.unwrap_or(row.last_seen_at),
+        last_seen_at: row.last_seen_at,
+        remember: row.remember,
+    };
+    let (deadline, ended) = auth::session_deadline(user.role, &times);
+    let (rule, hard_ends_at) = auth::session_info(user.role, &times);
+    if now >= deadline {
+        // Whoever finds it first deletes it and writes the one entry
+        if st.0.gates.claim_end(token_hash, now) {
+            store.delete_session(token_hash)?;
+            st.0.gates.forget(token_hash);
+            st.0.activity.record(expired_entry(
+                Actor::of(&user),
+                rule,
+                ended,
+                deadline,
+                &client_of_row(row.ip.as_deref(), row.ua.as_deref()),
+            ));
+        }
+        return Ok(Looked::Ended);
+    }
+    // v3.1: a session without a device gets one (rule 1: the request's cookie names a device of this user; rule 2: a
+    // request whose scheme is known creates the device and the cookie); a GET without Origin never creates a cookie
+    let mut device_id = row.device_id;
+    let mut new_device_cookie = None;
+    if let (None, Some(l)) = (device_id, link.as_ref()) {
+        let ua = client.as_ref().and_then(|c| c.ua.as_deref());
+        if let Some((id, cookie)) = link_session(store, token_hash, user.id, l, now, ua) {
+            device_id = Some(id);
+            new_device_cookie = cookie;
+        }
+    }
+    let mut resend = false;
+    if counts {
+        let plan = st.0.gates.plan(token_hash, user.id, now);
+        if plan.session || plan.active {
+            let fresh = SessionTimes {
+                last_seen_at: now,
+                ..times
+            };
+            let touch = Touch {
+                session: plan.session,
+                active: plan.active,
+                expires_at: auth::session_deadline(user.role, &fresh).0,
+            };
+            // v1.4: the device always, the address and its place only while the eye is open
+            let facts = client.as_ref().map(|c| active_facts(st, c));
+            // A failed touch must not fail the request that was only about to read something
+            match store.touch_session_device(
+                token_hash,
+                user.id,
+                now,
+                &touch,
+                facts.as_ref(),
+                device_id,
+            ) {
+                Ok(()) => {
+                    // A lookup is asked for only here (and at sign-in): later rows read the cache
+                    if let (true, Some((ip, _))) = (
+                        plan.active,
+                        facts.as_ref().and_then(|f| f.ip_place.as_ref()),
+                    ) {
+                        if let Ok(ip) = ip.parse() {
+                            let geo = st.0.activity.geo();
+                            geo.request(ip, now);
+                        }
+                    }
+                }
+                Err(e) => tracing::warn!("could not record the session activity: {e}"),
+            }
+        }
+        resend = may_resend && rule == Rule::Remember && st.0.gates.cookie_due(token_hash, now);
+    }
+    Ok(Looked::Found(Found {
+        user,
+        rule,
+        hard_ends_at,
+        remember: row.remember,
+        resend,
+        device_id,
+        new_device_cookie,
+    }))
+}
+
+/// The session `token_hash` at `now` (v1.3). Afterwards purges ended sessions at most once an hour (whichever request comes
+/// first claims it). An ended session (by the user's current role) is deleted, recorded and answered [`Looked::Ended`]. With
+/// `counts` the request is activity: the session row and `users.last_active_at` are written at most once a minute per session / user
 /// ([`auth::SessionGates`]); `may_resend` additionally allows the cookie re-send of a "remember" session (at most hourly).
 async fn session_lookup(
     st: &AppState,
@@ -425,103 +534,16 @@ async fn session_lookup(
             .is_ok();
     let st = st.clone();
     blocking(move || {
-        let store = &st.0.store;
+        // The own session first: the purge would delete an ended one before this request could say that it has ended
+        let looked = find_session(&st, &token_hash, now, counts, may_resend, client, link);
         if purge {
-            let n = purge_ended_sessions(&st, now)?;
-            if n > 0 {
-                tracing::info!("purged {n} expired sessions");
+            match purge_ended_sessions(&st, now) {
+                Ok(0) => {}
+                Ok(n) => tracing::info!("purged {n} expired sessions"),
+                Err(e) => tracing::warn!("could not purge expired sessions: {e}"),
             }
         }
-        let Some((user, row)) = store.session_user_ro(&token_hash)? else {
-            return Ok(Looked::None);
-        };
-        let times = SessionTimes {
-            started_at: row.started_at.unwrap_or(row.last_seen_at),
-            last_seen_at: row.last_seen_at,
-            remember: row.remember,
-        };
-        let (deadline, ended) = auth::session_deadline(user.role, &times);
-        let (rule, hard_ends_at) = auth::session_info(user.role, &times);
-        if now >= deadline {
-            // Whoever finds it first deletes it and writes the one entry
-            if st.0.gates.claim_end(&token_hash, now) {
-                store.delete_session(&token_hash)?;
-                st.0.gates.forget(&token_hash);
-                st.0.activity.record(expired_entry(
-                    Actor::of(&user),
-                    rule,
-                    ended,
-                    deadline,
-                    &client_of_row(row.ip.as_deref(), row.ua.as_deref()),
-                ));
-            }
-            return Ok(Looked::Ended);
-        }
-        // v3.1: a session without a device gets one (rule 1: the request's cookie names a device of this user; rule 2: a
-        // request whose scheme is known creates the device and the cookie); a GET without Origin never creates a cookie
-        let mut device_id = row.device_id;
-        let mut new_device_cookie = None;
-        if let (None, Some(l)) = (device_id, link.as_ref()) {
-            let ua = client.as_ref().and_then(|c| c.ua.as_deref());
-            if let Some((id, cookie)) = link_session(store, &token_hash, user.id, l, now, ua) {
-                device_id = Some(id);
-                new_device_cookie = cookie;
-            }
-        }
-        let mut resend = false;
-        if counts {
-            let plan = st.0.gates.plan(&token_hash, user.id, now);
-            if plan.session || plan.active {
-                let fresh = SessionTimes {
-                    last_seen_at: now,
-                    ..times
-                };
-                let touch = Touch {
-                    session: plan.session,
-                    active: plan.active,
-                    expires_at: auth::session_deadline(user.role, &fresh).0,
-                };
-                // v1.4: the device always, the address and its place only while the eye is open
-                let facts = client.as_ref().map(|c| active_facts(&st, c));
-                // A failed touch must not fail the request that was only about to read something
-                match store.touch_session_device(
-                    &token_hash,
-                    user.id,
-                    now,
-                    &touch,
-                    facts.as_ref(),
-                    device_id,
-                ) {
-                    Ok(()) => {
-                        // A lookup is asked for only here (and at sign-in): later rows read the cache
-                        if let (true, Some((ip, _))) = (
-                            plan.active,
-                            facts.as_ref().and_then(|f| f.ip_place.as_ref()),
-                        ) {
-                            if let Ok(ip) = ip.parse() {
-                                let geo = st.0.activity.geo();
-                                geo.request(ip, crate::geo::Target::Active(user.id), now);
-                                if let Some(d) = device_id {
-                                    geo.request(ip, crate::geo::Target::DeviceActive(d), now);
-                                }
-                            }
-                        }
-                    }
-                    Err(e) => tracing::warn!("could not record the session activity: {e}"),
-                }
-            }
-            resend =
-                may_resend && rule == Rule::Remember && st.0.gates.cookie_due(&token_hash, now);
-        }
-        Ok(Looked::Found(Found {
-            user,
-            rule,
-            hard_ends_at,
-            remember: row.remember,
-            resend,
-            device_id,
-            new_device_cookie,
-        }))
+        looked
     })
     .await
 }
@@ -847,6 +869,10 @@ fn ok_json(v: &Value) -> Response {
 /// v0.8, signed in: also `"aiAvailable"` (ai-service connected and its AI+ service on, from its last heartbeat), and for
 /// administrators `"aiService"` (`{"connected", "stopped", "lastSeen", "version", "enabled", "link"}`, see
 /// [`super::internal::AiLink::service_json`]), which the AI settings page shows when ai-service is not connected.
+/// v3.8, signed in: also `"saved"`, `"study"` and `"prefs"`, digests of the user's unfinished sessions ("" = none), of their
+/// records and statistics, and of their settings, so an open page notices what another device changed. Every open page polls
+/// this route: the digests come from indexes only ([`crate::database::Store::account_stamps`]). Also `"version"`, the running
+/// version, so an open page notices an upgrade.
 /// Not signed in: also `"defaultAdmin"`, the username of an enabled administrator that still has the default password `admin`,
 /// or `null` (the sign-in page then tells the owner how to sign in for the first time, with that account's real name: it may
 /// have been renamed; the default credentials are documented anyway).
@@ -855,18 +881,26 @@ pub async fn state(st: &AppState, authed: Option<&Authed>) -> Result<Value, AppE
     match authed {
         Some(a) => {
             let v = viewer(st, a).await?;
-            let v_cat = v.clone();
-            let store_cat = store.clone();
-            let library = blocking(move || store.library_stamp_as(&v)).await?;
-            let categories = blocking(move || store_cat.categories_stamp_as(&v_cat)).await?;
+            let user = a.user.id;
+            let (library, categories, own) = blocking(move || {
+                Ok((
+                    store.library_stamp_as(&v)?,
+                    store.categories_stamp_as(&v)?,
+                    store.account_stamps(user)?,
+                ))
+            })
+            .await?;
             let link = &st.0.ai_link;
             let service = link.state();
             let mut out = json!({
                 "user": a.user.to_json(),
                 "library": library,
                 "categories": categories,
+                "saved": own.saved,
+                "study": own.study,
+                "prefs": own.prefs,
                 "aiAvailable": service.ai_available(),
-                "session": session_json(a.rule, a.hard_ends_at),
+                "session": session_json(a.rule, a.hard_ends_at, st.0.store.unix_now()),
                 // Whether the page reports the pages a user opens: always for administrators, else the switch in the log settings
                 "logVisits": a.user.is_admin() || st.0.activity.user_visits(),
                 // v3.1: the notification switches; `required` never applies to administrators
@@ -874,6 +908,8 @@ pub async fn state(st: &AppState, authed: Option<&Authed>) -> Result<Value, AppE
                     "enabled": st.0.activity.push_enabled(),
                     "required": !a.user.is_admin() && st.0.activity.push_required(),
                 },
+                // v3.8: the running version (as in `/api/info`), so an open page notices an upgrade
+                "version": st.0.cfg.version,
             });
             if a.user.is_admin() {
                 if let Some(o) = out.as_object_mut() {
@@ -927,8 +963,8 @@ fn log_refusals(n: u64) {
 
 /// Reports, once a minute, the refusals that came after the last report line (the tail of a burst that no later attempt would
 /// report), and in the same way the requests rejected by the Host / Origin guard, the failed sign-ins, the locks of usernames
-/// without an account and (v0.8) the internal requests refused for a missing or wrong token. Runs until the server stops (the
-/// caller aborts it).
+/// without an account, (v0.8) the internal requests refused for a missing or wrong token and the requests refused by
+/// `XEXAM_FRONTEND_PEERS`. Runs until the server stops (the caller aborts it).
 pub fn spawn_refusal_reports(st: AppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut every = tokio::time::interval(crate::auth::REFUSAL_REPORT_EVERY);
@@ -953,6 +989,7 @@ pub fn spawn_refusal_reports(st: AppState) -> tokio::task::JoinHandle<()> {
             if let Some(report) = st.0.ai_link.flush_refusals(now) {
                 super::internal::log_refused(&report);
             }
+            super::flush_peer_refusals(now);
         }
     })
 }
@@ -1186,12 +1223,12 @@ pub async fn login(
                 info,
             },
         );
-        let device_id = match created {
-            Ok(d) => d,
+        match created {
+            Ok(_) => {}
             // Deleted or disabled while the password was being verified
             Err(DbError::NoUser) => return Ok(None),
             Err(e) => return Err(e),
-        };
+        }
         // The password verified above must still be the user's: a password changed or reset while the (slow) verify ran
         // must not leave a session signed in with the old password. (A change after this check ends every session.)
         let Some(u) = store
@@ -1202,10 +1239,10 @@ pub async fn login(
             return Ok(None);
         };
         store.note_signin_with_ua(id, &stamp, info.as_ref(), ua.as_deref())?;
-        Ok(Some((SessionUser::from(&u), device_id)))
+        Ok(Some(SessionUser::from(&u)))
     })
     .await?;
-    let Some((signed_in, device_id)) = signed_in else {
+    let Some(signed_in) = signed_in else {
         note_failed_sign_in(
             st,
             &format!(
@@ -1227,10 +1264,7 @@ pub async fn login(
     if keep {
         if let Some(ip) = client.ip {
             let geo = st.0.activity.geo();
-            geo.request(ip, crate::geo::Target::Signin(id), now);
-            geo.request(ip, crate::geo::Target::Active(id), now);
-            geo.request(ip, crate::geo::Target::DeviceSignin(device_id), now);
-            geo.request(ip, crate::geo::Target::DeviceActive(device_id), now);
+            geo.request(ip, now);
         }
     }
     tracing::info!("user {:?} signed in", signed_in.username);
@@ -1243,7 +1277,7 @@ pub async fn login(
     let secure = auth::cookie_secure(st.0.cfg.cookie_secure, origin);
     let mut resp = ok_json(&json!({
         "user": signed_in.to_json(),
-        "session": session_json(rule, hard),
+        "session": session_json(rule, hard, now),
     }));
     // The order is part of the contract: the session cookie first (test helpers and tools read the first `Set-Cookie`),
     // then the known-browser cookie, then the browser id (always, so its 400 days restart)
@@ -1422,6 +1456,8 @@ pub async fn change_password(
     };
     st.0.gates.forget(&a.token_hash);
     st.0.gates.started(&new_hash_of_token, id, now);
+    // The new password makes every other browser an unknown one: a lock from somebody else's guesses must not keep them out
+    st.0.throttle.forget(id);
     tracing::info!("user {:?} changed their password", updated.username);
     let secure = auth::cookie_secure(st.0.cfg.cookie_secure, origin);
     let mut resp = ok_json(&json!({ "user": updated.to_json() }));

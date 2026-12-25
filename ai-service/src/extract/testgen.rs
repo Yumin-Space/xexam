@@ -168,6 +168,34 @@ pub fn csv_tricky() -> String {
         .to_string()
 }
 
+/// The package relationships that name the main part.
+pub fn root_rels(target: &str) -> String {
+    format!(
+        "<Relationships><Relationship Id=\"rId1\" Type=\"urn:t/officeDocument\" Target=\"{target}\"/></Relationships>"
+    )
+}
+
+/// `package` with members renamed (from, to) and members added.
+pub fn repack(package: &[u8], rename: &[(&str, &str)], add: &[(&str, &[u8])]) -> Vec<u8> {
+    use std::io::Read;
+    let mut a = zip::ZipArchive::new(std::io::Cursor::new(package)).expect("zip");
+    let mut members: Vec<(String, Vec<u8>)> = Vec::new();
+    for i in 0..a.len() {
+        let mut f = a.by_index(i).expect("member");
+        let name = f.name().expect("name").into_owned();
+        let mut data = Vec::new();
+        f.read_to_end(&mut data).expect("read");
+        let to = rename.iter().find(|(from, _)| *from == name);
+        members.push((to.map_or(name, |(_, t)| t.to_string()), data));
+    }
+    members.extend(add.iter().map(|(n, d)| (n.to_string(), d.to_vec())));
+    let refs: Vec<(&str, &[u8])> = members
+        .iter()
+        .map(|(n, d)| (n.as_str(), d.as_slice()))
+        .collect();
+    zip_of(&refs)
+}
+
 // —— DOCX ———————————————————————————————————————————————————————————————————————————————————————————————————————————
 
 /// One body element of a generated DOCX.
@@ -590,6 +618,34 @@ pub fn pdf_latin(pages: &[&str]) -> Vec<u8> {
     )
     .into_bytes();
     b.finish(catalog, "")
+}
+
+/// Two pages: Helvetica text, then the string operand `shown` in the font object `font`.
+pub fn pdf_with_second_page(first: &str, font: &str, shown: &str) -> Vec<u8> {
+    let mut b = PdfBuilder::new();
+    let catalog = b.add(b"<< /Type /Catalog /Pages 2 0 R >>");
+    b.add(b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>");
+    for (f, c) in [(5, 6), (7, 8)] {
+        b.add(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 {f} 0 R >> >> /Contents {c} 0 R >>").as_bytes());
+    }
+    b.add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
+    b.stream(
+        "",
+        format!("BT /F1 12 Tf 72 720 Td ({}) Tj ET", pdf_escape(first)).as_bytes(),
+    );
+    b.add(font.as_bytes());
+    b.stream(
+        "",
+        format!("BT /F1 12 Tf 72 720 Td {shown} Tj ET").as_bytes(),
+    );
+    b.finish(catalog, "")
+}
+
+/// A Type0 font object with a predefined CMap name and no embedded font.
+pub fn pdf_cjk_font(encoding: &str) -> String {
+    format!(
+        "<< /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /{encoding} /DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 /BaseFont /STSong-Light /DW 1000 /W [1 [500 500]] /FontDescriptor << /Type /FontDescriptor /FontName /STSong-Light /Flags 4 >> >>] >>"
+    )
 }
 
 /// `n` pages without text.

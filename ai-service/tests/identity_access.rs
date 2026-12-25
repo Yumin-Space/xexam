@@ -79,7 +79,11 @@ async fn invalid_identities_answer_backend_down() {
         );
     }
     assert!(captured_contains("refused a request without a valid identity (requests must come through Nginx; XEXAM_INTERNAL_TOKEN must be the same for both services)"));
-    // at most one line a minute (eleven refusals above, one line)
+    // a wrong time has its own line, which does not blame the token
+    assert!(captured_contains(
+        "s): the clocks of the backend and ai-service machines must agree"
+    ));
+    // at most one line a minute (nine refusals above, one line)
     assert!(!t.app.0.identity_log.allow());
     let (s, _) = t.get("/api/ai/status", &sam).await;
     assert_eq!(s, 200);

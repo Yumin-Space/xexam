@@ -2,7 +2,7 @@
 // across the reload that follows a sign-in after someone else's sign-out.
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
-import { DEFAULT_SETTINGS, cacheSettings, cachedSettings, carryLanguage, firstPaintSettings, normalizeSettings, rememberUser } from './settings-cache.ts';
+import { DEFAULT_SETTINGS, cacheSettings, cachedSettings, carryLanguage, firstPaintSettings, langToStore, normalizeSettings, rememberUser } from './settings-cache.ts';
 import { setStorageOwner } from './storage-keys.ts';
 
 function memStorage(): { store: Storage; mem: Map<string, string> } {
@@ -107,4 +107,16 @@ test('notifications default to on and the time zone to auto; odd values fall bac
   assert.equal(normalizeSettings({ tz: 'America/Argentina/Buenos_Aires' }).tz, 'America/Argentina/Buenos_Aires');
   assert.equal(normalizeSettings({ tz: 'Etc/GMT+5' }).tz, 'Etc/GMT+5');
   for (const bad of ['', 'Mars Base', 'a'.repeat(65), 5, null, '../x?']) assert.equal(normalizeSettings({ tz: bad }).tz, 'auto', String(bad));
+});
+
+test('langToStore: an account with a language keeps it in every browser; one without gets the language in use, once', () => {
+  const s = { ...DEFAULT_SETTINGS };
+  assert.equal(langToStore('zh', s, true), null, 'a new browser does not change the account');
+  assert.equal(langToStore('zh', s, false), 'zh', 'the first sign-in keeps the language of the sign-in page');
+  assert.equal(langToStore('en', s, false), 'en', 'also when it is the default');
+  assert.equal(langToStore(null, s, false), 'en', 'an account that has always been read in English');
+  // an older server does not say it: as before
+  assert.equal(langToStore('zh', s, undefined), 'zh');
+  assert.equal(langToStore('zh', { ...s, theme: 'dark' }, undefined), null);
+  assert.equal(langToStore(null, s, undefined), null);
 });

@@ -79,9 +79,13 @@
 /* v1.1 TL-5: the locked page of an exam whose time ran out */
 .timeup { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(0, 0, 0, .45); }
 .timeup-card { max-width: 420px; width: 100%; padding: 24px 22px; text-align: center; background: var(--card); border: 1px solid var(--line-soft); border-radius: 12px; box-shadow: var(--shadow-xs); }
-.timeup-card h2 { margin: 0 0 8px; font-size: 20px; }
+.timeup-card h2 { margin: 0 0 8px; font-size: 20px; text-wrap: balance; }
 .timeup-card h2:focus { outline: none; }
-.timeup-card p { margin: 0; color: var(--ink2); }
+.timeup-card p { margin: 0; color: var(--ink2); overflow-wrap: anywhere; text-wrap: balance; }
+/* v3.8: the same cover with its buttons (the session goes on on another device, or is over there): side by side while both
+   labels fit on one line, else one under the other */
+.timeup-acts { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 20px; }
+.timeup-acts .btn { flex: 1 1 auto; min-height: 44px; }
 /* The progress meter: a thin bar below the row on wide screens, the row's bottom edge on phones */
 /* the bar reaches 6 px past the cards (its negative margin pulls the exit button out); the line ends with them */
 .meter { flex: 0 0 calc(100% - 6px); height: 4px; margin: 4px 0 0; background: var(--hover-strong); border-radius: 999px; overflow: hidden; pointer-events: none; }
@@ -120,6 +124,14 @@
 /* "Mark to revisit" (the flag icon, v1.0) when on: readable in both themes (ink on a soft yellow, never ink on the plain
    --mark fill), with a 1px --ink2 edge (the yellow alone is under 3:1 on white) and no extra frame. */
 .pfoot .flagbtn[aria-pressed="true"] { background: var(--mnemo-bg); border-color: var(--ink2); color: var(--ink); box-shadow: none; }
+/* v3.8 (wide screens): the bar rests at the foot of the card, and stays at the bottom of the window while that foot is below it: Next
+   keeps its place after "Check answer", however long the explanation is. The card's bottom padding moves into the bar */
+@media (min-width: 881px) and (min-height: 501px) {
+  .wrap.qz .paper { padding-bottom: 0; }
+  .paper > .pfoot { position: sticky; bottom: 0; z-index: 2; padding-bottom: 16px; background: var(--card); }
+  /* a control reached with Tab never hides behind the bar */
+  .wrap.qz .paper :is(.opt, .strike-btn, .chip, .fig) { scroll-margin-bottom: 96px; }
+}
 /* A wide bar whose labels do not fit on one row (pages/quiz.ts fitWideBar): Previous and the flag become 44 px icons first
    (pf-c1), then the two AI buttons too (pf-c2, with the small AI mark of the phone bar). Names and tips stay. */
 @media (min-width: 881px) and (min-height: 501px) {
@@ -136,7 +148,8 @@
 
 /* ---------- Answer sheet (QZ-5) ---------- */
 .rail {
-  position: sticky; top: 16px; display: flex; flex-direction: column; max-height: calc(100vh - 32px);
+  /* (the sheet starts 82 px from the top of the page and keeps 16 px under it: it fits the window before the page is scrolled too) */
+  position: sticky; top: 16px; display: flex; flex-direction: column; max-height: calc(100vh - 98px);
   background: var(--card); border: 1px solid var(--line-soft); border-radius: 10px; padding: 16px 18px 18px; box-shadow: var(--shadow-xs);
 }
 .rail-sum { flex: none; display: block; }
@@ -494,7 +507,7 @@ html[data-hand] .pverdict svg { background: #fff; border-radius: 50%; padding: 2
 .pverdict.ng { background: var(--ans-w-bg, var(--answer-wrong-solid)); color: var(--ans-ink, var(--on-answer-solid)); box-shadow: inset 0 0 0 1px var(--ans-w-bd, transparent); }
 .pverdict.ok svg { stroke: var(--ans-r-ac, currentColor); }
 .pverdict.ng svg { stroke: var(--ans-w-ac, currentColor); }
-.pverdict:focus { outline: none; }
+.pverdict:focus, .qz .stem:focus { outline: none; }
 .pfeed .verdict { margin-top: 8px; }
 
 /* Answer sheet in a practice: checked questions filled right / wrong (the legend and the tile names say which), in the same

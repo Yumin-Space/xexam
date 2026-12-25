@@ -128,15 +128,6 @@ export function shownCode(code: string, admin: boolean): string {
 /** Provider problems that pass by themselves: a failed test with one of them leaves AI on */
 export const TRANSIENT_CODES: readonly string[] = ['ai.up.rateLimit', 'ai.up.overloaded', 'ai.up.server', 'ai.up.timeout', 'ai.up.connect'];
 
-/** The hint under a failed test: check the key, the model and address, or the connection */
-export function testHint(code: string | null): 'auth' | 'model' | 'connect' | 'slow' | null {
-  if (code === 'ai.up.auth') return 'auth';
-  if (code === 'ai.up.notFound' || code === 'ai.up.badRequest') return 'model';
-  if (code === 'ai.up.connect') return 'connect';
-  if (code === 'ai.up.timeout') return 'slow';
-  return null;
-}
-
 /** The models offered by the model picker: every model containing the typed text (any case); all of them when nothing
  *  is typed. Gateways can list many models (dozens to hundreds), so the picker shows this in a scrolling list. */
 export function filterModels(models: readonly string[], query: string): string[] {
@@ -356,19 +347,24 @@ export interface LimitIssue {
 
 const whole = (s: string): number | null => (/^\d{1,9}$/.test(s.trim()) ? Number(s.trim()) : null);
 
-/** The first problem of the form, or null: every field in its range first (in field order), then the order of the caps */
-export function limitIssue(form: LimitsForm, ranges?: LimitRanges): LimitIssue | null {
-  for (const k of LIMIT_KEYS) {
+/** The first problem of the form, or null: every field in its range first (in field order), then the order of the caps.
+ *  `keys`: only these fields are checked (each tab saves its own ones) */
+export function limitIssue(form: LimitsForm, ranges?: LimitRanges, keys: readonly LimitKey[] = LIMIT_KEYS): LimitIssue | null {
+  for (const k of keys) {
     const n = whole(form[k]);
     const [min, max] = rangeOf(ranges, k);
     if (n == null || n < min || n > max) return { key: k, kind: 'range' };
   }
   // All numbers are valid here
-  if (Number(form.callsPerHour) < Number(form.callsPerMinute)) return { key: 'callsPerHour', kind: 'order' };
-  if (Number(form.callsPerDay) < Number(form.callsPerHour)) return { key: 'callsPerDay', kind: 'order' };
+  if (keys.includes('callsPerHour')) {
+    if (Number(form.callsPerHour) < Number(form.callsPerMinute)) return { key: 'callsPerHour', kind: 'order' };
+    if (Number(form.callsPerDay) < Number(form.callsPerHour)) return { key: 'callsPerDay', kind: 'order' };
+  }
   // The composition rule (A0), the bank mode first
-  if (!compOk(form.genBankSingle, form.genBankMulti)) return { key: 'genBankMulti', kind: 'comp' };
-  if (!compOk(form.genWrongSingle, form.genWrongMulti)) return { key: 'genWrongMulti', kind: 'comp' };
+  if (keys.includes('genBankMulti')) {
+    if (!compOk(form.genBankSingle, form.genBankMulti)) return { key: 'genBankMulti', kind: 'comp' };
+    if (!compOk(form.genWrongSingle, form.genWrongMulti)) return { key: 'genWrongMulti', kind: 'comp' };
+  }
   return null;
 }
 
@@ -408,19 +404,45 @@ export function genCallLive(text: string, ranges?: LimitRanges): { q: number } |
   return { q: perCall(n, null) };
 }
 
+/**
+ * The fewest AI calls one generation needs with the question counts and the length of the form, when that is more than its call
+ * limit; null = the limit is enough, is lifted, or a field is not a valid number yet
+ */
+export function genCallsShort(form: LimitsForm, ranges?: LimitRanges): number | null {
+  if (form.genUnlimited === '1') return null;
+  const max = whole(form.genMaxCalls);
+  const per = genCallLive(form.genCallTokens, ranges)?.q;
+  const totals = [compTotal(form.genBankSingle, form.genBankMulti), compTotal(form.genWrongSingle, form.genWrongMulti)].filter((n) => !Number.isNaN(n));
+  if (max == null || per == null || totals.length === 0) return null;
+  const need = Math.ceil(Math.max(...totals) / per);
+  return need > max ? need : null;
+}
+
 /** The first field with a problem (range or order), or null */
 export function limitProblem(form: LimitsForm, ranges?: LimitRanges): LimitKey | null {
   return limitIssue(form, ranges)?.key ?? null;
 }
 
-/** The changed limits (only valid numbers; check limitProblem first) */
-export function limitsUpdate(saved: LimitValues, form: LimitsForm): LimitValues {
+/** The changed limits of `keys` (only valid numbers; check limitProblem first) */
+export function limitsUpdate(saved: LimitValues, form: LimitsForm, keys: readonly LimitKey[] = LIMIT_KEYS): LimitValues {
   const u: LimitValues = {};
-  for (const k of LIMIT_KEYS) {
+  for (const k of keys) {
     const s = form[k].trim();
     if (/^\d{1,9}$/.test(s) && Number(s) !== (saved[k] ?? DEFAULT_LIMITS[k])) u[k] = Number(s);
   }
   return u;
+}
+
+/**
+ * The form after the limits were read or saved again: a field that was typed into (it differs from the values it was filled
+ * from) keeps its text, every other one takes the new value. `reset`: these take the new value in any case (just saved).
+ */
+export function mergeLimitsForm(form: LimitsForm | null, before: LimitValues | null, now: LimitValues, reset: readonly LimitKey[] = []): LimitsForm {
+  const next = limitsFormOf(now);
+  if (!form || !before) return next;
+  const old = limitsFormOf(before);
+  for (const k of LIMIT_KEYS) if (form[k] !== old[k] && !reset.includes(k)) next[k] = form[k];
+  return next;
 }
 
 /** The typed provider limits as entered (no hidden margin) and the even gap between two requests in seconds (60 / rpm) */
@@ -498,9 +520,15 @@ export function blockTag(c: Pick<UserCalls, 'blocked'> | undefined): { kind: 'ti
   return { kind: b.cap === 'day' ? 'today' : 'timed', retryAt: b.retryAt };
 }
 
-/** The figures of a user's line "1 min 2 / 5 · 1 h 7 / 20 · today 37 / 100": "used / limit" for each window */
-export function callsFigures(c: UserCalls | undefined, limits: LimitValues | undefined): { minute: string; hour: string; day: string } | null {
+/** Whether the request caps do not apply to this role (administrators, while "exempt" is ticked) */
+export const callsExempt = (role: string | undefined, limits: LimitValues | undefined): boolean =>
+  role === 'admin' && (limits?.callsAdminsExempt ?? DEFAULT_LIMITS.callsAdminsExempt) === 1;
+
+/** The figures of a user's line "1 min 2 / 5 · 1 h 7 / 20 · today 37 / 100": "used / limit" for each window; the bare
+ *  counts of a user without a limit (`exempt`) */
+export function callsFigures(c: UserCalls | undefined, limits: LimitValues | undefined, exempt = false): { minute: string; hour: string; day: string } | null {
   if (!c) return null;
+  if (exempt) return { minute: String(c.used.minute), hour: String(c.used.hour), day: String(c.used.day) };
   const cap = (k: 'callsPerMinute' | 'callsPerHour' | 'callsPerDay'): number => limits?.[k] ?? DEFAULT_LIMITS[k];
   return {
     minute: `${c.used.minute} / ${cap('callsPerMinute')}`,
@@ -509,9 +537,11 @@ export function callsFigures(c: UserCalls | undefined, limits: LimitValues | und
   };
 }
 
-/** The "今天" cell of Usage > By user: `today / callsPerDay` (an older service sends no `today`: a dash) */
-export function todayCell(today: number | undefined, callsPerDay: number | undefined): string {
-  return today == null ? '–' : `${today} / ${callsPerDay ?? DEFAULT_LIMITS.callsPerDay}`;
+/** The "今天" cell of Usage > By user: `today / callsPerDay`, or the count alone without a limit (an older service sends no
+ *  `today`: a dash) */
+export function todayCell(today: number | undefined, callsPerDay: number | undefined, exempt = false): string {
+  if (today == null) return '–';
+  return exempt ? String(today) : `${today} / ${callsPerDay ?? DEFAULT_LIMITS.callsPerDay}`;
 }
 
 // ---------------------------------------------------------------- summaries once saved and tested (AS-4)
@@ -676,6 +706,22 @@ export function isRotation(saved: AiConnection | null, form: ConnForm): boolean 
   return fieldsOf(form.provider).slots.some((k) => form.keys[k].trim() !== '' && saved.keys[k].set);
 }
 
+/**
+ * The open form after the connection was changed elsewhere (three-way): a field that still holds what the form was opened
+ * with takes the new saved value; everything changed by hand, the typed keys and the ticked removals stay.
+ */
+export function mergeConnForm(form: ConnForm, base: AiConnection, now: AiConnection): ConnForm {
+  const pick = <T>(typed: T, was: T, is: T): T => (typed === was ? is : typed);
+  return {
+    ...form,
+    name: form.name.trim() === base.name ? now.name : form.name,
+    baseUrl: normalizeUrl(form.baseUrl) === normalizeUrl(base.baseUrl) ? now.baseUrl : form.baseUrl,
+    provider: pick<AiProvider>(form.provider, base.provider, now.provider),
+    format: pick<AiFormat>(form.format, base.format, now.format),
+    gatewayAuth: pick<AiGatewayAuth>(form.gatewayAuth, base.gatewayAuth, now.gatewayAuth),
+  };
+}
+
 export type ConnResult =
   | { ok: true; key: 'ai.set.conn.ok' | 'ai.set.conn.okNoList' | 'ai.set.conn.rotated'; n: number }
   | { ok: false; key: 'ai.set.conn.fail' | 'ai.set.conn.rotateFail'; code: string };
@@ -807,6 +853,10 @@ export interface ModelGroup {
   name: string;
   status: 'ok' | 'broken';
   models: Array<{ id: string; context: number | null; inPool: boolean }>;
+  /** Whether the service lists its models; null: not asked yet */
+  listed: boolean | null;
+  /** Why its list could not be read (a code), or null */
+  error: string | null;
 }
 
 /**
@@ -817,7 +867,9 @@ export function modelGroups(list: AiModelList | null, s: Pick<AiSettings, 'pool'
   const out: ModelGroup[] = [];
   for (const c of s.connections) {
     if (!connOn(c)) continue;
-    const listed = list?.connections.find((x) => x.id === c.id);
+    // A row read while the connection was off says nothing about its models: it was not asked
+    const row = list?.connections.find((x) => x.id === c.id);
+    const listed = row?.enabled === false ? undefined : row;
     const byId = new Map<string, { id: string; context: number | null; inPool: boolean }>();
     for (const m of listed?.models ?? []) byId.set(m.id, { id: m.id, context: m.context, inPool: m.poolId != null && m.status === 'ok' });
     for (const m of s.pool) {
@@ -828,10 +880,30 @@ export function modelGroups(list: AiModelList | null, s: Pick<AiSettings, 'pool'
     }
     const ids = filterModels(orderModels([...byId.keys()]), query);
     if (!ids.length && query.trim()) continue;
-    out.push({ connectionId: c.id, name: c.name, status: c.status, models: ids.flatMap((id) => byId.get(id) ?? []) });
+    out.push({ connectionId: c.id, name: c.name, status: c.status, models: ids.flatMap((id) => byId.get(id) ?? []), listed: listed ? listed.listed : null, error: listed?.error ?? null });
   }
   return out;
 }
+
+/** What the picker says instead of models: still loading, nothing contains the typed text, the list could not be read (a
+ *  code), or nothing (a broken connection says so in its header; a service without a list is typed by hand). `groups`: unfiltered */
+export function emptyListNote(groups: readonly ModelGroup[], busy: boolean, typed: boolean): 'loading' | 'noMatch' | { error: string } | null {
+  if (busy) return 'loading';
+  if (typed && groups.some((g) => g.models.length)) return 'noMatch';
+  const failed = groups.find((g) => g.error != null && g.status !== 'broken');
+  return failed?.error ? { error: failed.error } : null;
+}
+
+/** The line(s) under the model rows: how many models there are, the connections whose list could not be read (a broken one
+ *  already has its own warning), and whether a working service simply has no list */
+export function listSummary(groups: readonly ModelGroup[]): { n: number; failed: Array<{ name: string; error: string }>; noList: boolean } {
+  const n = groups.reduce((a, g) => a + g.models.length, 0);
+  const failed = groups.flatMap((g) => (g.error != null && g.status !== 'broken' ? [{ name: g.name, error: g.error }] : []));
+  return { n, failed, noList: n === 0 && groups.some((g) => g.listed === false && g.error == null) };
+}
+
+/** A reason inside a longer sentence: without its own full stop */
+export const inSentence = (reason: string): string => reason.replace(/[.\u3002]$/, '');
 
 /** The model preselected for the first AI+ switch-on: the first likely chat model of the first working connection that is on */
 export function firstChoice(list: AiModelList | null, s: Pick<AiSettings, 'pool' | 'connections'>): ModelRef | null {
@@ -841,6 +913,15 @@ export function firstChoice(list: AiModelList | null, s: Pick<AiSettings, 'pool'
     if (m) return { connectionId: g.connectionId, model: m.id };
   }
   return null;
+}
+
+/** The choice for the first switch-on, or '' when it cannot be used any more: its connection was deleted or switched off, or
+ *  it is broken while another model could be offered (a model picked by hand stays then: it can still be tested) */
+export function validChoice(key: string, s: Pick<AiSettings, 'pool' | 'connections'>, list: AiModelList | null, byHand = false): string {
+  const r = parseRefKey(key);
+  const c = r && s.connections.find((x) => x.id === r.connectionId);
+  if (!c || !connOn(c)) return '';
+  return !byHand && c.status === 'broken' && firstChoice(list, s) ? '' : key;
 }
 
 /** The pool models a deleted connection's default can move to: tested models of the other working connections that are on */

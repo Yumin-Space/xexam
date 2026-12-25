@@ -18,6 +18,30 @@ pub fn norm(s: &str) -> String {
         .collect()
 }
 
+/// The key two options are compared by: case, spaces and a closing sentence mark do not matter, every other symbol does
+/// ("a == b" and "a != b", "C" and "C++", "-5" and "5" are different options). The ASCII `!` and `?` stay: "n!" is not "n".
+pub fn option_norm(s: &str) -> String {
+    let flat = s
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let cut = flat
+        .trim_end_matches(|c: char| {
+            c == ' '
+                || matches!(
+                    c,
+                    '。' | '．' | '.' | '，' | ',' | '、' | '；' | ';' | '！' | '？'
+                )
+        })
+        .to_string();
+    if cut.is_empty() {
+        flat
+    } else {
+        cut
+    }
+}
+
 /// Character n-grams of `norm(s)`; shorter than `n` gives `{norm(s)}` (nothing when that is empty).
 pub fn grams(s: &str, n: usize) -> HashSet<String> {
     let chars: Vec<char> = norm(s).chars().collect();
@@ -35,38 +59,76 @@ pub fn grams(s: &str, n: usize) -> HashSet<String> {
     out
 }
 
-fn jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
+/// The n-grams of [`grams`] as sorted hashes without repeats: a large bank holds thousands of stems, and one string per
+/// n-gram would take hundreds of megabytes.
+fn gram_hashes(s: &str, n: usize) -> Vec<u64> {
+    let hash = |w: &[char]| {
+        w.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &c| {
+            (h ^ u64::from(u32::from(c))).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+    };
+    let chars: Vec<char> = norm(s).chars().collect();
+    if chars.is_empty() || n == 0 {
+        return Vec::new();
+    }
+    let mut out: Vec<u64> = if chars.len() < n {
+        vec![hash(&chars)]
+    } else {
+        chars.windows(n).map(hash).collect()
+    };
+    out.sort_unstable();
+    out.dedup();
+    out.shrink_to_fit();
+    out
+}
+
+/// The Jaccard index of two sorted sets; 0 as soon as the sizes alone keep it below `at`.
+fn jaccard(a: &[u64], b: &[u64], at: f64) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
     }
-    let inter = a.intersection(b).count() as f64;
-    let union = (a.len() + b.len()) as f64 - inter;
-    inter / union
+    let (small, large) = (a.len().min(b.len()) as f64, a.len().max(b.len()) as f64);
+    if small / large < at {
+        return 0.0;
+    }
+    let (mut i, mut j, mut inter) = (0, 0, 0usize);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+            std::cmp::Ordering::Equal => {
+                inter += 1;
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    let inter = inter as f64;
+    inter / ((a.len() + b.len()) as f64 - inter)
 }
 
 /// Similarity of two stems: the larger of the Jaccard index of the English 4-grams and of the Chinese 2-grams.
 pub fn similarity(a: &Tri, b: &Tri) -> f64 {
-    let en = jaccard(&grams(&a.en, 4), &grams(&b.en, 4));
-    let zh = jaccard(&grams(&a.zh, 2), &grams(&b.zh, 2));
-    en.max(zh)
+    Stem::of(a).sim(&Stem::of(b), 0.0)
 }
 
 /// The n-gram sets of a stem, computed once.
 struct Stem {
-    en: HashSet<String>,
-    zh: HashSet<String>,
+    en: Vec<u64>,
+    zh: Vec<u64>,
 }
 
 impl Stem {
     fn of(t: &Tri) -> Stem {
         Stem {
-            en: grams(&t.en, 4),
-            zh: grams(&t.zh, 2),
+            en: gram_hashes(&t.en, 4),
+            zh: gram_hashes(&t.zh, 2),
         }
     }
 
-    fn sim(&self, o: &Stem) -> f64 {
-        jaccard(&self.en, &o.en).max(jaccard(&self.zh, &o.zh))
+    /// The similarity when it is at least `at` (a smaller one may come out as 0).
+    fn sim(&self, o: &Stem, at: f64) -> f64 {
+        jaccard(&self.en, &o.en, at).max(jaccard(&self.zh, &o.zh, at))
     }
 }
 
@@ -83,7 +145,7 @@ fn cut_tri(t: &Tri, n: usize) -> Tri {
 }
 
 fn option_key(options: &[Tri]) -> Vec<String> {
-    let mut v: Vec<String> = options.iter().map(|o| norm(&o.en)).collect();
+    let mut v: Vec<String> = options.iter().map(|o| option_norm(&o.en)).collect();
     v.sort();
     v
 }
@@ -130,7 +192,11 @@ impl Deduper {
         } else {
             (COPY_SIM, DUP_SIM)
         };
-        if self.source.iter().any(|s| cut_stem.sim(s) >= copy_at) {
+        if self
+            .source
+            .iter()
+            .any(|s| cut_stem.sim(s, copy_at) >= copy_at)
+        {
             return Err(Reject::Copy);
         }
         let full = Stem::of(stem);
@@ -138,7 +204,7 @@ impl Deduper {
             .accepted
             .iter()
             .chain(self.previous.iter())
-            .any(|s| full.sim(s) >= dup_at)
+            .any(|s| full.sim(s, dup_at) >= dup_at)
         {
             return Err(Reject::Duplicate);
         }
@@ -185,6 +251,47 @@ mod tests {
         assert!((similarity(&a, &a) - 1.0).abs() < 1e-9);
         let b = stem("", "");
         assert_eq!(similarity(&a, &b), 0.0);
+    }
+
+    /// The rule in its plain form (one string per n-gram), to compare the fast one with.
+    fn plain(a: &Tri, b: &Tri) -> f64 {
+        let j = |x: HashSet<String>, y: HashSet<String>| {
+            if x.is_empty() || y.is_empty() {
+                return 0.0;
+            }
+            let inter = x.intersection(&y).count() as f64;
+            inter / ((x.len() + y.len()) as f64 - inter)
+        };
+        j(grams(&a.en, 4), grams(&b.en, 4)).max(j(grams(&a.zh, 2), grams(&b.zh, 2)))
+    }
+
+    #[test]
+    fn hashed_ngrams_give_the_same_similarity_and_the_same_verdicts() {
+        let mut close = 0;
+        for n in 0..60usize {
+            let a = tri(n, 12);
+            // more and more of the words of another text, texts of other lengths, short and empty ones
+            let mut b = tri(n + 1000, 12);
+            let keep = n % 13;
+            let words: Vec<&str> = a.en.split(' ').take(keep).collect();
+            b.en = format!("{} {}", words.join(" "), en_text(n + 500, 12 - keep));
+            b.zh =
+                a.zh.chars()
+                    .take(keep)
+                    .chain(han(n + 700, 6).chars())
+                    .collect();
+            if n % 10 == 9 {
+                b = stem(&a.en[..3], "");
+            }
+            let want = plain(&a, &b);
+            assert!((similarity(&a, &b) - want).abs() < 1e-12, "{n}");
+            for at in [COPY_SIM, DUP_SIM, SAME_SIM] {
+                let got = Stem::of(&a).sim(&Stem::of(&b), at) >= at;
+                assert_eq!(got, want >= at, "{n} at {at}");
+                close += usize::from(got);
+            }
+        }
+        assert!(close > 5, "both verdicts are covered: {close}");
     }
 
     #[test]

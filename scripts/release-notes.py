@@ -54,7 +54,7 @@ def main():
     print('docker pull %s/xexam-ai-service:v%s' % (prefix, version))
     for m in mirrors:
         print()
-        print('# The same images on %s (private mirror: docker login %s first)' % (m.split('/')[0], m.split('/')[0]))
+        print('# The same images on %s (public mirror, no login needed)' % m.split('/')[0])
         print('docker pull %s/xexam-frontend:v%s' % (m, version))
         print('docker pull %s/xexam-backend:v%s' % (m, version))
         print('docker pull %s/xexam-ai-service:v%s' % (m, version))

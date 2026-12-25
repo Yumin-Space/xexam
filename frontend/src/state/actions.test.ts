@@ -115,6 +115,7 @@ const { S } = await import('./store.ts');
 const { clearSaved, loadSaved, storedSessionKey } = await import('./session-storage.ts');
 const { unsentResults } = await import('./unsent-results.ts');
 const dash = await import('./dashboard.ts');
+const { installAppNav, noteBackState, resetAppBackForTest } = await import('./app-back.ts');
 const { setRetryPause } = await import('../api/client.ts');
 const { t } = await import('../i18n/index.ts');
 type Question = NonNullable<typeof S.bank>['questions'][number];
@@ -212,7 +213,7 @@ test('"Save again" on exam A keeps exam B that was saved for later', async () =>
   const result = S.result;
   assert.equal(result?.key, a);
   assert.equal(result?.unsaved?.state, 'unsaved');
-  assert.equal(storedSessionKey(), a, 'the answers stay while the result is not saved');
+  assert.deepEqual([storedSessionKey(), unsentResults().map((x) => x.key)], [null, [a]], 'finished: only the request waits');
 
   const b = await startAndAnswer(['b1', 'b2'], 'B');
   A.leaveQuiz();
@@ -227,6 +228,199 @@ test('"Save again" on exam A keeps exam B that was saved for later', async () =>
   assert.equal(calls.filter((c) => c.path === '/api/attempt').at(-1)?.body.key, a);
   assert.equal(storedSessionKey(), b);
   assert.deepEqual(loadSaved(S.bank)?.answers, { b1: ['B'] });
+});
+
+test('the server had this quiz already with other answers: the saved record is shown with one line, not the answers of this page', async () => {
+  installAppNav({ route: () => S.route, ready: () => true, authView: () => false, gate: () => false, go: () => {}, leaveQuiz: () => {} });
+  A.setRenderer(noteBackState);
+  try {
+    const first = (): Answer => ({ body: { ...progress(2), duplicate: true, differs: true, recordId: 33 } });
+    server.override.set('/api/attempt', first);
+    // submit
+    await startAndAnswer(['a1', 'a2']);
+    await A.submit();
+    await settle();
+    assert.deepEqual([S.route, S.result, storedSessionKey(), toasts], [{ name: 'record', id: 33 }, null, null, [t('result.firstCounts.exam')]]);
+    const p = S.progress as unknown as Json;
+    assert.deepEqual([p.marker, 'duplicate' in p, 'differs' in p], [2, false, false]);
+    // "Save again"
+    server.override.set('/api/attempt', () => refuse(500));
+    A.startSession([q('a1')], 'all', 'practice');
+    await settle();
+    await A.submit();
+    await settle();
+    toasts.length = 0;
+    server.override.set('/api/attempt', first);
+    await A.retryUnsavedResult();
+    await settle();
+    assert.deepEqual([S.route.name, S.result, unsentResults(), toasts], ['record', null, [], [t('result.firstCounts.practice')]]);
+    // sent by itself, the person is somewhere else: only said
+    await finishedUnsaved();
+    server.override.set('/api/attempt', first);
+    toasts.length = 0;
+    await page('about');
+    assert.deepEqual([S.route.name, S.result, unsentResults(), toasts], ['about', null, [], [t('result.firstCounts.exam')]]);
+    // the same answers again (the first answer was lost) are an ordinary save
+    server.override.set('/api/attempt', () => ({ body: { ...progress(2), duplicate: true, recordId: 34 } }));
+    toasts.length = 0;
+    const key = await startAndAnswer(['a1']);
+    await A.submit();
+    await settle();
+    assert.deepEqual([S.route.name, (S.result as { key: string } | null)?.key, toasts], ['result', key, []]);
+  } finally {
+    A.setRenderer(() => {});
+    resetAppBackForTest();
+  }
+});
+
+test('a result that is sent later says how long ago the quiz was finished', async () => {
+  const a = await finishedUnsaved();
+  const now = Date.now;
+  Date.now = () => now() + 7_200_000;
+  try {
+    server.override.clear();
+    calls.length = 0;
+    await page('about');
+  } finally {
+    Date.now = now;
+  }
+  const sent = calls.find((c) => c.path === '/api/attempt')!.body;
+  assert.deepEqual([sent.key, sent.finishedAt, sent.ask], [a, undefined, undefined]);
+  assert.ok(Math.abs((sent.ago as number) - 7200) <= 2, String(sent.ago));
+});
+
+test('an older result that hangs does not hold up the one that is finished now', async () => {
+  await finishedUnsaved();
+  const old = gate('/api/attempt');
+  await page('about');
+  assert.equal(count('/api/attempt'), 1, 'the older one is on its way');
+  const b = await startAndAnswer(['b1']);
+  const done = A.submit();
+  await settle();
+  server.override.set('/api/attempt', () => null);
+  await done;
+  await settle();
+  assert.deepEqual([S.result?.key, S.result?.unsaved], [b, undefined]);
+  await old.open();
+});
+
+test('a quiz never has more questions than one record can hold', async () => {
+  A.startSession(Array.from({ length: 10_001 }, (_, i) => ({ ...q('a1'), id: `x${i}` })), 'retry', 'practice');
+  await settle();
+  assert.equal(S.session?.qs.length, 10_000);
+});
+
+test('"Send now" says whether it worked', async () => {
+  await finishedUnsaved();
+  await page('study');
+  toasts.length = 0;
+  const run = A.sendUnsentNow();
+  assert.equal(A.isSendingUnsent(), true);
+  await run;
+  assert.deepEqual([toasts, A.isSendingUnsent(), unsentResults().length], [[t('home.unsent.failed')], false, 1]);
+  server.override.clear();
+  await A.sendUnsentNow();
+  assert.deepEqual([toasts.at(-1), unsentResults()], [t('result.unsaved.done'), []]);
+});
+
+test('"Send now" while a try that had begun before is about to fail: tried once more before anything is said', async () => {
+  await finishedUnsaved();
+  const old = gate('/api/attempt');
+  await page('study');
+  toasts.length = 0;
+  const run = A.sendUnsentNow();
+  await settle();
+  assert.equal(count('/api/attempt'), 1);
+  await old.open(refuse(429));
+  await run;
+  assert.deepEqual([toasts, unsentResults()], [[t('result.unsaved.done')], []]);
+});
+
+for (const status of [400, 409]) {
+  test(`"Send now" on a result that the server refuses for good (${status}): the reason stays, nothing says "saved"`, async () => {
+    await finishedUnsaved();
+    await page('study');
+    toasts.length = 0;
+    server.override.set('/api/attempt', () => refuse(status));
+    await A.sendUnsentNow();
+    await settle();
+    assert.deepEqual([toasts.length, toasts.includes(t('result.unsaved.done')), unsentResults()], [1, false, []]);
+  });
+}
+
+test('"Send now" on a quiz that was finished elsewhere with other answers: the explanation stays', async () => {
+  await finishedUnsaved();
+  await page('study');
+  toasts.length = 0;
+  server.override.set('/api/attempt', () => ({ body: { ...progress(2), duplicate: true, differs: true, recordId: 33 } }));
+  await A.sendUnsentNow();
+  await settle();
+  assert.equal(toasts.length, 1);
+  assert.ok([t('result.firstCounts.exam'), t('result.firstCounts.practice')].includes(toasts[0]!));
+});
+
+test('the address of a quiz whose result waits for the network does not open it again', async () => {
+  const a = await finishedUnsaved();
+  mem.set('xexam.u7.session.v1', JSON.stringify({ v: 1, ids: ['a1'], answers: {}, key: a, startedAt: 1_700_000_000 }));
+  A.navigate({ name: 'quiz' });
+  await settle();
+  assert.deepEqual([S.route.name, S.session], ['study', null]);
+});
+
+// ---------------------------------------------------------------- the start fails
+
+test('a start that fails in the middle of an exam keeps its address; the network coming back tries again, once, and the exam is open', async () => {
+  const a = await startAndAnswer(['a1', 'a2']);
+  S.session = null;
+  server.override.set('/api/progress', () => refuse(500));
+  await A.boot();
+  await settle();
+  assert.deepEqual([S.phase, S.route.name, loc.hash], ['fatal', 'quiz', '#/quiz']);
+  listeners.get('online')?.forEach((f) => f({}));
+  await settle();
+  assert.deepEqual([S.phase, loc.hash], ['fatal', '#/quiz'], 'still failing: still the error page');
+  server.override.clear();
+  calls.length = 0;
+  for (const type of ['online', 'focus']) listeners.get(type)?.forEach((f) => f({}));
+  await settle();
+  assert.deepEqual([S.phase, S.route.name, S.session?.key, S.session?.answers], ['ready', 'quiz', a, { a1: ['A'] }]);
+  assert.equal(count('/api/progress'), 1, 'one retry');
+});
+
+test('the start draws what arrives in the background together', async () => {
+  let drawn = 0;
+  A.setRenderer(() => { drawn++; });
+  A.renderSoon();
+  A.renderSoon();
+  await new Promise((r) => setTimeout(r, 160));
+  assert.equal(drawn, 1);
+  A.renderSoon();
+  A.render();
+  await new Promise((r) => setTimeout(r, 160));
+  A.setRenderer(() => {});
+  assert.equal(drawn, 2, 'a draw in between has shown it');
+});
+
+test('the warning before an administrator\'s sign-in ends: from the seconds left, whatever the text of the server says; once per end', async () => {
+  const session = (hardEndsAt: string, hardEndsIn?: number): void => void server.override.set('/api/auth/state', () => ({
+    body: { user, library: server.library, categories: server.categories, logVisits: false, session: { rule: 'admin', idleSecs: 1, hardEndsAt, ...(hardEndsIn == null ? {} : { hardEndsIn }) } },
+  }));
+  const soon = (n: number): string => t('auth.hardSoon', { n });
+  session('2001-01-01 00:00:00');
+  await page('about');
+  assert.deepEqual(toasts, [], 'an older server does not say how much is left');
+  session('2001-01-01 00:00:00', 7200);
+  await page('study');
+  assert.deepEqual(toasts, []);
+  session('2001-01-01 00:00:00', 290);
+  await page('about');
+  await page('study');
+  assert.deepEqual(toasts, [soon(5)]);
+  session('2001-01-02 00:00:00', 540);
+  await page('about');
+  assert.deepEqual(toasts, [soon(5), soon(9)]);
+  server.override.clear();
+  await page('study');
 });
 
 test('"Save again" without another quiz clears the saved copy', async () => {
@@ -254,14 +448,17 @@ test('"Save again" refused because the questions are gone (409) keeps exam B too
   assert.equal(storedSessionKey(), b);
 });
 
-/** Exam A is finished while the server refuses to save it (503): its result page is open, its answers are the saved copy */
-async function finishedUnsaved(): Promise<string> {
-  server.override.set('/api/attempt', () => refuse(503));
+/**
+ * Exam A is finished, but the server does not save it; its result page is open. 503 (it works another time): the request is kept
+ * and the exam is over. 400 (refused for good): its answers stay as the saved copy
+ */
+async function finishedUnsaved(status: 503 | 400 = 503): Promise<string> {
+  server.override.set('/api/attempt', () => refuse(status));
   const a = await startAndAnswer(['a1', 'a2']);
   await A.submit();
   await settle();
   assert.equal(S.result?.unsaved?.state, 'unsaved');
-  assert.equal(storedSessionKey(), a);
+  assert.deepEqual([storedSessionKey(), unsentResults().map((x) => x.key)], status === 503 ? [null, [a]] : [a, []]);
   calls.length = 0;
   confirms = [];
   return a;
@@ -307,7 +504,7 @@ test('another saved exam is still asked about before it is replaced', async () =
 });
 
 test('an unsaved exam that was discarded is not sent when another one starts', async () => {
-  await finishedUnsaved();
+  await finishedUnsaved(400);
   clearSaved(); // Discard on Exam & practice
   server.override.clear();
   await A.startExam([q('b1')], 'all');
@@ -318,7 +515,7 @@ test('an unsaved exam that was discarded is not sent when another one starts', a
 
 test('an unsaved exam that was opened again is an exam in progress: its first answers are never sent', async () => {
   for (const open of [A.resumeSession, () => A.navigate({ name: 'quiz' })]) {
-    const a = await finishedUnsaved();
+    const a = await finishedUnsaved(400);
     open();
     await settle();
     assert.equal(S.session?.key, a);
@@ -401,7 +598,7 @@ test('a slow save that fails while another exam is open is kept on this device, 
   assert.equal(S.session?.key, b);
   assert.equal(S.route.name, 'quiz');
   assert.equal(S.result, null);
-  assert.deepEqual(toasts, [t('result.unsaved')]);
+  assert.deepEqual(toasts, [t('result.unsaved.auto')]);
   assert.equal(storedSessionKey(), b);
   assert.equal(JSON.parse(mem.get(UNSENT)!)[0].key, a, 'survives a reload');
   const first = calls.find((c) => c.path === '/api/attempt')!.body;
@@ -435,8 +632,8 @@ test('the network stays down while the other exam is finished too: nothing is lo
   await settle();
   assert.equal(S.result?.key, b);
   assert.equal(S.result?.unsaved?.state, 'unsaved');
-  assert.equal(storedSessionKey(), b);
-  assert.deepEqual(unsentResults().map((x) => x.key), [a]);
+  assert.equal(storedSessionKey(), null);
+  assert.deepEqual(unsentResults().map((x) => x.key), [a, b]);
   server.override.clear();
   calls.length = 0;
   await A.retryUnsavedResult();
@@ -751,7 +948,7 @@ test('a refresh that fails after a delete does not throw; the next check reads t
 
 // ---------------------------------------------------------------- DT-1: the finish dialog
 
-test('the finish dialog lists the empty questions only; the partly answered hotspot has its own sentence', async () => {
+test('the finish dialog lists the empty questions only; the partly answered hotspot has its own sentence and number', async () => {
   const all = server.questions;
   server.questions = [question('h1', 1, 'S1', 'hotspot'), ...Array.from({ length: 12 }, (_, i) => question(`n${i}`))];
   await A.refreshLibrary();
@@ -763,9 +960,125 @@ test('the finish dialog lists the empty questions only; the partly answered hots
   const list = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11].join(t('quiz.dlg.sep'));
   assert.ok(confirms[0]?.includes(t('quiz.dlg.numsMore', { list, n: 2 })), confirms[0]);
   assert.ok(confirms[0]?.includes('12'));
+  // v3.8: the way back goes there, so its number is named too
+  assert.ok(confirms[0]?.includes(t('quiz.dlg.part', { nums: t('quiz.dlg.nums', { list: '1' }) })), confirms[0]);
   await settle();
   server.questions = all;
   await A.refreshLibrary();
+});
+
+// ---------------------------------------------------------------- v3.8: the loop question -> answer -> next
+
+test('the finish dialog: each list is its own paragraph, and the way back goes to the first open question', async () => {
+  A.startSession([q('a1'), q('a2'), q('b1')], 'all', 'practice');
+  await settle();
+  A.pick(q('a1'), 'A');
+  A.checkAnswer(q('a1'));
+  confirms = [];
+  await A.submit();
+  assert.deepEqual(confirms[0]?.split('\n').slice(1), [t('quiz.practice.finish.openBody'), t('quiz.dlg.open', { nums: t('quiz.dlg.nums', { list: ['2', '3'].join(t('quiz.dlg.sep')) }) })]);
+});
+
+test('the way back of the finish dialog goes to the first open question, and stays when the question on screen is open', async () => {
+  const usual = G.confirm;
+  (G.window as Json).confirm = G.confirm = () => false;
+  try {
+    A.startSession([q('a1'), q('a2'), q('b1')], 'all', 'practice');
+    await settle();
+    A.pick(q('a1'), 'A');
+    A.checkAnswer(q('a1'));
+    await A.submit();
+    assert.equal(S.session?.idx, 1);
+    A.go(2);
+    await A.submit();
+    assert.equal(S.session?.idx, 2);
+  } finally {
+    (G.window as Json).confirm = G.confirm = usual;
+  }
+});
+
+test('right after Next a second tap is told apart, until something is done on the new question', async () => {
+  await startAndAnswer(['a1', 'a2']);
+  assert.equal(A.justMoved(), false);
+  A.go(1);
+  assert.equal(A.justMoved(), true);
+  A.pick(q('a2'), 'B');
+  assert.equal(A.justMoved(), false);
+  A.go(0);
+  await new Promise((r) => setTimeout(r, 620));
+  assert.equal(A.justMoved(), false);
+});
+
+test('the result page is drawn once: the records read again after the save do not draw it anew', async () => {
+  await startAndAnswer(['a1', 'a2']);
+  let drawn = 0;
+  A.setRenderer(() => { if (S.route.name === 'result') drawn++; });
+  const held = gate('/api/records');
+  await A.submit();
+  await settle();
+  assert.equal(S.route.name, 'result');
+  const before = drawn;
+  await held.open();
+  A.setRenderer(() => {});
+  assert.equal(drawn, before);
+});
+
+test('a corrected answer key reaches the open quiz, and an unchanged library leaves it alone', async () => {
+  const all = server.questions;
+  A.startSession([q('a1'), q('a2')], 'all', 'practice');
+  await settle();
+  A.pick(q('a1'), 'B');
+  A.checkAnswer(q('a1'));
+  const same = S.session!.qs;
+  await A.refreshLibrary();
+  assert.equal(S.session!.qs, same);
+  toasts.length = 0;
+  server.questions = all.map((x) => (x.id === 'a1' ? { ...x, answer: ['B'] } : x));
+  await A.refreshLibrary();
+  assert.deepEqual([S.session!.qs[0]!.answer, S.session!.answers, [...S.session!.checked], S.session!.idx], [['B'], { a1: ['B'] }, ['a1'], 0]);
+  assert.deepEqual(toasts, [t('quiz.updated')]);
+  server.questions = all;
+  await A.refreshLibrary();
+});
+
+test('the time of a practice stands still while the page is hidden; the clock of the device may be changed', async () => {
+  const doc = document as unknown as { visibilityState?: string };
+  const now = Date.now, steady = performance.now.bind(performance), vis = doc.visibilityState;
+  let wall = 0, run = 0;
+  Date.now = () => now() + wall;
+  performance.now = () => steady() + run;
+  const tick = (ms: number): void => {
+    wall += ms;
+    run += ms;
+  };
+  const used = (): number => Math.floor(A.elapsed());
+  try {
+    for (const limit of [null, 3600]) {
+      doc.visibilityState = 'visible';
+      A.startSession([q('a1'), q('a2')], 'all', limit ? 'exam' : 'practice', { limit });
+      await settle();
+      tick(5_000);
+      assert.equal(used(), 5);
+      doc.visibilityState = 'hidden';
+      A.elapsed();
+      tick(600_000);
+      doc.visibilityState = 'visible';
+      assert.equal(used(), limit ? 605 : 5);
+      wall += 3_600_000;
+      run += 1000;
+      assert.equal(used(), limit ? 606 : 6);
+      wall -= 7_200_000;
+      run += 1000;
+      assert.equal(used(), limit ? 607 : 7);
+      A.leaveQuiz();
+      await settle();
+    }
+  } finally {
+    Date.now = now;
+    performance.now = steady;
+    if (vis === undefined) delete doc.visibilityState;
+    else doc.visibilityState = vis;
+  }
 });
 
 test('v3.7: a 30-minute notice that a full-screen picture covered is shown again when it closes, once, only in the same exam', async () => {

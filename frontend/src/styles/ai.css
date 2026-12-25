@@ -112,6 +112,9 @@
 .ai-chat-open {
   flex: 1; min-width: 0; display: grid; gap: 0; padding: 6px 8px; border: 0; border-radius: 6px; background: transparent;
   color: var(--ink); text-align: left; cursor: pointer;
+  /* Rows outside the list's view cost no layout (the history may hold hundreds). Not on the row itself: its menu is fixed to
+     the screen, and paint containment would clip it */
+  content-visibility: auto; contain-intrinsic-size: auto 38px;
 }
 @media (hover: hover) {
   .ai-chat:not(.on) .ai-chat-open:hover, .ai-chat-open:not(.on):hover { background: var(--hover); }
@@ -227,6 +230,7 @@
    keep a real border */
 @media (forced-colors: active) { .ai-box { border-color: CanvasText; } }
 .ai-input { display: block; width: 100%; min-height: 40px; padding: 8px 10px; resize: none; overflow-y: hidden; font-size: 15px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+.ai-input::placeholder { color: var(--ink3); opacity: 1; }
 .ai-box .ai-input, .ai-box .ai-input:focus {
   padding: 9px 12px 5px; border: 0; border-radius: 18px 18px 4px 4px; background: transparent; box-shadow: none; outline: none;
 }
@@ -298,7 +302,7 @@
 .ai-model-off { margin: 0; }
 .ai-model-f { display: grid; gap: 4px; min-width: 0; }
 .ai-model-f label { font-size: 12.5px; color: var(--ink3); }
-.ai-model-in { width: 100%; min-width: 0; min-height: 36px; font-size: 14px; }
+.ai-model-in { width: 100%; min-width: 0; min-height: 38px; padding: 6px 10px; font-size: 15px; }
 .ai-model-in:disabled { cursor: not-allowed; }
 .ai-model-foot { display: flex; justify-content: flex-end; }
 @media (pointer: coarse) {
@@ -306,9 +310,9 @@
   .ai-bar { min-height: 44px; }
   .ai-bar .ibtn .ibtn-ic { width: 20px; height: 20px; }
   .ai-bar .ai-model-face .ibtn-ic { width: 24px; height: 24px; }
-  .ai-model-in { min-height: 44px; }
   .ai-model-dot { top: 4px; right: 4px; width: 9px; height: 9px; }
 }
+@media (pointer: coarse), (max-width: 480px) { .ai-model-in { min-height: 44px; font-size: 16px; } }
 .ai-count { font-size: 12px; line-height: 1.4; color: var(--ink3); font-variant-numeric: tabular-nums; }
 .ai-bar .ai-count { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ai-count.over { color: var(--danger); font-weight: 600; }
@@ -580,12 +584,13 @@ html.no-doc-scroll, html.no-doc-scroll body { height: 100%; overflow: hidden; ov
   .ai-chat-open { min-height: 44px; }
 }
 
-/* The GitHub line is the last item inside the chat LIST scroller (and the memory scroller) on the full-height chat screen,
-   never inside a conversation; wider pages show the page footer instead. Under it the safe area, at least 12 px (44 px tap
+/* The GitHub line is the last item inside the chat LIST scroller (and the memory scroller) at every width, never inside a
+   conversation; the page footer is not shown on AI Chat (its height would give the page a second scrollbar). Under it the safe area, at least 12 px (44 px tap
    height on touch). 16 px above it: its links' 14 px tap margin then stays clear of the rows just above. v1.2 (A-OWNER-82):
    at least 14 px under it too, so that tap margin stays inside the scroller: with 12 px it stuck out 2 px, the list of a few
    chats became a scroller with 2 px of travel, and iOS dragged and bounced the whole box from its empty area. */
-.ai-list-body > .gh-line, .ai-memwrap > .gh-line { display: none; }
+.ai-list-body > .gh-line, .ai-memwrap > .gh-line { display: flex; flex: none; padding-top: 12px; }
+@media (min-width: 901px) { .main:has(> .main-body > .page-ai > .ai-panes) > .foot { display: none; } }
 html.no-doc-scroll .ai-list-body > .gh-line, html.no-doc-scroll .ai-memwrap > .gh-line {
   display: flex; flex: none; margin-top: 0; padding-top: 16px; padding-bottom: 14px;
 }
@@ -665,9 +670,11 @@ html.no-doc-scroll .ai-memwrap > .ai-notice-flow { padding-bottom: calc(6px + en
 .ai-conv:has(.ai-greeting) .ai-form { order: 3; flex: none; margin-left: var(--ai-dock-pl, 0px); padding: 0 16px; border: 0; border-radius: 0; background: transparent; }
 .ai-conv:has(.ai-greeting) .ai-notice-btn { order: 6; flex: none; padding-bottom: calc(4px + env(safe-area-inset-bottom)); margin-left: var(--ai-dock-pl, 0px); padding-inline: 16px; justify-content: center; }
 .ai-conv:has(.ai-greeting) .ai-notice-btn span { flex: 0 1 auto; }
-/* Beyond 900 px the card keeps the height it has with a conversation (the scroller + head + footer), so it does not jump */
+/* Beyond 900 px the card has one height, empty or with a conversation, and ends just above the window's edge; a growing message
+   box takes its room from the messages */
 @media (min-width: 901px) {
-  .ai-conv:has(.ai-greeting) { min-height: calc(clamp(320px, calc(100dvh - 360px), 900px) + 190px); }
+  .ai-conv { height: calc(clamp(320px, calc(100dvh - 360px), 900px) + 190px); }
+  .ai-conv .ai-scroll { flex: 1 1 0; height: auto; min-height: 0; }
 }
 /* Phones and tablets (full-height chat): no side padding of the old fixed footer (the page frame already is the gutter); the
    model picker opens above the box as in the wide layout instead of being fixed over the footer */

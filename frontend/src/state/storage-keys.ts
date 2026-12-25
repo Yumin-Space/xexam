@@ -23,6 +23,8 @@ export const paths = {
 
 /** The unfinished exam of one user */
 export const sessionKey = (userId: number): string => `xexam.u${userId}.session.v1`;
+/** v3.8: what the server still has to hear about other unfinished sessions of one user (session-storage.ts `SyncExtras`) */
+export const syncKey = (userId: number): string => `xexam.u${userId}.sync.v1`;
 /** v3.5: finished exams / practices of one user that still have to be sent (unsent-results.ts) */
 export const unsentKey = (userId: number): string => `xexam.u${userId}.unsent.v1`;
 /** Whether the answer sheet of the practice / exam page is expanded on phones (QZ-5): per user and browser */
@@ -33,6 +35,10 @@ export const guideTestKey = (userId: number): string => `xexam.u${userId}.guideT
 export const pushConfirmKey = (userId: number): string => `xexam.u${userId}.pushConfirmed.v1`;
 /** v3.1: one user already answered the notification gate's choice on this browser ('1'): it is not asked again */
 export const pushChoiceKey = (userId: number): string => `xexam.u${userId}.pushChoice.v1`;
+/** v3.8: the half-written AI Chat messages of one user (domain/ai-drafts.ts); removed on sign-out */
+export const aiDraftsKey = (userId: number): string => `xexam.u${userId}.aiDrafts.v1`;
+/** v3.8: when this user last signed out here (ms): a window still open from before stores no AI Chat drafts any more */
+export const aiDraftsOutKey = (userId: number): string => `xexam.u${userId}.aiDraftsOut.v1`;
 /** First-paint cache of one user's settings */
 export const settingsKey = (userId: number): string => `xexam.u${userId}.settings.v1`;
 

@@ -86,3 +86,7 @@ export function factPlan(u: FactSource, eyeOpen: boolean): FactKind[] {
   plan.push('records');
   return plan;
 }
+
+/** The answer of the user list as one text, to see whether a new one shows anything else: the seconds a lock still runs are left out (they differ on every read, the page counts them itself) */
+export const listKey = (answer: object): string =>
+  JSON.stringify(answer, (k: string, v: unknown) => (k === 'retryAfter' || k === 'otherRetryAfter' ? undefined : v));

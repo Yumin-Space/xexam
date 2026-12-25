@@ -4,7 +4,7 @@
 // Sign-in (v0.6): a 401 from any route but the sign-in itself means the session is gone, and a 403 with the "choose a new
 // password first" message means the password must be replaced; both are reported to the handler set with setAuthHandler()
 // (state/actions.ts shows the matching page), and the request still fails with its ApiError as usual.
-// Rate limit (v0.7.5): Nginx answers 429 itself when too many requests arrive (all users behind a tunnel share one address).
+// Rate limit (v0.7.5): Nginx answers 429 itself when too many requests arrive (from one address).
 // That 429 has no JSON body with "retryAfter", which is how it differs from the sign-in lock (429 with JSON "retryAfter").
 // A GET or HEAD refused that way is retried automatically (3 tries in all: wait Retry-After when given, else 1 s, then 2 s);
 // other methods are never retried. Still refused, the request fails with kind 'tooMany', which pages show as "too many
@@ -267,7 +267,16 @@ export function isTransient(e: unknown): boolean {
 export interface GetOptions {
   /** Milliseconds one try may take, answer and body included; a try still running then fails with kind 'network' */
   timeoutMs?: number;
+  /** v3.8: milliseconds until the answer begins (a large body on a slow line may take much longer than that) */
+  headersMs?: number;
+  /** v3.8: one try only, also where a lost connection is normally tried again */
+  once?: boolean;
 }
+
+/** v3.8: one try of an ordinary read: a phone that changed its network leaves requests on a dead connection that never end by themselves */
+export const READ_MS = 15_000;
+/** One try of saving a result (it may be repeated: the server keeps one record per session key) */
+export const SAVE_MS = 30_000;
 
 /** How a 2xx body is read: parsed JSON, or a file (v1.6 download; an error status is always the usual JSON error) */
 type ReadMode = 'json' | 'blob';
@@ -286,6 +295,21 @@ export interface StreamOptions {
   signal?: AbortSignal;
   /** Called for every event, in order */
   onEvent: (ev: StreamEvent) => void;
+  /** Milliseconds without a single byte after which the connection counts as lost (for the tests; default STREAM_IDLE_MS) */
+  idleMs?: number;
+}
+
+/** ai-service sends at least a keep-alive comment every 15 s: three missing ones mean that the connection is dead (a phone that
+ *  changed its network, a dropped tunnel), even when the browser has not noticed */
+const STREAM_IDLE_MS = 45_000;
+
+/** `read`, or a lost connection when it takes longer than `ms` */
+function within<T>(read: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new ApiError('network')), ms);
+  });
+  return Promise.race([read, late]).finally(() => clearTimeout(timer));
 }
 
 /** The error postStream rejects with when its signal aborted the request: the caller ignores it */
@@ -301,8 +325,8 @@ export function isAbortError(e: unknown): boolean {
 const isEventStream = (r: Response): boolean => /^text\/event-stream/i.test(r.headers.get('Content-Type') ?? '');
 
 /**
- * Reads a 200 `text/event-stream` body to its end, event by event. A read error that is not an abort is a lost connection
- * (kind 'network'); data that is not JSON, or an event over 1 MiB, is 'unexpected'.
+ * Reads a 200 `text/event-stream` body to its end, event by event. A read error that is not an abort, or a silence longer than
+ * the idle limit, is a lost connection (kind 'network'); data that is not JSON, or an event over 1 MiB, is 'unexpected'.
  */
 async function readEvents(r: Response, opts: StreamOptions): Promise<void> {
   const reader = r.body?.getReader();
@@ -321,7 +345,7 @@ async function readEvents(r: Response, opts: StreamOptions): Promise<void> {
     for (;;) {
       let chunk: Awaited<ReturnType<typeof reader.read>>;
       try {
-        chunk = await reader.read();
+        chunk = await within(reader.read(), opts.idleMs ?? STREAM_IDLE_MS);
       } catch (e) {
         if (opts.signal?.aborted || isAbortError(e)) throw abortError();
         throw new ApiError('network');
@@ -340,7 +364,7 @@ async function readEvents(r: Response, opts: StreamOptions): Promise<void> {
 
 async function attemptOnce<T>(
   input: string, init: RequestInit | undefined, retry: number | null, signal: AbortSignal | undefined, stream?: StreamOptions,
-  mode: ReadMode = 'json',
+  mode: ReadMode = 'json', onHeaders?: () => void,
 ): Promise<Try<T>> {
   let r: Response;
   try {
@@ -350,6 +374,7 @@ async function attemptOnce<T>(
     if (stream && (signal?.aborted || isAbortError(e))) throw abortError();
     throw new ApiError('network');
   }
+  onHeaders?.();
   if (await isProxyLimit(r)) {
     if (retry != null) return { done: false, wait: retryWait(r, retry) };
     throw new ApiError('tooMany', 429);
@@ -376,21 +401,27 @@ async function attemptOnce<T>(
   }
 }
 
-async function send<T>(input: string, init?: RequestInit, timeoutMs?: number, mode: ReadMode = 'json'): Promise<T> {
-  const method = (init?.method ?? 'GET').toUpperCase();
+async function send<T>(input: string, init: RequestInit, opts: GetOptions, mode: ReadMode = 'json'): Promise<T> {
+  const method = (init.method ?? 'GET').toUpperCase();
   const retries = method === 'GET' || method === 'HEAD';
   const plan = retryPlan(method, input.split('?')[0] ?? input);
   // `attempt` counts the tries of the proxy's 429 (GET / HEAD only); `failures` the transient failures
   let failures = 0;
   for (let attempt = 1; ; attempt += 1) {
-    const ctrl = timeoutMs != null && timeoutMs > 0 ? new AbortController() : null;
-    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    const ctrl = opts.timeoutMs || opts.headersMs ? new AbortController() : null;
+    const limit = (ms: number | undefined): ReturnType<typeof setTimeout> | undefined => (ctrl && ms ? setTimeout(() => ctrl.abort(), ms) : undefined);
+    const whole = limit(opts.timeoutMs);
+    const headers = limit(opts.headersMs);
+    const stopTimers = (): void => {
+      clearTimeout(whole);
+      clearTimeout(headers);
+    };
     let res: Try<T>;
     try {
-      res = await attemptOnce<T>(input, init, retries && attempt < RATE_LIMIT_TRIES ? attempt : null, ctrl?.signal, undefined, mode);
+      res = await attemptOnce<T>(input, init, retries && attempt < RATE_LIMIT_TRIES ? attempt : null, ctrl?.signal, undefined, mode, () => clearTimeout(headers));
     } catch (e) {
-      if (timer != null) clearTimeout(timer);
-      if (failures + 1 < plan.tries && isTransient(e)) {
+      stopTimers();
+      if (!opts.once && failures + 1 < plan.tries && isTransient(e)) {
         const wait = plan.waits[failures] ?? 1;
         failures += 1;
         // the wait between tries is outside the time limit of a try
@@ -399,7 +430,7 @@ async function send<T>(input: string, init?: RequestInit, timeoutMs?: number, mo
       }
       throw e;
     } finally {
-      if (timer != null) clearTimeout(timer);
+      stopTimers();
     }
     if (res.done) return res.value;
     // the wait between tries is outside the time limit of a try
@@ -408,7 +439,7 @@ async function send<T>(input: string, init?: RequestInit, timeoutMs?: number, mo
 }
 
 export function getJson<T>(path: string, opts: GetOptions = {}): Promise<T> {
-  return send<T>(path, { method: 'GET' }, opts.timeoutMs);
+  return send<T>(path, { method: 'GET' }, opts);
 }
 
 export interface FileDownload { blob: Blob; name: string | null }
@@ -417,15 +448,16 @@ export interface FileDownload { blob: Blob; name: string | null }
  *  usual JSON error and thrown as ApiError, exactly like getJson. `name` comes from Content-Disposition
  *  (filenameFromDisposition). */
 export function getFile(path: string, opts: GetOptions = {}): Promise<FileDownload> {
-  return send<FileDownload>(path, { method: 'GET' }, opts.timeoutMs, 'blob');
+  return send<FileDownload>(path, { method: 'GET' }, opts, 'blob');
 }
 
-export function postJson<T>(path: string, body?: unknown): Promise<T> {
+/** `opts.timeoutMs` (v3.8): for a request that must not hold up the ones after it */
+export function postJson<T>(path: string, body?: unknown, opts: GetOptions = {}): Promise<T> {
   return send<T>(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body ?? {}),
-  });
+  }, opts);
 }
 
 /**
@@ -440,12 +472,4 @@ export async function postStream(path: string, body: unknown, opts: StreamOption
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
     body: JSON.stringify(body ?? {}),
   }, null, opts.signal, opts);
-}
-
-export function postFile<T>(path: string, file: File, extraHeaders: Record<string, string> = {}): Promise<T> {
-  return send<T>(path, {
-    method: 'POST',
-    body: file,
-    headers: { 'Content-Type': 'application/octet-stream', 'X-Filename': encodeURIComponent(file.name), ...extraHeaders },
-  });
 }

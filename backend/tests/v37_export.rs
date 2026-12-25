@@ -465,11 +465,17 @@ fn word_pictures_follow_the_question_and_precede_the_explanation() {
     assert!(lines[answer + 5].starts_with("Explanation: "), "{lines:?}");
     assert_eq!(lines.iter().filter(|l| l.starts_with("Figure")).count(), 2);
 
-    // Without pictures of its own a language shows the English ones, then the Chinese, then the Japanese
+    // Without pictures of its own a language shows those the app would show: for the question English, Chinese, Japanese, for the
+    // explanation the ones of the text it shows, then Chinese, Japanese, English (v3.8; before, the English ones first)
     let zh: Vec<String> = word_lines(&word(&q, "zh"));
     assert!(zh.contains(&"[s-en]".to_string()) && zh.contains(&"[x-zh]".to_string()));
     assert!(!zh.contains(&"[x1]".to_string()));
     let ja = word_lines(&word(&q, "ja"));
+    assert!(ja.contains(&"[x-zh]".to_string()) && !ja.contains(&"[x1]".to_string()));
+    let mut english = q.clone();
+    let e = english.explain.as_mut().expect("explain");
+    (e.zh, e.ja) = (None, None);
+    let ja = word_lines(&word(&english, "ja"));
     assert!(ja.contains(&"図 2".to_string()) && ja.contains(&"[x2]".to_string()));
     let only = with_figures(&[("stem", "ja", "j"), ("stem", "zh", "z")]);
     assert!(word_lines(&word(&only, "en")).contains(&"[z]".to_string()));

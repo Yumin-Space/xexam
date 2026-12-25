@@ -2,9 +2,14 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { beforeEach, test } from 'node:test';
-import { adoptLegacySession, clearSaved, loadSaved, newSessionKey, saveSession, storedSessionKey } from './session-storage.ts';
+import {
+  adoptLegacySession, clearSaved, loadSaved, newSessionKey, readCopy, readExtras, stateFrom, storedSessionKey, writeCopy, writeExtras,
+} from './session-storage.ts';
 import { setStorageOwner } from './storage-keys.ts';
 import type { Bank, Question } from '../types/api.ts';
+
+/** Saved the way the app does it (saved-sync.ts): the state with its bookkeeping */
+const saveSession = (se: Parameters<typeof stateFrom>[0]): void => void writeCopy({ state: stateFrom(se), rev: 0, dirty: [], replaces: [] });
 
 // A minimal stand-in for localStorage
 const mem = new Map<string, string>();
@@ -236,11 +241,8 @@ test('a v0.8 save (no key) gets a new valid key and the time now', () => {
   assert.ok(sv.startedAt >= before && sv.startedAt <= Math.floor(Date.now() / 1000) + 1);
 });
 
-test('an invalid key or start time (wrong shape, upper case, 0, a float, far in the future) is replaced as a pair', () => {
-  const future = Math.floor(Date.now() / 1000) + 10_000;
-  const cases: Array<[unknown, unknown]> = [
-    ['xyz', T1], [K1.toUpperCase(), T1], [K1.slice(1), T1], [5, T1], [K1, 0], [K1, 1.5], [K1, '1700000000'], [K1, future], [K1, null], [null, null],
-  ];
+test('an invalid key (wrong shape, upper case) is replaced together with the start time', () => {
+  const cases: Array<[unknown, unknown]> = [['xyz', T1], [K1.toUpperCase(), T1], [K1.slice(1), T1], [5, T1], [null, null]];
   for (const [key, startedAt] of cases) {
     put({ ids: ['s'], key, startedAt });
     const sv = loadSaved(bank);
@@ -249,9 +251,22 @@ test('an invalid key or start time (wrong shape, upper case, 0, a float, far in 
     assert.match(sv.key, /^[0-9a-f]{32}$/);
     assert.ok(sv.startedAt >= 1 && sv.startedAt <= Math.floor(Date.now() / 1000) + 1);
   }
-  // a start time a little ahead of the clock (a few minutes) is still accepted
-  put({ ids: ['s'], key: K1, startedAt: Math.floor(Date.now() / 1000) + 200 });
-  assert.equal(loadSaved(bank)?.key, K1);
+});
+
+test('v3.8: a valid key always stays: with a start time ahead of this clock (another device started it), and with a damaged one', () => {
+  const now = Math.floor(Date.now() / 1000);
+  for (const ahead of [200, 10_000, 86_400]) {
+    put({ ids: ['s'], key: K1, startedAt: now + ahead });
+    assert.deepEqual([loadSaved(bank)?.key, loadSaved(bank)?.startedAt], [K1, now + ahead]);
+    assert.deepEqual([readCopy()?.state.key, readCopy()?.state.startedAt], [K1, now + ahead]);
+  }
+  for (const bad of [0, 1.5, '1700000000', null]) {
+    put({ ids: ['s'], key: K1, startedAt: bad, rev: 4 });
+    const c = readCopy();
+    assert.deepEqual([c?.state.key, c?.rev], [K1, 4], String(bad));
+    assert.ok(Math.abs(c!.state.startedAt - now) < 5);
+    assert.equal(loadSaved(bank)?.key, K1);
+  }
 });
 
 test('v1.1 TL-6: a timed exam keeps limit / warned / timeUp; an untimed exam writes none; a bad limit drops all three', () => {
@@ -342,4 +357,82 @@ test('strikes of a checked practice question are not saved', () => {
 test('a struck key that is also in the answer is dropped on load', () => {
   put({ v: 1, ids: ['s'], answers: { s: ['B'] }, strikes: { s: ['B', 'C'] } });
   assert.deepEqual(loadSaved(bank)?.strikes, { s: ['C'] });
+});
+
+// ---------------------------------------------------------------- v3.8: the copy of the account's unfinished session
+
+test('v3.8: the copy round-trips with its three members; the session reads back as before, also for an older version', () => {
+  const full = {
+    qs: bank.questions, answers: { s: ['B'], h: [0, null] }, flags: new Set(['m']), idx: 1, elapsedSeconds: 75.9, mode: 'weak' as const, sheets: ['S'], kind: 'exam' as const,
+    checked: new Set<string>(), key: K1, startedAt: T1, lang: 'zh' as const, strikes: { m: ['C'] }, timed: { limit: 600, warned: true, timeUp: false },
+  };
+  put(stateFrom(full));
+  const plain = mem.get(KEY);
+  const c = readCopy()!;
+  assert.deepEqual([c.rev, c.dirty, c.replaces, c.win], [0, [], [], undefined], 'a save of v3.7: never seen by the server');
+  writeCopy({ ...c, rev: 7, dirty: ['s', 'h'], replaces: ['f'.repeat(32)], win: 'w1' });
+  assert.deepEqual(readCopy(), { ...c, rev: 7, dirty: ['s', 'h'], replaces: ['f'.repeat(32)], win: 'w1' });
+  const raw = JSON.parse(mem.get(KEY)!) as Record<string, unknown>;
+  const { rev: _r, dirty: _d, replaces: _p, win: _w, ...rest } = raw;
+  assert.deepEqual(rest, JSON.parse(plain!), 'format v1 is unchanged beside them');
+  const sv = loadSaved(bank)!;
+  assert.deepEqual([sv.key, sv.idx, sv.elapsed, sv.answers, sv.strikes, sv.timed, sv.lang], [K1, 1, 75, { s: ['B'], h: [0, null] }, { m: ['C'] }, { limit: 600, warned: true, timeUp: false }, 'zh']);
+});
+
+test('v3.8: bad bookkeeping is dropped, nothing stored or nobody signed in gives no copy', () => {
+  assert.equal(readCopy(), null);
+  put({ v: 1, ids: ['s', 'm'], answers: {}, key: K1, startedAt: T1, rev: -3, dirty: ['s', 'gone', 5], replaces: ['x', K1, null], win: 7 });
+  assert.deepEqual([readCopy()!.rev, readCopy()!.dirty, readCopy()!.replaces, readCopy()!.win], [0, ['s'], [K1], undefined]);
+  for (const bad of ['not json', { ids: [] }, { key: K1 }]) {
+    put(bad);
+    assert.equal(readCopy(), null);
+  }
+  put({ v: 1, ids: ['s'], key: K1, startedAt: T1 });
+  setStorageOwner(null);
+  assert.equal(readCopy(), null);
+});
+
+test('v3.8: a question that was deleted meanwhile does not move the place', () => {
+  put({ v: 1, ids: ['gone', 's', 'm', 'h'], answers: {}, idx: 2, key: K1, startedAt: T1 });
+  const sv = loadSaved(bank)!;
+  assert.equal(sv.qs[sv.idx]!.id, 'm');
+  put({ v: 1, ids: ['s', 'm', 'gone'], answers: {}, idx: 2, key: K1, startedAt: T1 });
+  assert.equal(loadSaved(bank)!.idx, 1);
+});
+
+test('v3.8: what waits beside the one copy is kept per user, and removed when nothing waits', () => {
+  const none = { parked: [], gone: [], ended: [] };
+  assert.deepEqual(readExtras(), none);
+  put({ v: 1, ids: ['s'], answers: { s: ['A'] }, key: K1, startedAt: T1, rev: 2, dirty: ['s'] });
+  const c = readCopy()!;
+  const some = { parked: [c], gone: ['f'.repeat(32)], ended: ['e'.repeat(32)] };
+  writeExtras(some);
+  assert.deepEqual(readExtras(), some);
+  setStorageOwner(8);
+  assert.deepEqual(readExtras(), none);
+  setStorageOwner(7);
+  writeExtras(none);
+  assert.equal(mem.has('xexam.u7.sync.v1'), false);
+  mem.set('xexam.u7.sync.v1', 'broken');
+  assert.deepEqual(readExtras(), none);
+});
+
+test('v3.8: what cannot be written there (the storage is full) is kept while the page is open', () => {
+  put({ v: 1, ids: ['s'], answers: { s: ['A'] }, key: K1, startedAt: T1, rev: 2, dirty: ['s'] });
+  const some = { parked: [readCopy()!], gone: ['f'.repeat(32)], ended: [] };
+  const set = localStorage.setItem;
+  localStorage.setItem = () => { throw new Error('full'); };
+  try {
+    writeExtras(some);
+    assert.deepEqual(readExtras(), some);
+    setStorageOwner(8);
+    assert.deepEqual(readExtras().parked, [], 'per user');
+    setStorageOwner(7);
+  } finally {
+    localStorage.setItem = set;
+  }
+  writeExtras(readExtras());
+  assert.ok(mem.has('xexam.u7.sync.v1'));
+  mem.delete('xexam.u7.sync.v1');
+  assert.deepEqual(readExtras().gone, []);
 });

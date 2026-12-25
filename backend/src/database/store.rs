@@ -2,6 +2,7 @@
 //!
 //! - One connection lives inside a `std::sync::Mutex` (the old `RLock`); a poisoned lock is recovered with `into_inner`,
 //!   and acquiring the lock also rolls back "the uncommitted transaction left behind after the previous call panicked".
+//!   v3.8: in WAL mode the large pure reads use two more connections that only read (see `readers`).
 //! - Every write is `BEGIN IMMEDIATE … COMMIT`; any failure (including a COMMIT failure) triggers `ROLLBACK`.
 //! - The preview plan of `apply_import` is recomputed **inside the same write transaction** (fixes T4 of the old version: another write could slip in between the plan and the actual write).
 //! - Schema v2 (v0.5): question banks, per-question exam detail and settings. Every import is scoped to one bank (see `banks`);
@@ -32,6 +33,9 @@
 //!
 //! - Schema v14 (v3.7): the pictures of a bank's questions (`bank_figures`). The question JSON names them by their hash; an import
 //!   and a sheet deletion drop the ones no question of the bank names any more ([`drop_unused_figures`]).
+//!
+//! - Schema v15 (v3.8): an unfinished practice / exam belongs to the account: `saved_sessions` holds its state and how it ended
+//!   (see `saved`).
 //!
 //! Submodules (they extend `impl Store`): `migrate` (v1 → … → v11, backups, fix-ups), `banks` (bank list, delete,
 //! import targets, bank-scoped ids, viewers), `records` (exam records and their per-question detail), `settings`, `users`
@@ -65,7 +69,9 @@ mod dashboard;
 mod devices;
 mod migrate;
 mod push;
+mod readers;
 mod records;
+mod saved;
 mod settings;
 mod study;
 mod system_settings;
@@ -87,14 +93,16 @@ pub use dashboard::WRONG_TOP_SQL;
 pub use categories::*;
 #[allow(unused_imports)]
 pub use devices::*;
-pub use migrate::{MigrationReport, BACKUP_DIR};
+pub use migrate::{backup_now, is_complete_copy, upgrade_copies, MigrationReport, BACKUP_DIR};
 #[allow(unused_imports)]
 pub use push::*;
+#[allow(unused_imports)]
+pub use saved::*;
 pub use study::{QuestionAsk, StudyLang, MAX_SAMPLE, RECORD_WRONG_SQL, TEXT_BUDGET};
 pub use system_settings::{
-    KindChange, KindSetting, PushSettingsChange, ACTIVITY_RETENTION_DAYS, ACTIVITY_USER_VISITS,
-    DEFAULT_RETENTION_DAYS, GEO_SOURCE, MAX_RETENTION_DAYS, MIN_RETENTION_DAYS, PUSH_ENABLED,
-    PUSH_KINDS, PUSH_REQUIRED, SIGNIN_INFO,
+    ActivitySettings, KindChange, KindSetting, PushSettingsChange, ACTIVITY_RETENTION_DAYS,
+    ACTIVITY_USER_VISITS, DEFAULT_RETENTION_DAYS, GEO_SOURCE, MAX_RETENTION_DAYS,
+    MIN_RETENTION_DAYS, PUSH_ENABLED, PUSH_KINDS, PUSH_REQUIRED, SIGNIN_INFO,
 };
 pub use users::{
     ActiveFacts, AiUserRow, EndedSession, NewSession, PasswordChange, Place, SessionRow,
@@ -120,8 +128,11 @@ const OLD_LAYOUT_SQL: &str =
 /// Maximum number of placeholders in one `IN (?,…)` (SQLite's default limit is 32766; this leaves plenty of headroom).
 const IN_CHUNK: usize = 500;
 
-/// Every question id with its bank (the progress scan); a covering scan of `idx_questions_bank_of`.
-pub const VISIBLE_IDS_SQL: &str = "SELECT id, bank_id FROM questions";
+/// The statistics of user `?1` with the bank of each question, for a viewer who may not see every bank (the progress scan).
+/// Only the user's own rows are looked up, in the covering index. Statistics of a deleted question have no row here.
+pub const PROGRESS_VISIBLE_SQL: &str = "SELECT s.question_id, s.attempts, s.correct, s.wrong, s.streak, s.last, s.at, q.bank_id FROM user_stats s JOIN questions q INDEXED BY idx_questions_bank_of ON q.id = s.question_id WHERE s.user_id=?1 ORDER BY s.rowid";
+/// The same for a viewer of every bank: also the statistics of deleted questions.
+const PROGRESS_ALL_SQL: &str = "SELECT question_id, attempts, correct, wrong, streak, last, at, NULL FROM user_stats WHERE user_id=?1 ORDER BY rowid";
 /// The bank of one question (`?1`), pinned to the covering index so the large `data` column is never read.
 pub const BANK_OF_SQL: &str =
     "SELECT bank_id FROM questions INDEXED BY idx_questions_bank_of WHERE id=?1";
@@ -129,7 +140,12 @@ pub const BANK_OF_SQL: &str =
 /// `PRAGMA cache_size` of the connection (negative = KiB).
 pub(crate) const PAGE_CACHE_KIB: i64 = -32768;
 
+/// See [`Store::compact`].
+const COMPACT_FREE_BYTES: i64 = 64 * 1024 * 1024;
+
 pub struct Store {
+    /// Before `conn`: closed first, so the main connection can clean up the -wal file
+    readers: readers::Readers,
     conn: Mutex<Connection>,
     clock: Arc<dyn Clock>,
     /// The copy written before migrating this database at open (None: no migration, or nothing to back up).
@@ -157,6 +173,23 @@ fn answer_text_is_empty(text: &str) -> bool {
         Ok(v) => is_empty_answer(Some(&v)),
         Err(_) => true,
     }
+}
+
+/// Runs `work` while SQLite puts its temporary files into the folder of the database. Their usual place is /tmp, which is
+/// memory in the containers, and a compaction writes a whole copy there. The setting holds for the whole process, so this is
+/// only for the start. A folder SQLite does not take leaves the usual place in use.
+fn with_temp_files_beside<T>(
+    c: &Connection,
+    work: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    let set = |dir: &str| c.pragma_update(None, "temp_store_directory", dir);
+    let dir = c.path().and_then(|p| Path::new(p).parent()?.to_str());
+    if let Some(Err(e)) = dir.map(set) {
+        tracing::debug!("temporary files stay in their usual place: {e}");
+    }
+    let done = work(c);
+    let _ = set("");
+    done
 }
 
 fn json_err(msg: &str) -> DbError {
@@ -246,15 +279,19 @@ fn stored_question(r: &rusqlite::Row<'_>) -> rusqlite::Result<StoredQuestion> {
     })
 }
 
-/// (sheet, active, retired) per (bank, sheet) group in (bank, first seq) order, banks without an id first; `filter` is an
-/// optional `WHERE` clause. Covered by `idx_questions_layout`.
+/// (sheet, active, retired) per (bank, sheet) group, banks without an id first; `filter` is an optional `WHERE` clause. A bank's
+/// sheets are in the order of their first ACTIVE question, the order of the workbook; sheets with only retired questions come
+/// last (an old retired row keeps its old `seq`, which says nothing about today's workbook). `banks::banks_json` sorts by the
+/// same rule. Covered by `idx_questions_layout`.
 fn sheet_groups<P: rusqlite::Params>(
     conn: &Connection,
     filter: &str,
     p: P,
 ) -> Result<Vec<(String, i64, i64)>, DbError> {
     let mut st = conn.prepare(&format!(
-        "SELECT sheet, COALESCE(SUM(active=1), 0), COALESCE(SUM(active=0), 0) FROM questions {filter}          GROUP BY bank_id, sheet ORDER BY bank_id, MIN(seq)"
+        "SELECT sheet, COALESCE(SUM(active=1), 0), COALESCE(SUM(active=0), 0) FROM questions {filter} \
+         GROUP BY bank_id, sheet ORDER BY bank_id, MIN(CASE WHEN active<>0 THEN seq END) IS NULL, \
+         MIN(CASE WHEN active<>0 THEN seq END), MIN(seq), sheet"
     ))?;
     let rows = st.query_map(p, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -546,7 +583,9 @@ fn compute_plan(
             None => added.push(q),
             Some(r) if !r.active => restored.push(q),
             Some(r) => {
-                if stored_hash(r)? != question_hash(q)? {
+                // Equal text is the normal case of a re-import; the hashes also match a stored text with another key order
+                let same = r.sheet == q.sheet && r.data == question_data_json(q)?;
+                if !same && stored_hash(r)? != question_hash(q)? {
                     updated.push(q);
                 } else {
                     unchanged += 1;
@@ -799,44 +838,23 @@ fn import_rows(
     Ok(out)
 }
 
-/// The ids of the questions (active or retired) of the banks in a limited scope; `None` for [`BankScope::All`].
-fn visible_question_ids(
-    conn: &Connection,
-    scope: &BankScope,
-) -> Result<Option<HashSet<String>>, DbError> {
-    if scope.is_all() {
-        return Ok(None);
-    }
-    let mut st = conn.prepare(VISIBLE_IDS_SQL)?;
-    let rows = st.query_map([], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?))
-    })?;
-    let mut out = HashSet::new();
-    for row in rows {
-        let (id, bank) = row?;
-        if scope.allows(bank) {
-            out.insert(id);
-        }
-    }
-    Ok(Some(out))
-}
-
 /// `/api/progress` of `user`. Statistics are read in the order they were first written (rowid), like the old `stats` scan.
 /// With a limited `scope`, `questions` holds only the statistics of questions of visible banks (the wrong-answer notebook and
 /// the review follow it); `history` is unchanged, records stay visible as history. Every history entry ends with `kind`.
 fn progress_from(conn: &Connection, user: i64, scope: &BankScope) -> Result<Value, DbError> {
-    let visible = visible_question_ids(conn, scope)?;
     let mut questions = Map::new();
     {
-        let mut st = conn.prepare(
-            "SELECT question_id, attempts, correct, wrong, streak, last, at FROM user_stats WHERE user_id=?1 ORDER BY rowid",
-        )?;
+        let mut st = conn.prepare(if scope.is_all() {
+            PROGRESS_ALL_SQL
+        } else {
+            PROGRESS_VISIBLE_SQL
+        })?;
         let mut rows = st.query(params![user])?;
         while let Some(r) = rows.next()? {
-            let id: String = r.get(0)?;
-            if visible.as_ref().is_some_and(|v| !v.contains(&id)) {
+            if !scope.is_all() && !scope.allows(r.get(7)?) {
                 continue;
             }
+            let id: String = r.get(0)?;
             let mut rec = Map::new();
             rec.insert("attempts".to_string(), Value::from(r.get::<_, i64>(1)?));
             rec.insert("correct".to_string(), Value::from(r.get::<_, i64>(2)?));
@@ -885,14 +903,14 @@ impl Store {
         bank: i64,
         hash: &str,
     ) -> Result<Option<(&'static str, Vec<u8>)>, DbError> {
-        let g = self.lock();
-        let found = g
-            .query_row(
+        let found = self.read(|c| {
+            Ok(c.query_row(
                 "SELECT mime, bytes FROM bank_figures WHERE bank_id=?1 AND hash=?2",
                 params![bank, hash],
                 |r| Ok((r.get::<_, String>(0)?, r.get(1)?)),
             )
-            .optional()?;
+            .optional()?)
+        })?;
         Ok(found.and_then(|(mime, bytes)| Some((figure_mime(&mime)?, bytes))))
     }
 
@@ -944,18 +962,20 @@ impl Store {
         conn.pragma_update(None, "synchronous", "FULL")?;
         // 32 MiB page cache (the default 2 MiB is smaller than the hot set of a large question table)
         conn.pragma_update(None, "cache_size", PAGE_CACHE_KIB)?;
+        conn.pragma_update(None, "journal_size_limit", journal::WAL_SIZE_LIMIT)?;
         // The v1 text only for a new file or one older than 11: running it on an up-to-date file would re-create `stats`
         if migrate::needs_v1_schema(&conn)? {
             conn.execute_batch(SCHEMA)?;
         }
         // Check first, then write: the content of an up-to-date database stays unchanged
         let upgrade = migrate::upgrade(&conn, path, clock.as_ref())?;
-        // WAL by default (v0.7): one fsync per commit with synchronous=FULL, readers and the writer do not block each other.
+        // WAL by default (v0.7): one fsync per commit with synchronous=FULL, and the readers do not wait for the writer.
         // Switched only after a successful upgrade, so an open that fails (for example because the pre-migration backup
         // cannot be written) leaves an older database file exactly as it was. The default auto-checkpoint (1000 pages)
         // stays; `checkpoint` empties the -wal file at shutdown.
         let journal_mode = journal::apply(&conn, journal);
         Ok(Store {
+            readers: readers::Readers::new(path, journal_mode == JournalMode::Wal.as_str()),
             conn: Mutex::new(conn),
             clock,
             migration_backup: upgrade.backup,
@@ -980,7 +1000,34 @@ impl Store {
             return Ok(None);
         }
         let g = self.lock();
+        self.readers.close();
         Ok(Some(journal::checkpoint_truncate(&g)?))
+    }
+
+    /// Gives the room of deleted data back to the disk: `VACUUM` when more than [`COMPACT_FREE_BYTES`] and more than half of
+    /// the file are free (pictures of deleted banks). `Ok(Some((before, after)))` = the file size in bytes, `Ok(None)` =
+    /// nothing worth it. It needs the file to itself for a while: only at the start, before the server listens. For that time it
+    /// needs room for two more copies of what is left, next to the database.
+    pub fn compact(&self) -> Result<Option<(i64, i64)>, DbError> {
+        self.compact_above(COMPACT_FREE_BYTES)
+    }
+
+    fn compact_above(&self, min_free: i64) -> Result<Option<(i64, i64)>, DbError> {
+        let g = self.lock();
+        let number = |pragma: &str| -> Result<i64, DbError> {
+            Ok(g.query_row(&format!("PRAGMA {pragma}"), [], |r| r.get(0))?)
+        };
+        let (size, pages) = (number("page_size")?, number("page_count")?);
+        let free = number("freelist_count")?;
+        if free * size <= min_free || free * 2 <= pages {
+            return Ok(None);
+        }
+        with_temp_files_beside(&g, |c| c.execute_batch("VACUUM"))?;
+        // In WAL mode the new content is still in the -wal file: the database file shrinks at the checkpoint
+        if self.journal_mode == JournalMode::Wal.as_str() {
+            journal::checkpoint_truncate(&g)?;
+        }
+        Ok(Some((pages * size, number("page_count")? * size)))
     }
 
     /// The backup written before this open migrated the database to the current schema, if any.
@@ -1091,12 +1138,13 @@ impl Store {
     }
 
     pub fn count_active(&self) -> Result<i64, DbError> {
-        let g = self.lock();
-        Ok(
-            g.query_row("SELECT COUNT(*) c FROM questions WHERE active=1", [], |r| {
-                r.get(0)
-            })?,
-        )
+        self.read(|c| {
+            Ok(
+                c.query_row("SELECT COUNT(*) c FROM questions WHERE active=1", [], |r| {
+                    r.get(0)
+                })?,
+            )
+        })
     }
 
     /// `/api/bank`: key order file, mtime, error, questions, sheets (see 123_after_import_bank.json). Questions carry a trailing
@@ -1109,19 +1157,18 @@ impl Store {
     /// `mtime` of the latest import of one of those banks.
     pub fn bank_as(&self, scope: &BankScope) -> Result<Value, DbError> {
         // v1.3 (B8): only the active rows are read and parsed; the retired ones are counted by one grouped query, which also
-        // gives the sheets their order (first appearance in (bank, seq) order, retired rows included, like before).
-        let (mut rows, groups, last) = {
-            let g = self.lock();
+        // gives the sheets their order (see `sheet_groups`).
+        let (mut rows, groups, last) = self.read(|g| {
             let (rows, groups) = match scope {
                 BankScope::All => (
                     load_questions(
-                        &g,
+                        g,
                         &format!(
                             "SELECT {QUESTION_COLUMNS} FROM questions WHERE active=1 ORDER BY bank_id, seq"
                         ),
                         [],
                     )?,
-                    sheet_groups(&g, "", [])?,
+                    sheet_groups(g, "", [])?,
                 ),
                 // v1.1: a limited viewer reads only their own banks (the ids as one JSON array), not the whole library
                 // filtered in Rust. `seq` is unique inside a bank, so the order is the one the Rust filter produced.
@@ -1129,22 +1176,22 @@ impl Store {
                     let ids_json = serde_json::to_string(&ids.iter().collect::<Vec<_>>())?;
                     (
                         load_questions(
-                            &g,
+                            g,
                             &format!(
                                 "SELECT {QUESTION_COLUMNS} FROM questions WHERE active=1 AND bank_id IN (SELECT value FROM json_each(?1)) ORDER BY bank_id, seq"
                             ),
                             params![ids_json],
                         )?,
                         sheet_groups(
-                            &g,
+                            g,
                             "WHERE bank_id IN (SELECT value FROM json_each(?1))",
                             params![ids_json],
                         )?,
                     )
                 }
             };
-            (rows, groups, last_import(&g, scope)?)
-        };
+            Ok((rows, groups, last_import(g, scope)?))
+        })?;
         // The queries order by bank already (`idx_questions_bank`); stable, so this only guards the order
         rows.sort_by_key(|r| r.bank_id);
         let mut questions = Vec::with_capacity(rows.len());
@@ -1172,12 +1219,11 @@ impl Store {
 
     /// `None`: a stored text cannot be copied.
     fn bank_json_copied(&self, scope: &BankScope) -> Result<Option<Vec<u8>>, DbError> {
-        let mut out: Vec<u8> = Vec::new();
-        // Where each question is in `out`; checked after the lock is released
-        let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
-        let groups = {
-            let g = self.lock();
-            let last = last_import(&g, scope)?;
+        let read = self.read(|g| {
+            let mut out: Vec<u8> = Vec::new();
+            // Where each question is in `out`; checked after the read
+            let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
+            let last = last_import(g, scope)?;
             let (file, at) = last.map_or_else(Default::default, |l| (l.filename, l.at));
             let head = json!({ "file": file, "mtime": at, "error": "" });
             out.extend_from_slice(pyjson::to_string(&head)?.as_bytes());
@@ -1221,7 +1267,11 @@ impl Store {
                 out.extend(pyjson::to_string(&tail)?.bytes().skip(1));
                 spans.push(from..out.len());
             }
-            sheet_groups(&g, &filter, rusqlite::params_from_iter(ids.iter()))?
+            let groups = sheet_groups(g, &filter, rusqlite::params_from_iter(ids.iter()))?;
+            Ok(Some((out, spans, groups)))
+        })?;
+        let Some((mut out, spans, groups)) = read else {
+            return Ok(None);
         };
         if !spans
             .into_iter()
@@ -1290,7 +1340,7 @@ impl Store {
         sheets: &[ParsedSheet],
         questions: &[Question],
     ) -> Result<Option<(Value, i64)>, DbError> {
-        self.apply_import_inner(None, target, None, filename, sheets, questions)
+        self.apply_import_inner(None, target, None, filename, sheets, questions, None)
     }
 
     /// [`Store::apply_import_for`] for the signed-in `viewer`: a bank it creates is owned by them, and updating an existing
@@ -1304,7 +1354,15 @@ impl Store {
         sheets: &[ParsedSheet],
         questions: &[Question],
     ) -> Result<Option<(Value, i64)>, DbError> {
-        self.apply_import_inner(Some(viewer), target, None, filename, sheets, questions)
+        self.apply_import_inner(
+            Some(viewer),
+            target,
+            None,
+            filename,
+            sheets,
+            questions,
+            None,
+        )
     }
 
     /// [`Store::apply_import_as`] that also puts a **new** bank into `category` (v3.4, administrators only; ignored for an
@@ -1318,11 +1376,45 @@ impl Store {
         sheets: &[ParsedSheet],
         questions: &[Question],
     ) -> Result<Option<(Value, i64)>, DbError> {
-        self.apply_import_inner(Some(viewer), target, category, filename, sheets, questions)
+        self.apply_import_inner(
+            Some(viewer),
+            target,
+            category,
+            filename,
+            sheets,
+            questions,
+            None,
+        )
+    }
+
+    /// [`Store::apply_import_placed`] of an upload whose preview said that `previewed` questions would be retired (`None` = not
+    /// known). When the bank changed since and it would be more now, nothing is written: [`DbError::PreviewStale`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_import_previewed(
+        &self,
+        viewer: &Viewer,
+        target: ImportTarget,
+        category: Option<i64>,
+        filename: &str,
+        sheets: &[ParsedSheet],
+        questions: &[Question],
+        previewed: Option<i64>,
+    ) -> Result<Option<(Value, i64)>, DbError> {
+        self.apply_import_inner(
+            Some(viewer),
+            target,
+            category,
+            filename,
+            sheets,
+            questions,
+            previewed,
+        )
     }
 
     /// `actor`: the signed-in user (owner of a created bank; must manage an updated one), or `None` for an import without a
     /// user (the `import` command, the legacy API): no check, created banks belong to the first administrator.
+    /// `previewed`: see [`Store::apply_import_previewed`].
+    #[allow(clippy::too_many_arguments)]
     fn apply_import_inner(
         &self,
         actor: Option<&Viewer>,
@@ -1331,6 +1423,7 @@ impl Store {
         filename: &str,
         sheets: &[ParsedSheet],
         questions: &[Question],
+        previewed: Option<i64>,
     ) -> Result<Option<(Value, i64)>, DbError> {
         let t = self.clock.now();
         let owner = actor.map(|v| v.user);
@@ -1364,6 +1457,9 @@ impl Store {
             }
             let qs = banks::scoped_questions(Some(&bank), questions);
             let plan = write_import(c, bank.id, filename, sheets, &qs, &t)?;
+            if previewed.is_some_and(|n| plan["removed"].as_i64().is_some_and(|now| now > n)) {
+                return Err(DbError::PreviewStale); // the transaction is rolled back
+            }
             c.execute(
                 "UPDATE banks SET filename=?1, updated_at=?2 WHERE id=?3",
                 params![filename, t, bank.id],
@@ -1402,8 +1498,7 @@ impl Store {
 
     /// `/api/progress` of `user`, with the statistics of the questions in `scope` only (see [`progress_from`]).
     pub fn progress_as(&self, user: i64, scope: &BankScope) -> Result<Value, DbError> {
-        let g = self.lock();
-        progress_from(&g, user, scope)
+        self.read(|c| progress_from(c, user, scope))
     }
 
     /// Records an exam without per-question answers (every detail row is stored as unanswered). See [`Store::record_attempt_with_answers`].
@@ -1447,16 +1542,26 @@ impl Store {
 
     /// [`Store::record_attempt_as`] that also stores the session key and start time of `tag` in the record (v0.9; NULL for
     /// what is `None`). The answer is `/api/progress` plus, when there are any, `"notCounted"`, plus `"duplicate": true` when
-    /// the save was a repeat of an existing record (v1.3; nothing was written), plus the record's `"recordId"` (the
-    /// `attempts.id`), always last.
+    /// the save was a repeat of an existing record (v1.3; nothing was written) and `"differs": true` when that record holds
+    /// other answers than this request (v3.8: the session was finished twice, the first result counts), plus the record's
+    /// `"recordId"` (the `attempts.id`), always last.
+    ///
+    /// v3.8: a session shared by several devices has one start time, the one the server got with its state, whatever `tag`
+    /// says: two devices whose clocks differ save one record, not two.
     ///
     /// v1.1, the not-answered rule: for an exam with `attempt.end` set (every exam the v1.1 page saves, timed or not, handed
     /// in by hand or at time-up) a result that is not correct AND has an empty answer ([`is_empty_answer`]: missing, null,
     /// `[]`, `[null, ...]`) is *unanswered*: it is neither wrong nor in the wrong-answer notebook. Its detail row is stored
     /// with answer NULL and correct 0, it writes no `user_stats` row (no `INSERT`, no update), but it counts in `total`
-    /// (the score is correct / all). The record stores `ended` (and `time_limit` for a timed exam). A practice session, and
-    /// an attempt with `end: None` (what a record written before v1.1 stands for), keep the v1.0 rule: an empty answer is
-    /// wrong and writes statistics.
+    /// (the score is correct / all). The record stores `ended` (and `time_limit` for a timed exam). An exam with `end: None`
+    /// (what a record written before v1.1 stands for) keeps the v1.0 rule: an empty answer is wrong and writes statistics.
+    ///
+    /// v3.8: a question of a practice that was never checked (not correct, empty answer) writes no `user_stats` row either.
+    /// Its detail row and the score stay as they were: it counts as not answered.
+    ///
+    /// `tag.ago` (v3.8): the session was finished that many seconds before now (a result kept offline and sent later). The
+    /// record gets that time, and so do the statistics, unless the question was answered again since: then its time, `last`
+    /// and `streak` stay those of the newer answer.
     pub fn record_attempt_tagged(
         &self,
         user: i64,
@@ -1490,14 +1595,24 @@ impl Store {
             (AttemptEnd::TimeUp, Some(_)) => AttemptEnd::TimeUp.as_str(),
             _ => AttemptEnd::Submit.as_str(),
         });
-        let t = self.clock.now();
+        let late = tag.ago > 0;
+        let t = if late {
+            self.clock.ago(tag.ago)
+        } else {
+            self.clock.now()
+        };
         let g = self.lock();
         self.bump_ranking();
-        let (not_counted, record_id, duplicate) = run_tx(&g, |c| {
+        let (not_counted, record_id, repeat) = run_tx(&g, |c| {
             users::ensure_active(c, user)?;
+            let shared = match tag.key.as_deref() {
+                Some(key) => saved::started_at_of(c, user, key)?,
+                None => None,
+            };
+            let started_at = shared.or(tag.started_at);
             // v1.3, idempotent save: a record of this session (same key, start time and kind) already exists, so a retry
             // after a lost answer writes nothing and gets the same record id back
-            if let (Some(key), Some(started)) = (tag.key.as_deref(), tag.started_at) {
+            if let (Some(key), Some(started)) = (tag.key.as_deref(), started_at) {
                 if let Some(id) = records::find_attempt(
                     c,
                     user,
@@ -1510,8 +1625,8 @@ impl Store {
                         .prepare("SELECT question_id FROM attempt_items WHERE attempt_id=?1")?
                         .query_map(params![id], |row| row.get::<_, String>(0))?
                         .collect::<Result<_, _>>()?;
-                    // Only when more results were sent than the record's total did the first save leave some out; a missing
-                    // row can also come from a bank deleted later with its records (the total stays), which is not "not counted"
+                    // Only when more results were sent than the record's total did the first save leave some out (or a sheet
+                    // or bank was deleted since with its records: those questions are not counted any more either)
                     let total: i64 = c.query_row(
                         "SELECT total FROM attempts WHERE id=?1",
                         params![id],
@@ -1528,7 +1643,15 @@ impl Store {
                         .map(|r| r.id.clone())
                         .take(missing)
                         .collect();
-                    return Ok((gone, id, true));
+                    let differs = differs_from_stored(
+                        c,
+                        id,
+                        scope,
+                        &attempt.results,
+                        &answer_texts,
+                        exam_end.is_some(),
+                    )?;
+                    return Ok((gone, id, Some(differs)));
                 }
             }
             // Split the results into the questions that still exist and those that are gone (checked inside the transaction,
@@ -1555,11 +1678,7 @@ impl Store {
             // v1.1: the unanswered results of an exam saved under the not-answered rule (index-aligned with `kept`)
             let unanswered: Vec<bool> = kept
                 .iter()
-                .map(|(r, answer)| {
-                    exam_end.is_some()
-                        && !r.correct
-                        && answer.as_deref().is_none_or(answer_text_is_empty)
-                })
+                .map(|(r, answer)| exam_end.is_some() && not_answered(r, answer))
                 .collect();
             let total = len_i64(kept.len());
             let good = len_i64(kept.iter().filter(|(r, _)| r.correct).count());
@@ -1574,8 +1693,16 @@ impl Store {
                 let mut bad = c.prepare(
                     "UPDATE user_stats SET attempts=attempts+1, wrong=wrong+1, streak=0, last=0, at=?1 WHERE user_id=?2 AND question_id=?3",
                 )?;
-                for ((r, _), skip) in kept.iter().zip(&unanswered) {
-                    if *skip {
+                // Only for a late result: the question was answered again after it
+                let mut newer = c.prepare(
+                    "UPDATE user_stats SET attempts=attempts+1, correct=correct+?1, wrong=wrong+1-?1 WHERE user_id=?2 AND question_id=?3 AND at > ?4",
+                )?;
+                for ((r, answer), skip) in kept.iter().zip(&unanswered) {
+                    // A practice question that was never checked, too
+                    if *skip || (attempt.kind == AttemptKind::Practice && not_answered(r, answer)) {
+                        continue;
+                    }
+                    if late && newer.execute(params![r.correct, user, r.id, t])? > 0 {
                         continue;
                     }
                     ins.execute(params![user, r.id])?;
@@ -1597,7 +1724,7 @@ impl Store {
             };
             c.execute(
                 "INSERT INTO attempts(at, sheets, mode, total, correct, percent, seconds, banks, user_id, kind, session_key, started_at, time_limit, ended) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
-                params![t, sheets_json, attempt.mode, total, good, percent, attempt.seconds, banks_json, user, attempt.kind.as_str(), tag.key, tag.started_at, stored_limit, stored_end],
+                params![t, sheets_json, attempt.mode, total, good, percent, attempt.seconds, banks_json, user, attempt.kind.as_str(), tag.key, started_at, stored_limit, stored_end],
             )?;
             let attempt_id = c.last_insert_rowid();
             {
@@ -1612,17 +1739,21 @@ impl Store {
             }
             // Keep only the most recent RECORD_RETENTION sessions (and their detail); `/api/progress` still shows HISTORY_LIMIT
             records::prune(c, user, RECORD_RETENTION)?;
-            Ok((gone, attempt_id, false))
+            Ok((gone, attempt_id, None))
         })?;
-        let mut progress = progress_from(&g, user, scope)?;
+        drop(g);
+        let mut progress = self.progress_as(user, scope)?;
         if !not_counted.is_empty() {
             if let Some(obj) = progress.as_object_mut() {
                 obj.insert("notCounted".to_string(), json!(not_counted));
             }
         }
         if let Some(obj) = progress.as_object_mut() {
-            if duplicate {
+            if let Some(differs) = repeat {
                 obj.insert("duplicate".to_string(), json!(true));
+                if differs {
+                    obj.insert("differs".to_string(), json!(true));
+                }
             }
             obj.insert("recordId".to_string(), json!(record_id));
         }
@@ -1767,6 +1898,61 @@ impl LegacyMigration {
             }
         }
     }
+}
+
+/// Whether a result says "nothing was chosen": not correct, with an empty answer.
+fn not_answered(r: &AttemptResult, answer: &Option<String>) -> bool {
+    !r.correct && answer.as_deref().is_none_or(answer_text_is_empty)
+}
+
+/// Whether a repeated save carries other answers than the stored record `id` (`exam_rule`: the not-answered rule applied to
+/// it). Per question, in order: what the insert would have stored against what is stored. A question without a stored row
+/// says nothing when it is gone or not visible (left out at the first save, or deleted since with its records).
+fn differs_from_stored(
+    c: &Connection,
+    id: i64,
+    scope: &BankScope,
+    results: &[AttemptResult],
+    answers: &[Option<String>],
+    exam_rule: bool,
+) -> Result<bool, DbError> {
+    type PerQuestion = HashMap<String, Vec<(Option<String>, bool)>>;
+    let mut sent = PerQuestion::new();
+    for (r, answer) in results.iter().zip(answers) {
+        let kept = answer
+            .clone()
+            .filter(|_| !(exam_rule && not_answered(r, answer)));
+        sent.entry(r.id.clone())
+            .or_default()
+            .push((kept, r.correct));
+    }
+    let mut stored = PerQuestion::new();
+    let mut st = c.prepare(
+        "SELECT question_id, answer, correct FROM attempt_items WHERE attempt_id=?1 ORDER BY seq",
+    )?;
+    let mut rows = st.query(params![id])?;
+    while let Some(r) = rows.next()? {
+        stored
+            .entry(r.get(0)?)
+            .or_default()
+            .push((r.get(1)?, r.get::<_, i64>(2)? != 0));
+    }
+    let mut bank_of = c.prepare(BANK_OF_SQL)?;
+    for (question, given) in &sent {
+        match stored.remove(question) {
+            Some(had) if had == *given => {}
+            Some(_) => return Ok(true),
+            None => {
+                let bank: Option<Option<i64>> = bank_of
+                    .query_row(params![question], |row| row.get(0))
+                    .optional()?;
+                if bank.is_some_and(|b| scope.allows(b)) {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(!stored.is_empty())
 }
 
 /// The sheets of `sent` (in the client's order) that at least one of the `counted` questions belongs to. When none of them
@@ -2041,6 +2227,61 @@ mod tests {
                 }
             )
             .is_err());
+    }
+
+    #[test]
+    fn unused_room_is_given_back_only_when_it_is_most_of_the_file() {
+        let (d, s) = open_tmp();
+        let file = || {
+            std::fs::metadata(d.path().join("x.db"))
+                .expect("file")
+                .len()
+        };
+        let blob = |n: i64| {
+            s.lock()
+                .execute(
+                    "INSERT INTO bank_figures VALUES(1, ?1, 'image/png', 1, 1, '', zeroblob(1000000))",
+                    [n.to_string()],
+                )
+                .expect("picture");
+        };
+        s.apply_import("a.xlsx", &[sheet("A", 1)], &[question("A", "a", "A?", 1)])
+            .expect("import");
+        for n in 0..4 {
+            blob(n);
+        }
+        s.lock()
+            .execute("DELETE FROM bank_figures WHERE hash='0'", [])
+            .expect("a little");
+        let bank = s.bank().expect("bank");
+        assert_eq!(s.compact_above(500_000).expect("compact"), None);
+        s.lock()
+            .execute("DELETE FROM bank_figures WHERE hash<>'1'", [])
+            .expect("most");
+        assert_eq!(
+            s.compact().expect("compact"),
+            None,
+            "too little for a server"
+        );
+        let (before, after) = s.compact_above(500_000).expect("compact").expect("done");
+        assert!(before > 4_000_000 && after < 1_500_000, "{before} {after}");
+        assert_eq!(file(), after.unsigned_abs());
+        assert_eq!(s.bank().expect("bank"), bank);
+        assert!(s.figure(1, "1").expect("figure").is_some());
+        assert_eq!(s.compact_above(500_000).expect("compact"), None);
+        // The copy a compaction works on lies next to the database, not in /tmp
+        let g = s.lock();
+        let temp_dir = |c: &Connection| {
+            c.query_row("PRAGMA temp_store_directory", [], |r| {
+                r.get::<_, Option<String>>(0)
+            })
+            .optional()
+            .map(|v| v.flatten().unwrap_or_default())
+        };
+        let during = with_temp_files_beside(&g, temp_dir).expect("during");
+        let of = |p: &Path| p.canonicalize().expect("folder");
+        assert_eq!(of(Path::new(&during)), of(d.path()));
+        assert_eq!(temp_dir(&g).expect("after"), "");
     }
 
     #[test]

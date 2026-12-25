@@ -16,7 +16,8 @@ What is checked:
      /api/info /api/bank /api/progress /api/imports through Nginx
   3. Upload a made-up six-column workbook (written by this script) → preview (bank unchanged) → confirm → question bank has 5
      questions; cancel / repeated confirm / wrong confirmation token; a workbook of the old 3-column layout is refused (v0.7)
-  4. Submit results → study history; reset
+  4. Submit results → study history; reset. An unfinished practice (v3.8): sent by one browser, continued by a second one of the
+     same account, merged when both changed it, gone from both once it is submitted; a state of several hundred KB passes
   5. Over 20 MB: 413 at the Nginx layer (JSON); the Host / Origin guards still take effect after passing through Nginx;
      ai-service's heartbeat route of the backend is 404 from outside
   AI (v0.8), with tests/integration/ai_stub.py as a made-up provider on the internal network (alias ai-stub):
@@ -62,9 +63,9 @@ What is checked:
   9. Volumes (v0.8): the AI volume holds secret.key (mode 600, uid 10001) and xexam-ai.db; the main volume holds no AI
      secret and no AI table, and users has ai_enabled and uid; the ai_auth volume holds internal.token (mode 600)
   D. Database shape (v2.0, the last step): backend and ai-service are stopped and both volumes are read through a throw-away
-     python container (immutable=1, read-only): main meta.schema 14, foreign_key_check empty, the foreign keys of the nine
+     python container (immutable=1, read-only): main meta.schema 15, foreign_key_check empty, the foreign keys of the nine
      rebuilt tables, the v13 tables (all ON DELETE NO ACTION) and bank_figures (CASCADE) and of no other table, no stats / settings table, idx_users_uid /
-     idx_users_display_name / idx_user_stats_question / idx_imports_bank present; AI meta.schema 11, no secrets table, settings and limits hold none
+     idx_users_display_name / idx_user_stats_question / idx_imports_bank and the indexes of schema 15 present; AI meta.schema 12, no secrets table, settings and limits hold none
      of the retired columns (settings columns exactly id, enabled, retention_days, updated_at, updated_by, features_off)
 """
 import codecs
@@ -107,7 +108,9 @@ USER_ROW_KEYS = ['id', 'username',
                  'displayName', 'role', 'disabled', 'createdAt', 'lastLoginAt', 'mustChangePassword', 'records',
                  'banks', 'newBanks', 'canManageBanks',
                  # v1.6: the per-user bank download right, right after canManageBanks
-                 'canDownloadBanks', 'ai', 'ownedBanks', 'lastActiveAt', 'lastLoginIp', 'lastLoginLocation',
+                 'canDownloadBanks', 'ai', 'ownedBanks', 'lastActiveAt',
+                 # v3.8: seen in the last five minutes
+                 'online', 'lastLoginIp', 'lastLoginLocation',
                  # v1.4: the last activity's IP, place and user agent
                  'lastActiveIp', 'lastActiveLocation', 'lastActiveUa',
                  'lock', 'aiSuspended',
@@ -681,6 +684,46 @@ try:
     st, _, e = jreq('POST', '/api/attempt', {'results': {'a': 1}})
     ok(st == 400, 'results is not a list → 400 (does not drop the connection). Actual %d' % st)
 
+    # v3.8: the unfinished practice of the account, on two browsers. Raw requests: no cookie of the other one gets in
+    st, h2, _ = jreq('POST', '/api/auth/login', {'username': 'admin', 'password': NEW_PASSWORD}, headers={'Origin': 'http://localhost:%d' % PORT, 'Cookie': ''})
+    other = {'Cookie': session_cookie(h2)}
+    skey, begun = 'abcdef0123456789' * 2, int(time.time()) - 60
+    practice = {'v': 1, 'ids': ids[:3], 'answers': {ids[0]: ['A']}, 'flags': [], 'idx': 0, 'elapsed': 10, 'mode': 'all', 'sheets': ['demo'],
+                'kind': 'practice', 'checked': [], 'key': skey, 'startedAt': begun}
+    note = {'key': skey, 'kind': 'practice', 'answered': 1, 'total': 3, 'startedAt': begun, 'timeLeft': None}
+    st, _, a = jreq('POST', '/api/study/saved', dict(note, base=0, state=practice))
+    ok(st == 200 and list(a.keys()) == ['ok', 'rev', 'stamp'] and a['ok'] is True and a['rev'] == 1, 'v3.8: an unfinished practice is stored. Actual %d %r' % (st, a))
+    st, _, j = jreq('GET', '/api/study/saved?have=' + skey, headers=other)
+    ok(st == 200 and j['stamp'] == a['stamp'] and 'ended' not in j and len(j['sessions']) == 1 and j['sessions'][0]['state'] == practice
+       and j['sessions'][0]['here'] is False, 'v3.8: the second browser gets it through Nginx, state and all. Actual %d %r' % (st, j))
+    st, _, j = jreq('POST', '/api/study/saved', dict(note, base=1, answered=2, patch={'idx': 1, 'elapsed': 20, 'q': {ids[1]: {'a': ['B']}}}), headers=other)
+    ok(st == 200 and j['rev'] == 2 and 'state' not in j, 'v3.8: the second browser goes on with it. Actual %d %r' % (st, j))
+    st, _, j = jreq('POST', '/api/study/saved', dict(note, base=1, answered=2, patch={'idx': 2, 'elapsed': 15, 'q': {ids[2]: {'a': ['C'], 'f': True}}}))
+    ok(st == 200 and j['rev'] == 3 and j['state']['answers'] == {ids[0]: ['A'], ids[1]: ['B'], ids[2]: ['C']} and j['state']['elapsed'] == 20,
+       'v3.8: what both changed is merged. Actual %d %r' % (st, j))
+    ok(jreq('GET', '/api/auth/state', headers=other)[2]['saved'] == j['stamp'], 'v3.8: the polled digest of the second browser is the new one')
+    round1 = {'results': [{'id': i, 'correct': i == ids[0], 'answer': ['A']} for i in ids[:3]], 'sheets': ['demo'], 'mode': 'all',
+              'seconds': 20, 'kind': 'practice', 'key': skey, 'startedAt': begun}
+    st, _, p = jreq('POST', '/api/attempt', round1)
+    ok(st == 200, 'v3.8: the first browser submits it. Actual %d' % st)
+    st, _, j = jreq('POST', '/api/attempt', dict(round1, startedAt=begun - 30), headers=other)
+    ok(st == 200 and j.get('duplicate') is True and j['recordId'] == p['recordId'],
+       'v3.8: the second browser submits it too, its clock says another start: still one record. Actual %d %r' % (st, j.get('recordId')))
+    st, _, j = jreq('GET', '/api/study/saved?have=' + skey, headers=other)
+    ok(st == 200 and j == {'stamp': '', 'sessions': [], 'ended': {'key': skey, 'how': 'finished', 'recordId': p['recordId']}},
+       'v3.8: finished for the second browser as well. Actual %d %r' % (st, j))
+    st, _, j = jreq('POST', '/api/study/saved', dict(note, base=3, patch={}), headers=other)
+    ok(st == 200 and j == {'ok': False, 'ended': 'finished', 'recordId': p['recordId'], 'stamp': ''}, 'v3.8: it cannot be brought back. Actual %d %r' % (st, j))
+    # The later steps count two rounds: this one goes again, and the session stays finished without it
+    st, _, _ = jreq('POST', '/api/records/delete', {'id': p['recordId']})
+    _, _, j = jreq('GET', '/api/study/saved?have=' + skey, headers=other)
+    ok(st == 200 and j['ended'] == {'key': skey, 'how': 'finished'}, 'v3.8: finished also without the record. Actual %d %r' % (st, j))
+    big = 'fedcba9876543210' * 2
+    st, _, j = jreq('POST', '/api/study/saved', dict(note, key=big, base=0, answered=0, state=dict(practice, key=big, answers={}, ids=['%064d' % i for i in range(13000)])))
+    ok(st == 200 and j.get('ok') is True, 'v3.8: a state of 870 KB passes Nginx and the backend. Actual %d' % st)
+    st, _, j = jreq('POST', '/api/study/saved/discard', {'key': big}, headers=other)
+    ok(st == 200 and j == {'ok': True, 'stamp': ''}, 'v3.8: discarding it ends it for the account. Actual %d %r' % (st, j))
+
     # -- 5 Guards and size --
     st, _, e = jreq('GET', '/api/info', host='evil.example.com')
     ok(st == 403, 'Unknown Host is still rejected by the backend through Nginx (403)')
@@ -718,8 +761,8 @@ try:
 
     state = until(lambda: svc_when(lambda a: a.get('connected')), 30) or admin_state()
     svc = state.get('aiService') or {}
-    ok(list(state.keys()) == ['user', 'library', 'categories', 'aiAvailable', 'session', 'logVisits', 'push', 'aiService'] and list(svc.keys()) == AI_SERVICE_KEYS,
-       'GET /api/auth/state (administrator): keys user, library, categories, aiAvailable, session, logVisits, push, aiService; aiService keys in order. Actual %r' % state)
+    ok(list(state.keys()) == ['user', 'library', 'categories', 'saved', 'study', 'prefs', 'aiAvailable', 'session', 'logVisits', 'push', 'version', 'aiService'] and list(svc.keys()) == AI_SERVICE_KEYS,
+       'GET /api/auth/state (administrator): keys user, library, categories, saved, study, prefs, aiAvailable, session, logVisits, push, version, aiService; aiService keys in order. Actual %r' % state)
     ok(state['session'].get('rule') == 'admin' and state['session'].get('idleSecs') == 86400 and state['session'].get('hardEndsAt'),
        'v1.3: the administrator session follows the admin rule (24 h idle, a hard end). Actual %r' % state.get('session'))
     ok(svc.get('connected') is True and svc.get('stopped') is False and svc.get('enabled') is False and svc.get('link') is True
@@ -970,8 +1013,8 @@ try:
     ok(st == 200 and e['user']['displayName'] == 'Sam', 'v2.6: sam takes the name Sam back. Actual %d %r' % (st, e))
     st, _, j = jreq('GET', '/api/auth/state', headers={'Cookie': SAM})
     ok(st == 200 and j['user']['aiAllowed'] is True and j.get('aiAvailable') is True
-       and list(j.keys()) == ['user', 'library', 'categories', 'aiAvailable', 'session', 'logVisits', 'push']
-       and j['session'] == {'rule': 'remember', 'idleSecs': 2592000, 'hardEndsAt': None} and j['logVisits'] is False,
+       and list(j.keys()) == ['user', 'library', 'categories', 'saved', 'study', 'prefs', 'aiAvailable', 'session', 'logVisits', 'push', 'version']
+       and j['session'] == {'rule': 'remember', 'idleSecs': 2592000, 'hardEndsAt': None, 'hardEndsIn': None} and j['logVisits'] is False,
        'sam: aiAllowed and aiAvailable in the sign-in state, the remember session rule (30 days, no hard end), no aiService '
        '(administrators only). Actual %d %r' % (st, j))
 
@@ -1861,14 +1904,18 @@ try:
                 'push_outbox': [['subscription_id', 'push_subscriptions', 'id', NA]],
                 # v3.7 (schema 14): the only CASCADE, so an older version can still delete a bank with pictures
                 'bank_figures': [['bank_id', 'banks', 'id', 'CASCADE']]}
-    ok(main_db.get('schema') == '14', 'D. The main database is schema 14 (v3.7). Actual %r' % main_db)
+    ok(main_db.get('schema') == '15', 'D. The main database is schema 15 (v3.8). Actual %r' % main_db)
     ok(main_db.get('fk_check') == [], 'D. PRAGMA foreign_key_check on the main database is empty. Actual %r' % main_db.get('fk_check'))
     ok(main_db.get('fks') == want_fks,
        'D. The nine rebuilt tables, the v13 tables and bank_figures have exactly the expected foreign keys (all ON DELETE NO ACTION, bank_figures CASCADE) and no other table has one. Actual %r' % main_db.get('fks'))
     ok('stats' not in main_db.get('tables', ['stats']) and 'settings' not in main_db.get('tables', ['settings']),
        'D. The legacy tables stats and settings are gone from the main database. Actual %r' % main_db.get('tables'))
-    ok(all(i in main_db.get('indexes', []) for i in ('idx_users_uid', 'idx_users_display_name', 'idx_user_stats_question', 'idx_imports_bank')),
-       'D. The indexes idx_users_uid, idx_users_display_name, idx_user_stats_question and idx_imports_bank exist. Actual %r' % main_db.get('indexes'))
+    want_indexes = ('idx_users_uid', 'idx_users_display_name', 'idx_user_stats_question', 'idx_imports_bank',
+                    # v3.8 (schema 15)
+                    'idx_saved_sessions_open', 'idx_questions_bank', 'idx_user_stats_totals', 'idx_activity_placeless', 'idx_activity_anon',
+                    'idx_activity_fail')
+    missing = [i for i in want_indexes if i not in main_db.get('indexes', [])]
+    ok(not missing, 'D. The indexes %s exist. Missing %r' % (', '.join(want_indexes), missing))
     ai_db = volume_report(PROJECT + '_ai_data', (
         "import json, sqlite3\n"
         "c = sqlite3.connect('file:/v/xexam-ai.db?immutable=1', uri=True)\n"
@@ -1880,7 +1927,7 @@ try:
                             'verified_at', 'verified_fp'],
                'limits': ['message_chars', 'memory_chars', 'reply_max_chars', 'gen_call_chars', 'import_max_questions'],
                'chats': ['free']}
-    ok(ai_db.get('schema') == '11', 'D. The AI database is schema 11. Actual %r' % ai_db)
+    ok(ai_db.get('schema') == '12', 'D. The AI database is schema 12. Actual %r' % ai_db)
     ok('secrets' not in ai_db.get('tables', ['secrets']), 'D. The AI database has no secrets table. Actual %r' % ai_db.get('tables'))
     ok(ai_db.get('settings') == ['id', 'enabled', 'retention_days', 'updated_at', 'updated_by', 'features_off'],
        'D. The AI settings table has exactly the columns id, enabled, retention_days, updated_at, updated_by, features_off. Actual %r' % ai_db.get('settings'))

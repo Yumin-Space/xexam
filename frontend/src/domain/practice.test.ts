@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { kindOf } from './attempt.ts';
-import { barSlots, canCheck, dialogOpenNumbers, finalResults, isLocked, listNumbers, openCount, openNumbers, practiceCounts, practiceMark, sheetFilterOf, sheetMatches, type BarInput } from './practice.ts';
+import { barSlots, canCheck, dialogOpenNumbers, enterAct, finalResults, isLocked, listNumbers, openCount, openNumbers, practiceCounts, practiceMark, sheetFilterOf, sheetMatches, type BarInput } from './practice.ts';
 import type { Answer } from './grading.ts';
 import quizTexts from '../i18n/catalog/quiz.ts';
 import type { Question } from '../types/api.ts';
@@ -186,8 +186,30 @@ test('v3.5: a filter that matches nothing any more falls back to all, before the
   assert.equal(sheetFilterOf('all', 0), 'all');
   // the refreshers run in the order they are registered: the chips (which reset the filter) come before the tiles
   const page = readFileSync(new URL('../pages/quiz.ts', import.meta.url), 'utf8');
-  const reset = page.indexOf('filter = sheetFilterOf(filter,');
-  assert.ok(reset > 0 && reset < page.indexOf('tile.hidden = !sheetMatches(filter,'));
+  const reset = page.indexOf('sheetFilter = sheetFilterOf(sheetFilter,');
+  assert.ok(reset > 0 && reset < page.indexOf('tile.hidden = !sheetMatches(sheetFilter,'));
+});
+
+test('v3.8: Enter checks, then goes on; it never finishes, never un-picks and never checks half an answer', () => {
+  const p = { target: 'page' as const, practice: true, state: 2, checked: false, last: false };
+  assert.equal(enterAct(p), 'check');
+  assert.equal(enterAct({ ...p, target: 'picked' }), 'check', 'after a click on the option');
+  assert.equal(enterAct({ ...p, checked: true }), 'next');
+  assert.equal(enterAct({ ...p, checked: true, last: true }), null);
+  assert.equal(enterAct({ ...p, state: 0 }), null);
+  // A is chosen, Tab to C and Enter: C is chosen by the button itself, nothing is checked
+  assert.equal(enterAct({ ...p, target: 'open' }), null);
+  assert.equal(enterAct({ ...p, target: 'other' }), null);
+  // a hotspot question with open items
+  assert.equal(enterAct({ ...p, state: 1 }), null);
+  assert.equal(enterAct({ ...p, state: 1, target: 'picked' }), 'none');
+  const e = { ...p, practice: false };
+  assert.equal(enterAct(e), 'next');
+  assert.equal(enterAct({ ...e, state: 0 }), null);
+  assert.equal(enterAct({ ...e, last: true, target: 'picked' }), 'none');
+  // a held key: it goes on nowhere, and the focused answer stays chosen
+  assert.equal(enterAct({ ...e, repeat: true }), null);
+  for (const x of [p, e, { ...p, state: 1 }]) assert.equal(enterAct({ ...x, target: 'picked', repeat: true }), 'none');
 });
 
 test('sheetMatches: each chip keeps only its tiles', () => {

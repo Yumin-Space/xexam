@@ -39,7 +39,7 @@ services:
       XEXAM_ALLOW_ANY_HOST: "${XEXAM_ALLOW_ANY_HOST:-0}"
       # Empty = the default, at most 30 seconds to read one Excel file:
       # XEXAM_PARSE_TIMEOUT_SECS:  30
-      # Or: XEXAM_PARSE_TIMEOUT_SECS:  60
+      # Or: XEXAM_PARSE_TIMEOUT_SECS:  60 (at most 80: Nginx ends an upload after 90 seconds)
       XEXAM_PARSE_TIMEOUT_SECS: "${XEXAM_PARSE_TIMEOUT_SECS:-30}"
       # Not set = the default, the SQLite WAL journal:
       # XEXAM_SQLITE_JOURNAL:  (WAL)

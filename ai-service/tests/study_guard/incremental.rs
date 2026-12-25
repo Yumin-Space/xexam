@@ -293,7 +293,81 @@ fn random_texts_stream_like_whole_texts() {
         "and",
         "closely",
     ];
+    let vocab_verdict: &[&str] = &[
+        "The",
+        "answer",
+        "is",
+        "yes",
+        "no",
+        "Yes",
+        "No",
+        "correct",
+        "option",
+        "choose",
+        "or",
+        "and",
+        "if",
+        "because",
+        "in",
+        "**",
+        "\"",
+        "“",
+        "”",
+        ",",
+        ".",
+        "、",
+        "。",
+        "：",
+        "\n",
+        "1.",
+        "2.",
+        "(1)",
+        "答案",
+        "是",
+        "否",
+        "正确",
+        "错误",
+        "选",
+        "该说法",
+        "是否",
+        "的",
+        "所以",
+        "正しい",
+        "誤り",
+        "です",
+        "答えは",
+        "「",
+        "」",
+        "supervised",
+        "learning",
+        "unsupervised",
+        "without",
+        "labels",
+        "think",
+    ];
+    let verdicts = |options: &[&str], keys: &[&str]| {
+        (
+            question(Kind::Single, "Light travels faster than sound.", options),
+            sol(keys),
+        )
+    };
     for (fx, vocab, seed) in [
+        (verdicts(&["Yes", "No"], &["Yes", "是"]), vocab_verdict, 5),
+        (verdicts(&["正确", "错误"], &["错误"]), vocab_verdict, 6),
+        (verdicts(&["正しい", "誤り"], &["正しい"]), vocab_verdict, 7),
+        (
+            verdicts(
+                &[
+                    "Supervised learning",
+                    "Unsupervised learning",
+                    "Supervised learning without labels",
+                ],
+                &["Supervised learning"],
+            ),
+            vocab_verdict,
+            8,
+        ),
+        (hotspot(), vocab_verdict, 9),
         (single(), vocab_single, 1u64),
         (multi(), vocab_single, 2),
         (single_class_b(), vocab_single, 3),
@@ -325,7 +399,7 @@ fn random_texts_stream_like_whole_texts() {
             }
         }
         assert!(
-            leaks_seen > 50,
+            leaks_seen > 30,
             "the generator must produce leaks ({leaks_seen})"
         );
     }

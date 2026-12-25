@@ -410,7 +410,7 @@ async fn reconcile_removes_deleted_users_and_anonymises_usage() {
     // kim's id now belongs to someone else (a restore)
     t.backend.st().users.get_mut(&kim.id).expect("kim").stamp =
         "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee".into();
-    let answer = xexam_ai_service::retention::reconcile_once(&t.app, false, &[])
+    let answer = xexam_ai_service::retention::reconcile_once(&t.app, &[])
         .await
         .expect("reconcile");
     assert!(answer.iter().all(|u| u.id != sam.id));
@@ -454,11 +454,9 @@ async fn reconcile_removes_deleted_users_and_anonymises_usage() {
     );
     // the backend unreachable: skipped, nothing removed
     t.backend.set_mode(Mode::Status500);
-    assert!(
-        xexam_ai_service::retention::reconcile_once(&t.app, false, &[])
-            .await
-            .is_err()
-    );
+    assert!(xexam_ai_service::retention::reconcile_once(&t.app, &[])
+        .await
+        .is_err());
     t.backend.set_mode(Mode::Normal);
     // the admin list reconciles first
     let lee = t.user("lee", false, true);
@@ -470,6 +468,60 @@ async fn reconcile_removes_deleted_users_and_anonymises_usage() {
         .expect("rows")
         .iter()
         .all(|r| r["username"] != json!("lee")));
+}
+
+#[tokio::test]
+async fn an_empty_main_database_removes_no_ai_data() {
+    let t = start().await;
+    let admin = t.user("admin", true, false);
+    let sam = t.user("sam", false, true);
+    let kim = t.user("kim", false, true);
+    t.configure_openai(&admin, "demo-chat-small").await;
+    for who in [&sam, &kim] {
+        t.send_all(who, json!({"text": "q"})).await.expect("s");
+        let (s, _) = t
+            .post("/api/ai/memories/add", who, json!({"content": "note"}))
+            .await;
+        assert_eq!(s, 200);
+    }
+    let rows = || -> (i64, i64, i64) {
+        t.db()
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM users), (SELECT COUNT(*) FROM chats), (SELECT COUNT(*) FROM memories)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .expect("counts")
+    };
+    let before = rows();
+    // the stack is started once with a new, empty data volume of the main app
+    let real = std::mem::take(&mut t.backend.st().users);
+    for _ in 0..2 {
+        let answer = xexam_ai_service::retention::reconcile_once(&t.app, &[])
+            .await
+            .expect("reconcile");
+        assert!(answer.is_empty());
+    }
+    assert_eq!(rows(), before, "nothing is removed");
+    let line = "the main database has no administrator yet: the AI data is kept";
+    assert_eq!(captured_count(line), 1, "one line, not one per run");
+    // the right volume is back, and one of the users really was deleted
+    t.backend.st().users = real;
+    t.delete_backend_user(&sam);
+    xexam_ai_service::retention::reconcile_once(&t.app, &[])
+        .await
+        .expect("reconcile");
+    let after = rows();
+    assert_eq!((after.1, after.2), (before.1 - 1, before.2 - 1));
+    let left: i64 = t
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM memories WHERE user_id = ?1",
+            [kim.id],
+            |r| r.get(0),
+        )
+        .expect("n");
+    assert_eq!(left, 1, "kim keeps the data");
 }
 
 #[tokio::test]
@@ -485,7 +537,7 @@ async fn a_user_deleted_during_an_answer_is_awaited() {
     s.until("delta").await;
     // the re-check would also stop it; the reconcile must not wait for that, it stops it itself
     t.delete_backend_user(&sam);
-    xexam_ai_service::retention::reconcile_once(&t.app, false, &[])
+    xexam_ai_service::retention::reconcile_once(&t.app, &[])
         .await
         .expect("reconcile");
     let code = s.until("error").await.1["code"].clone();

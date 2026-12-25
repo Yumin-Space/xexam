@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
-  type Action, type Answer, type Entry, answerOf, boundedSet, emptyEntry, entryView, isAskError, isNothingToSummarise, isOtherLang,
+  type Action, type Answer, type AnswerKey, type Entry, answerOf, boundedSet, emptyEntry, entryView as viewAt, isAskError, isNothingToSummarise, isOtherLang,
   MAX_ENTRIES, parseSaved, reduce, refreshesStatus, runningOf, sessionPart, studyKey, summaryKey,
 } from './ai-study.ts';
 
+/** The view at a moment when no call cap has expired */
+const entryView = (e: Entry, lang: 'en' | 'zh-CN' | 'ja', now = 0, key: AnswerKey | null = null) => viewAt(e, lang, now, key);
 const run = (e: Entry, ...actions: Action[]): Entry => actions.reduce(reduce, e);
 const ev = (event: string, data: unknown = {}): Action => ({ type: 'event', ev: { event, data }, now: 1000 });
 const answer = (o: Partial<Answer> = {}): Answer => ({
@@ -66,10 +68,21 @@ describe('a failed regenerate keeps the last good answer', () => {
 
   it('a done regenerate replaces what is shown', () => {
     let e = run(good(), { type: 'ask' }, START);
-    assert.equal(entryView(e, 'en').text, '', 'the new text replaces the shown text while it streams');
+    let v = entryView(e, 'en');
+    assert.deepEqual([v.phase, v.text, v.waiting], ['streaming', 'good', true], 'the old text stays until the first word of the new one');
+    e = run(e, ev('thinking'));
+    assert.deepEqual([entryView(e, 'en').thinking, entryView(e, 'en').text], [true, 'good']);
+    v = entryView(run(e, ev('delta', { text: 'n' })), 'en');
+    assert.deepEqual([v.text, v.waiting], ['n', false]);
     e = run(e, ev('delta', { text: 'new' }), ev('done'));
     assert.equal(entryView(e, 'en').text, 'new');
     assert.equal(e.shown?.content, 'new');
+  });
+  it('waiting: also before the start event; never without a previous answer', () => {
+    assert.deepEqual([entryView(run(good(), { type: 'ask' }), 'en').waiting, entryView(run(good(), { type: 'ask' }), 'en').text], [true, 'good']);
+    for (const e of [run(emptyEntry(), { type: 'ask' }), run(emptyEntry(), { type: 'ask' }, START)]) {
+      assert.deepEqual([entryView(e, 'en').waiting, entryView(e, 'en').text], [false, '']);
+    }
   });
   it('a failed regenerate shows the previous answer under the failed-previous note', () => {
     const e = run(good(), { type: 'ask' }, START, ev('delta', { text: 'bad' }), ev('error', { code: 'ai.up.timeout' }));
@@ -190,7 +203,7 @@ describe('busy and request failures', () => {
     assert.deepEqual([v.phase, v.canRegenerate], ['error', true]);
   });
   it('refreshesStatus', () => {
-    for (const code of ['ai.disabled', 'ai.notAllowed', 'ai.suspended', 'ai.unavailable']) assert.equal(refreshesStatus({ status: 403, code }), true);
+    for (const code of ['ai.disabled', 'ai.notAllowed', 'ai.suspended', 'ai.unavailable', 'ai.featureOff', 'ai.connectionOff']) assert.equal(refreshesStatus({ status: 403, code }), true);
     assert.equal(refreshesStatus({ status: 503, code: 'ai.backendDown' }), true);
     assert.equal(refreshesStatus({ status: 502, code: 'ai.backendDown' }), false);
     assert.equal(refreshesStatus({ status: 409, code: 'ai.busy' }), false);
@@ -220,6 +233,52 @@ describe('other language', () => {
       { type: 'ask' }, START, ev('error', { code: 'ai.up.down' }),
     );
     assert.equal(entryView(e, 'en').note?.kind, 'failedPrev');
+  });
+});
+
+describe('polling given up', () => {
+  it('the attempt no longer counts as running; its text and the failure stay', () => {
+    const e = run(emptyEntry(), { type: 'ask' }, START, ev('delta', { text: 'half' }), { type: 'lost' }, { type: 'loadFailed', error: { status: 0, code: null } });
+    assert.deepEqual([e.attempt?.status, e.polling, e.failure?.status], ['stopped', false, 0]);
+    const v = entryView(e, 'en');
+    assert.deepEqual([v.phase, v.text, v.note?.kind, v.canRegenerate], ['error', 'half', 'error', true]);
+  });
+});
+
+describe('the shared flag belongs to the answer', () => {
+  const start = (id: number, shared: unknown) => ev('start', { chatId: 7, assistantMessageId: id, lang: 'en', shared });
+  it('from the start event to the finished answer, and through a later read of the same answer', () => {
+    let e = run(emptyEntry(), { type: 'ask' }, start(21, true), ev('delta', { text: 'x' }));
+    assert.equal(entryView(e, 'en').shared, true);
+    e = run(e, ev('done'));
+    assert.equal(entryView(e, 'en').shared, true);
+    e = run(e, { type: 'saved', saved: { chatId: 7, latest: answer({ messageId: 21 }), lastGood: null } });
+    assert.equal(entryView(e, 'en').shared, true);
+    e = run(e, { type: 'saved', saved: { chatId: 7, latest: answer({ messageId: 22 }), lastGood: null } });
+    assert.equal(entryView(e, 'en').shared, false, 'another answer');
+  });
+  it('a model answer, or a flag that is no boolean, is not shared', () => {
+    for (const flag of [false, 'yes', undefined]) {
+      assert.equal(entryView(run(emptyEntry(), { type: 'ask' }, start(1, flag), ev('delta', { text: 'x' })), 'en').shared, false);
+    }
+  });
+});
+
+describe('the answer key changed after the explanation was written', () => {
+  const saved = (o: Partial<Answer>) => run(emptyEntry(), { type: 'saved', saved: { chatId: 1, latest: answer(o), lastGood: null } });
+  it('the note shows only when both keys are known and differ, before the language note', () => {
+    assert.deepEqual(entryView(saved({ answerKey: ['B'], lang: 'ja' }), 'en', 0, ['C']).note, { kind: 'keyChanged' });
+    assert.equal(entryView(saved({ answerKey: ['B'] }), 'en', 0, ['B']).note, null);
+    assert.equal(entryView(saved({ answerKey: ['A', 'C'] }), 'en', 0, ['C', 'A']).note, null, 'letters are a set');
+    assert.deepEqual(entryView(saved({ answerKey: [0, 1] }), 'en', 0, [1, 0]).note, { kind: 'keyChanged' }, 'one choice per statement');
+    assert.equal(entryView(saved({}), 'en', 0, ['C']).note, null, 'an answer of an older version');
+    assert.equal(entryView(saved({ answerKey: ['B'] }), 'en').note, null, 'the key of now is not known');
+  });
+  it('read from the saved route and from the start event', () => {
+    assert.deepEqual(answerOf({ status: 'done', content: 'x', answerKey: ['B'] })?.answerKey, ['B']);
+    for (const bad of [null, 'B', [], [{}]]) assert.equal('answerKey' in answerOf({ status: 'done', content: 'x', answerKey: bad })!, false);
+    const e = run(emptyEntry(), { type: 'ask' }, ev('start', { chatId: 1, assistantMessageId: 2, lang: 'en', answerKey: ['B'] }), ev('delta', { text: 'x' }), ev('done'));
+    assert.deepEqual(entryView(e, 'en', 0, ['C']).note, { kind: 'keyChanged' });
   });
 });
 
@@ -322,8 +381,7 @@ describe('call-cap refusals expire by themselves', () => {
       assert.equal(v.phase, 'empty');
     }
   });
-  it('without a clock nothing expires; other failures never expire', () => {
-    assert.equal(entryView(limited, 'en').note?.kind, 'error');
+  it('other failures never expire', () => {
     const other = { ...emptyEntry(), failure: { status: 500, code: 'ai.internal' } };
     assert.equal(entryView(other, 'en', 99999).note?.kind, 'error');
   });

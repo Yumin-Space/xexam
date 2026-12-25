@@ -38,7 +38,7 @@ G.fetch = (path: string, init?: { method?: string; body?: string }): Promise<Res
 const { DEFAULT_SETTINGS, cachedSettingsOf } = await import('./settings-cache.ts');
 const { setStorageOwner } = await import('./storage-keys.ts');
 const { S } = await import('./store.ts');
-const { loadSettings, resetSettings, updateSettings } = await import('./preferences.ts');
+const { loadSettings, migrateBrowserQuestionLang, refreshSettings, resetSettings, uiLangStored, updateSettings } = await import('./preferences.ts');
 
 /** What the page showed at every redraw */
 let shown: Settings[] = [];
@@ -135,4 +135,55 @@ test('a waiting change is dropped when somebody else is signed in by then', asyn
   await settle();
   assert.deepEqual(sent[1]?.patch, { theme: 'light' });
   await sent[1]!.ok();
+});
+
+test('v3.8 refreshSettings: another device\'s change is taken; the same settings are no change', async () => {
+  assert.equal(await refreshSettings(), 'same');
+  stored = { ...stored, theme: 'dark', uiLang: 'ja' };
+  assert.equal(await refreshSettings(), 'changed');
+  assert.deepEqual([S.settings.theme, S.settings.uiLang, cachedSettingsOf(7)?.theme], ['dark', 'ja', 'dark']);
+  assert.equal(await refreshSettings(), 'same');
+});
+
+test('v3.8 refreshSettings: never over a change of this page, waiting or made meanwhile', async () => {
+  const a = change({ theme: 'dark' });
+  assert.equal(await refreshSettings(), 'waiting');
+  await sent[0]!.ok();
+  // asked for before the change, answered after it: older than what the page shows
+  const usual = G.fetch as (path: string, init?: { method?: string }) => Promise<Response>;
+  let late: () => void = () => {};
+  const old = { ...stored, theme: 'light' as const };
+  G.fetch = (path: string, init?: { method?: string }) => ((init?.method ?? 'GET') === 'GET' ? new Promise((r) => { late = () => r(json(200, old)); }) : usual(path, init));
+  try {
+    const read = refreshSettings();
+    change({ autoAdvance: true });
+    await settle();
+    await sent[1]!.ok();
+    late();
+    assert.equal(await read, 'waiting');
+    assert.deepEqual([S.settings.theme, S.settings.autoAdvance, a.error], ['dark', true, null]);
+  } finally {
+    G.fetch = usual;
+  }
+});
+
+test('whether the account has a stored interface language: as the last answer said, and never part of the settings', async () => {
+  assert.equal(uiLangStored(), undefined, 'an older server');
+  stored = { ...DEFAULT_SETTINGS, uiLangSet: false } as Settings;
+  await loadSettings();
+  assert.deepEqual([uiLangStored(), 'uiLangSet' in S.settings], [false, false]);
+  change({ uiLang: 'ja' });
+  await settle();
+  stored = { ...stored, uiLangSet: true } as Settings;
+  await sent[0]!.ok();
+  assert.deepEqual([uiLangStored(), S.settings.uiLang], [true, 'ja']);
+});
+
+test('the browser copy of the question language from before v0.5: says whether something changed', async () => {
+  assert.equal(await migrateBrowserQuestionLang(), false);
+  mem.set('xexam.lang.v1', 'zh');
+  const run = migrateBrowserQuestionLang();
+  await settle();
+  await sent[0]!.ok();
+  assert.deepEqual([await run, S.settings.questionLang, mem.has('xexam.lang.v1')], [true, 'zh', false]);
 });

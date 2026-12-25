@@ -68,10 +68,10 @@ pub enum DbError {
     /// The consistent copy (`VACUUM INTO`) written before a schema migration could not be made; the database was not migrated.
     #[error("backup before the schema migration failed: {0}")]
     Backup(String),
-    /// The upgrade to schema 11 hit something it must not paper over (an unexpected column, a changed row count, a foreign key
-    /// violation left after the clean-up, a foreign-keys switch that did not stick). The whole transaction was rolled back;
+    /// A schema upgrade failed (a full disk, any other SQLite error) or hit something it must not paper over (an unexpected
+    /// column, a changed row count, a foreign key violation left after the clean-up). The whole transaction was rolled back;
     /// a backup stays (the one of the first failed start) and the next start tries again.
-    #[error("the upgrade to schema 11 stopped ({0})")]
+    #[error("the database upgrade stopped ({0})")]
     Migration(String),
     /// Argon2 hashing failed (only for the default administrator created by the schema-v3 migration).
     #[error("{0}")]
@@ -99,6 +99,10 @@ pub enum DbError {
     /// transaction); nothing was written. The API answers 400 `MSG_AI_BANK_IMPORT`.
     #[error("an AI-generated question bank cannot be updated from an Excel file")]
     AiBank,
+    /// v3.8: the bank changed after the preview, and the import would now retire more questions than the preview said; nothing
+    /// was written. The API answers 409 `banks.previewStale`.
+    #[error("the question bank changed after the preview")]
+    PreviewStale,
     /// v1.1 (C-B1): a sheet deletion that names every sheet of the bank; nothing was written. 400 `MSG_SHEETS_ALL`.
     #[error("every sheet of the bank was named")]
     SheetsAll,

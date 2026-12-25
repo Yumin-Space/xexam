@@ -45,9 +45,12 @@ export async function fetchGenJob(id: number, after?: number, lang?: string): Pr
   return job;
 }
 
-/** `POST /api/ai/gen/cancel {id, keep?}` -> the cancelled job; `keep` (A-OWNER-66) saves the finished questions of an import as a bank */
-export async function cancelGen(id: number, keep = false): Promise<GenJob> {
-  const a = await postJson<Record<string, unknown>>('/api/ai/gen/cancel', keep ? { id, keep: true } : { id });
+/**
+ * `POST /api/ai/gen/cancel {id, keep?, decline?}` -> the cancelled job; `keep` (A-OWNER-66) saves the finished questions of an
+ * import as a bank; `decline` (v3.8) only cancels an import that still waits for its confirmation (else 409 notWaiting).
+ */
+export async function cancelGen(id: number, o: { keep?: boolean; decline?: boolean } = {}): Promise<GenJob> {
+  const a = await postJson<Record<string, unknown>>('/api/ai/gen/cancel', { id, ...(o.keep ? { keep: true } : {}), ...(o.decline ? { decline: true } : {}) });
   const job = jobOf(a['job']);
   if (!job) throw new ApiError('unexpected', 200);
   return job;

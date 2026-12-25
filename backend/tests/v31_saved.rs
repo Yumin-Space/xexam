@@ -50,7 +50,7 @@ fn marker(e: &Env, user: i64, key: &str) -> Option<Marker> {
     e.raw()
         .query_row(
             "SELECT device_id, kind, answered, total, time_left, saved_at, remind_at, reminders FROM saved_sessions \
-             WHERE user_id = ?1 AND session_key = ?2",
+             WHERE user_id = ?1 AND session_key = ?2 AND ended IS NULL",
             params![user, key],
             |r| {
                 Ok((
@@ -69,8 +69,23 @@ fn marker(e: &Env, user: i64, key: &str) -> Option<Marker> {
         .expect("marker")
 }
 
+/// The markers of unfinished sessions (v3.8: an ended one stays as a tombstone).
 fn marker_count(e: &Env) -> i64 {
-    e.int("SELECT COUNT(*) FROM saved_sessions")
+    e.int("SELECT COUNT(*) FROM saved_sessions WHERE ended IS NULL")
+}
+
+/// How the session of `(user, key)` ended, if it did.
+fn ended(e: &Env, user: i64, key: &str) -> Option<String> {
+    use rusqlite::OptionalExtension;
+    e.raw()
+        .query_row(
+            "SELECT ended FROM saved_sessions WHERE user_id = ?1 AND session_key = ?2",
+            params![user, key],
+            |r| r.get(0),
+        )
+        .optional()
+        .expect("ended")
+        .flatten()
 }
 
 /// A signed device of `kim` with a subscription: `(user, device, subscription)`.
@@ -224,7 +239,7 @@ fn a_device_of_another_user_stores_nothing_and_a_disabled_user_is_refused() {
 }
 
 #[test]
-fn discard_and_done_remove_only_that_marker() {
+fn discard_and_done_end_only_that_marker() {
     let t0 = ts(2026, 6, 10, 12, 0);
     let e = Env::at(t0);
     let (kim, lee) = (e.user("kim"), e.user("lee"));
@@ -236,13 +251,15 @@ fn discard_and_done_remove_only_that_marker() {
         .saved_report(lee, dl, &report(KEY1, "practice", 1, 5, None), t0)
         .expect("report");
     // The same key of another user is untouched; no row is not an error
-    e.store.saved_discard(kim, KEY1).expect("discard");
-    e.store.saved_discard(kim, KEY1).expect("discard again");
+    e.store.saved_discard(kim, KEY1, t0).expect("discard");
+    e.store.saved_discard(kim, KEY1, t0).expect("discard again");
     assert_eq!(marker(&e, kim, KEY1), None);
+    assert_eq!(ended(&e, kim, KEY1).as_deref(), Some("discarded"));
     assert!(marker(&e, lee, KEY1).is_some());
-    e.store.saved_done(lee, "no-such-key").expect("done");
+    e.store.saved_done(lee, KEY2, t0).expect("done");
     assert!(marker(&e, lee, KEY1).is_some());
-    e.store.saved_done(lee, KEY1).expect("done");
+    e.store.saved_done(lee, KEY1, t0).expect("done");
+    assert_eq!(ended(&e, lee, KEY1).as_deref(), Some("finished"));
     assert_eq!(marker_count(&e), 0);
 }
 
@@ -487,6 +504,7 @@ fn a_finished_session_drops_its_marker_and_queues_nothing() {
     );
     assert_eq!(e.store.push_remind_tick(t0 + 4 * HOUR).expect("tick"), 0);
     assert_eq!(marker_count(&e), 0);
+    assert_eq!(ended(&e, kim, KEY1).as_deref(), Some("finished"));
     assert!(e.outbox_of(sub).is_empty());
 }
 
@@ -623,6 +641,75 @@ fn a_reminder_that_is_delivered_carries_the_session_in_the_users_language() {
     );
 }
 
+#[test]
+fn a_held_reminder_does_not_go_out_after_the_person_went_on() {
+    if !crypto_ready() {
+        return skipped("the push crypto and texts");
+    }
+    let saved = ts(2026, 6, 10, 22, 0);
+    let e = Env::at(saved);
+    let (kim, dev, sub) = kim_with_subscription(&e);
+    let save = |t: i64, answered: i64| {
+        e.set_now(t);
+        e.store
+            .saved_report(kim, dev, &report(KEY1, "practice", answered, 30, None), t)
+            .expect("report");
+    };
+    let tick = |t: i64| {
+        e.set_now(t);
+        e.store.push_remind_tick(t).expect("tick")
+    };
+    save(saved, 4);
+    // reminder 1 (01:00) is held to 08:00; the person goes on in the morning
+    tick(ts(2026, 6, 11, 1, 0));
+    assert_eq!(e.outbox_of(sub)[0].next_at, ts(2026, 6, 11, 8, 0));
+    save(ts(2026, 6, 11, 7, 59), 22);
+    e.set_now(ts(2026, 6, 11, 8, 0));
+    assert!(e.lease().is_empty(), "somebody is answering right now");
+    assert_eq!(e.outbox_of(sub)[0].state, "expired");
+    // three hours after that save the reminders start again, with the new count
+    assert_eq!(tick(ts(2026, 6, 11, 10, 59)), 1);
+    let last = e.outbox_of(sub).pop().expect("row");
+    assert_eq!(
+        (
+            last.payload["n"].as_i64(),
+            last.payload["answered"].as_i64()
+        ),
+        (Some(1), Some(22))
+    );
+    assert_eq!(e.lease().len(), 1);
+}
+
+#[test]
+fn a_held_reminder_goes_out_with_the_count_of_a_later_save_that_is_old_enough() {
+    if !crypto_ready() {
+        return skipped("the push crypto and texts");
+    }
+    let saved = ts(2026, 6, 10, 22, 0);
+    let e = Env::at(saved);
+    let (kim, dev, sub) = kim_with_subscription(&e);
+    e.store
+        .saved_report(kim, dev, &report(KEY1, "practice", 4, 30, None), saved)
+        .expect("report");
+    e.store
+        .push_remind_tick(ts(2026, 6, 11, 1, 0))
+        .expect("tick");
+    let again = ts(2026, 6, 11, 4, 30);
+    e.store
+        .saved_report(kim, dev, &report(KEY1, "practice", 9, 30, None), again)
+        .expect("report");
+    e.store
+        .push_remind_tick(ts(2026, 6, 11, 7, 30))
+        .expect("tick");
+    e.set_now(ts(2026, 6, 11, 8, 0));
+    assert_eq!(e.lease().len(), 1);
+    let rows = e.outbox_of(sub);
+    assert_eq!(
+        (rows.len(), rows[0].payload["answered"].as_i64()),
+        (1, Some(9))
+    );
+}
+
 // ---------------------------------------------------------------- HTTP
 
 fn saved_body(key: &str) -> Value {
@@ -712,7 +799,11 @@ async fn the_saved_routes_check_every_shape() {
             json!({"key": "22222222222222222222222222222222"}),
         )
         .await;
-    assert_eq!((r.status.as_u16(), r.json()), (200, json!({"ok": true})));
+    // The answer of v3.7 plus the digest of the unfinished sessions (none)
+    assert_eq!(
+        (r.status.as_u16(), r.json()),
+        (200, json!({"ok": true, "stamp": ""}))
+    );
     assert_eq!(marker_count(&e), 0);
     let r = e
         .post(

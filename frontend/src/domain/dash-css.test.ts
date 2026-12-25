@@ -1,5 +1,4 @@
-// v2.5 dashboard styles: the leaderboard name shrinks with an ellipsis and keeps the "You" tag, the 无法使用 tag stays a small
-// pill on phones, and the dashboard's text colours pass WCAG AA (4.5:1) on their backgrounds in the light and the dark theme.
+// v2.5 dashboard styles: the dashboard's text colours pass WCAG AA (4.5:1) on their backgrounds in the light and the dark theme.
 // The colours are read from the theme tokens of main.css. Run with `node --experimental-strip-types --test` (npm test).
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -80,15 +79,15 @@ function contrast(fg: Rgba, bg: Rgba): number {
 
 const THEMES = { light: LIGHT, dark: DARK } as const;
 const card = (th: Record<string, string>): Rgba => color('var(--card)', th);
-const selfRow = (th: Record<string, string>): Rgba => over(color('var(--print-soft)', th), card(th));
 const AA = 4.5;
 
 describe('dashboard text contrast (WCAG AA)', () => {
-  it('the #1 numeral on the card and on the own row', () => {
-    const fg = rule(DASH, '.dash-no.first').color!;
+  it('the shown line of the leaderboard on its grey box, and the viewer\'s own line on the card', () => {
+    const fg = rule(DASH, '.dash-rank-line').color!;
+    const box = rule(DASH, '.dash-pick').background!;
     for (const [name, th] of Object.entries(THEMES)) {
+      assert.ok(contrast(color(fg, th), color(box, th)) >= AA, `${name} box`);
       assert.ok(contrast(color(fg, th), card(th)) >= AA, `${name} card`);
-      assert.ok(contrast(color(fg, th), selfRow(th)) >= AA, `${name} own row`);
     }
   });
 
@@ -100,18 +99,6 @@ describe('dashboard text contrast (WCAG AA)', () => {
     for (const [name, th] of Object.entries(THEMES)) {
       assert.ok(contrast(color(hero.color!, th), color(hero.background!, th)) >= AA, name);
     }
-  });
-
-  it('the correct count on a plain row and on the own row', () => {
-    const plain = rule(DASH, '.dash-good').color!;
-    const selfLight = rule(DASH, '.dash-list > li.dash-self .dash-good').color!;
-    const selfDark = rule(DASH, ':root[data-theme="dark"] .dash-list > li.dash-self .dash-good').color!;
-    const media = DASH.indexOf('@media (prefers-color-scheme: dark)');
-    assert.ok(media >= 0);
-    assert.equal(rule(DASH, ':root:not([data-theme="light"]) .dash-list > li.dash-self .dash-good', media).color, selfDark);
-    for (const [name, th] of Object.entries(THEMES)) assert.ok(contrast(color(plain, th), card(th)) >= AA, `${name} plain`);
-    assert.ok(contrast(color(selfLight, LIGHT), selfRow(LIGHT)) >= AA, 'light own row');
-    assert.ok(contrast(color(selfDark, DARK), selfRow(DARK)) >= AA, 'dark own row');
   });
 });
 

@@ -9,8 +9,8 @@ use crate::models::{ParsedSheet, ParsedWorkbook, Question, SkippedRow};
 use super::figures::{grid_of, FigureReader, Grid, SheetFigures, MAX_IN_CELL};
 use super::py_space::{char_len, py_int, py_strip};
 use super::question::{
-    classify_heading, has_answer_heading, parse_question_with_english, parse_six_columns,
-    QuestionOutcome, SixCells, SKIP6_NO_ENGLISH,
+    classify_heading, has_answer_heading, has_english_answer_heading, is_english_question,
+    parse_question_with_english, parse_six_columns, QuestionOutcome, SixCells, SKIP6_NO_ENGLISH,
 };
 use super::xml::{self, Element, XmlError};
 use super::zip_guard::{OpenError, Package, ReadError};
@@ -215,6 +215,17 @@ fn is_cell_picture(value: &str) -> bool {
     value.starts_with("=DISPIMG(") || value.starts_with("_xlfn.DISPIMG(")
 }
 
+/// The number of a `<row>`. The attribute is optional in the file format: a row without it follows the one before (`last`).
+/// `None`: it is there but no number.
+pub(super) fn row_number(row: &Element, last: &mut i64) -> Option<i64> {
+    let number = match row.attr(None, "r") {
+        Some(r) => py_int(r).and_then(|p| p.to_i64())?,
+        None => last.saturating_add(1),
+    };
+    *last = number;
+    Some(number)
+}
+
 /// What [`read_sheet`] reads of one worksheet.
 struct SheetCells {
     rows: Vec<SheetRow>,
@@ -236,26 +247,26 @@ fn read_sheet(
     let mut in_cell: Vec<(i64, i64)> = Vec::new();
     let mut rows: Vec<SheetRow> = Vec::new();
     let mut nonempty_rows = 0usize;
+    let mut last_row = 0i64;
     for (row_no, row) in root.iter_tag(NS, "row").into_iter().enumerate() {
         if row_no.is_multiple_of(256) {
             check_deadline(deadline)?;
         }
-        let Some(number) = row
-            .attr(None, "r")
-            .and_then(py_int)
-            .and_then(|p| p.to_i64())
-        else {
+        let Some(number) = row_number(row, &mut last_row) else {
             continue;
         };
+        let mut next_col = 0u64;
         let mut cols: [Option<Rc<str>>; COLUMNS] = Default::default();
         let mut any = false;
         for c in row.find_all(NS, "c") {
             *cell_budget = cell_budget
                 .checked_sub(1)
                 .ok_or_else(|| ImportError::Message(MSG_TOO_COMPLEX.to_string()))?;
-            let Some(col) = c.attr(None, "r").and_then(col_index) else {
+            // A cell without a reference follows the one before, like a row without a number
+            let Some(col) = c.attr(None, "r").map_or(Some(next_col), col_index) else {
                 continue;
             };
+            next_col = col.saturating_add(1);
             let t = c.attr(None, "t");
             let formula = c.find(NS, "f").and_then(|f| f.text.as_deref());
             if (t == Some("e") && c.attr(None, "vm").is_some())
@@ -336,22 +347,33 @@ struct RawSheet {
     figures: SheetFigures,
 }
 
+fn read_shared_strings(
+    pkg: &mut Package<'_>,
+    member: &str,
+    deadline: Option<Instant>,
+) -> Result<Vec<Rc<str>>, ImportError> {
+    let mut shared: Vec<Rc<str>> = Vec::new();
+    let sst = parse_part(pkg, member, deadline)?;
+    for si in sst.find_all(NS, "si") {
+        if shared.len() >= MAX_SHARED_STRINGS {
+            return Err(ImportError::Message(MSG_TOO_COMPLEX.to_string()));
+        }
+        if shared.len().is_multiple_of(1024) {
+            check_deadline(deadline)?;
+        }
+        shared.push(Rc::from(si_text(si)));
+    }
+    Ok(shared)
+}
+
 fn read_workbook(
     pkg: &mut Package<'_>,
     deadline: Option<Instant>,
 ) -> Result<Vec<RawSheet>, ImportError> {
+    const SHARED: &str = "xl/sharedStrings.xml";
     let mut shared: Vec<Rc<str>> = Vec::new();
-    if pkg.contains("xl/sharedStrings.xml") {
-        let sst = parse_part(pkg, "xl/sharedStrings.xml", deadline)?;
-        for si in sst.find_all(NS, "si") {
-            if shared.len() >= MAX_SHARED_STRINGS {
-                return Err(ImportError::Message(MSG_TOO_COMPLEX.to_string()));
-            }
-            if shared.len().is_multiple_of(1024) {
-                check_deadline(deadline)?;
-            }
-            shared.push(Rc::from(si_text(si)));
-        }
+    if pkg.contains(SHARED) {
+        shared = read_shared_strings(pkg, SHARED, deadline)?;
     }
     let wb = parse_part(pkg, "xl/workbook.xml", deadline)?;
     let rels = parse_part(pkg, "xl/_rels/workbook.xml.rels", deadline)?;
@@ -361,6 +383,19 @@ fn read_workbook(
             r.attr(None, "Id").map(str::to_string),
             r.attr(None, "Target").map(str::to_string),
         );
+    }
+    // The part may have another name: the relationship says which one it is
+    let strings = rels
+        .find_all(PKG, "Relationship")
+        .find(|r| {
+            r.attr(None, "Type")
+                .is_some_and(|t| t.ends_with("/sharedStrings"))
+        })
+        .and_then(|r| r.attr(None, "Target"))
+        .map(|tgt| part_path("xl", tgt))
+        .filter(|member| member != SHARED && pkg.contains(member));
+    if let Some(member) = strings {
+        shared = read_shared_strings(pkg, &member, deadline)?;
     }
     let mut out = Vec::new();
     let mut reader = FigureReader::default();
@@ -470,6 +505,29 @@ fn detect_six_columns(rows: &[SheetRow]) -> bool {
     in_ef > 0 && in_ef > in_c && shaped > 0
 }
 
+/// Is the worksheet in the six-column layout without any Japanese (columns C and F may stay empty)? Asked only for a sheet that
+/// [`detect_six_columns`] and [`detect_four_columns`] do not know:
+/// 1. no row has the legacy answer heading in column C (that is the three-column layout);
+/// 2. at least one row has an English question with options or items in A (several lines, no kana), nothing in C, and an answer
+///    heading in D that is either English (【Answer】) or not the only one of its row (E or F has one too). A row of the
+///    four-column layout without its Japanese text has a 【答案】 in D only and does not count.
+fn detect_six_without_japanese(rows: &[SheetRow]) -> bool {
+    let legacy_answer =
+        |t: &str| t.contains("【答案】") || t.contains("【正解】") || t.contains("【答え】");
+    let is_kana = |c: char| ('\u{3040}'..='\u{30ff}').contains(&c);
+    !rows.iter().any(|row| legacy_answer(row.text(2)))
+        && rows.iter().any(|row| {
+            let (a, d) = (py_strip(row.text(0)), row.text(3));
+            row.text(2).is_empty()
+                && a.contains('\n')
+                && !a.chars().any(is_kana)
+                && (has_english_answer_heading(d)
+                    || (has_answer_heading(d)
+                        && (has_answer_heading(row.text(4)) || has_answer_heading(row.text(5)))))
+                && is_english_question(a)
+        })
+}
+
 /// What to do with one row of a six-column sheet before parsing it as a question.
 enum SixRow {
     /// A question row: parse it
@@ -535,8 +593,10 @@ pub(super) fn parse_workbook_until(
         // same languages), four-column (A English, B Chinese, C Japanese, D answer...) or the old three-column
         // (A Japanese, B Chinese, C answer...)? Six-column is checked first: its answer headings sit in E / F, where
         // the older layouts never have them.
-        let six_columns = detect_six_columns(&sheet.rows);
-        let four_columns = !six_columns && detect_four_columns(&sheet.rows);
+        let with_japanese = detect_six_columns(&sheet.rows);
+        let four_columns = !with_japanese && detect_four_columns(&sheet.rows);
+        let six_columns =
+            with_japanese || (!four_columns && detect_six_without_japanese(&sheet.rows));
         for (row_no, row) in sheet.rows.iter().enumerate() {
             if row_no.is_multiple_of(256) {
                 check_deadline(deadline)?;

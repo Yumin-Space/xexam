@@ -1,6 +1,6 @@
 //! A small server-sent-events parser (4.6): accepts `\n`, `\r\n` and `\r` line ends (also split across chunks), joins
-//! multi-line `data:`, ignores comment lines (`:`), reads `event:` names, dispatches on a blank line, and refuses an
-//! event larger than the limit.
+//! multi-line `data:`, ignores comment lines (`:`) and one leading byte-order mark, reads `event:` names, dispatches on
+//! a blank line (an event with blank data is a heartbeat and is dropped), and refuses an event larger than the limit.
 
 /// One dispatched event.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,6 +17,8 @@ pub struct TooLarge;
 pub struct SseParser {
     max: usize,
     line: Vec<u8>,
+    /// No line has ended yet: only the first one may start with a byte-order mark
+    first_line: bool,
     /// The previous chunk ended with `\r`: a `\n` at the start of the next one belongs to it
     after_cr: bool,
     name: Option<String>,
@@ -30,6 +32,7 @@ impl SseParser {
         SseParser {
             max,
             line: Vec::new(),
+            first_line: true,
             after_cr: false,
             name: None,
             data: String::new(),
@@ -76,7 +79,10 @@ impl SseParser {
     }
 
     fn end_line(&mut self, out: &mut Vec<SseEvent>) -> Result<(), TooLarge> {
-        let line = std::mem::take(&mut self.line);
+        let mut line = std::mem::take(&mut self.line);
+        if std::mem::take(&mut self.first_line) && line.starts_with(b"\xEF\xBB\xBF") {
+            line.drain(..3);
+        }
         if line.is_empty() {
             self.dispatch(out);
             return Ok(());
@@ -109,7 +115,7 @@ impl SseParser {
 
     fn dispatch(&mut self, out: &mut Vec<SseEvent>) {
         let name = self.name.take();
-        if self.has_data {
+        if !self.data.trim().is_empty() {
             out.push(SseEvent {
                 name: name
                     .filter(|n| !n.is_empty())
@@ -197,6 +203,32 @@ mod tests {
         );
         let mut p = SseParser::new(16);
         assert_eq!(p.push(&[b'x'; 20]), Err(TooLarge));
+    }
+
+    #[test]
+    fn heartbeats_with_blank_data_and_a_leading_bom_are_ignored() {
+        for beat in [
+            "data:\n\n",
+            "data: \n\n",
+            "event: ping\ndata:\n\n",
+            "data:\ndata:\n\n",
+        ] {
+            let mut p = SseParser::new(1 << 20);
+            assert!(all(&mut p, &[beat.as_bytes()]).is_empty(), "{beat:?}");
+            // the name of a heartbeat does not stick to the next event
+            let mut p = SseParser::new(1 << 20);
+            let ev = all(&mut p, &[beat.as_bytes(), b"data: x\n\n"]);
+            assert_eq!(ev.len(), 1);
+            assert_eq!((ev[0].name.as_str(), ev[0].data.as_str()), ("message", "x"));
+        }
+        let body: &[u8] = b"\xEF\xBB\xBFdata: x\n\n\xEF\xBB\xBFdata: y\n\n";
+        let mut p = SseParser::new(1 << 20);
+        let ev = all(&mut p, &[body]);
+        assert_eq!(ev.len(), 1, "only the first mark is dropped");
+        assert_eq!(ev[0].data, "x");
+        let mut p = SseParser::new(1 << 20);
+        let pieces: Vec<&[u8]> = body.chunks(1).collect();
+        assert_eq!(all(&mut p, &pieces), ev);
     }
 
     #[test]

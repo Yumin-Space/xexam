@@ -627,6 +627,8 @@ jobs:
       count: ${{ steps.plan.outputs.count }}
     steps:
       - uses: actions/checkout@v7
+      - name: Self-test of the plan, the merge and the accepted skips
+        run: python3 tools/phone-walk/test_ci_plan.py
       - name: Plan the shards (every check id exactly once, balanced by the measured times)
         id: plan
         run: python3 tools/phone-walk/ci_plan.py --out "$RUNNER_TEMP/plan.json" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
@@ -782,7 +784,8 @@ jobs:
           if-no-files-found: warn
 
   # (2b) One status for the whole walk: reads the report.json of every shard, writes totals per shard and overall and every
-  #      failing entry to the job summary, and fails when a shard job did not succeed, a report is missing or a P1 check failed.
+  #      failing entry to the job summary, and fails when a shard job did not succeed, a report is missing, a P1 check failed or
+  #      a check id of tools/phone-walk left no entry in any report.
   #      Look at this one ("phone walk · summary"); the main guard in the check job asks for it too. The number of shards it
   #      expects is the count of the plan job. It also writes the measured times (per check id and language, from the "ms" field
   #      of every entry) to the artifact walk-timings: that is the new tools/phone-walk/ci-timings.json for the next plan.
@@ -833,6 +836,8 @@ jobs:
         run: |
           python3 -I - <<'PY'
           import glob, json, os, sys
+          sys.path.insert(0, 'tools/phone-walk')
+          import ci_plan
           bad = []
           if os.environ['PLAN_RESULT'] != 'success':
               bad.append('the plan job did not succeed (result: %s)' % os.environ['PLAN_RESULT'])
@@ -845,7 +850,7 @@ jobs:
           reports = sorted(glob.glob('reports/walkreport-*/report.json'))
           if len(reports) != expected:
               bad.append('%d of %d shard reports found' % (len(reports), expected))
-          rows, fails = [], []
+          rows, fails, results = [], [], []
           tot = {'passed': 0, 'failed': 0, 'skipped': 0, 'p1': 0, 'total': 0}
           for path in reports:
               shard = os.path.basename(os.path.dirname(path))[len('walkreport-'):]
@@ -858,6 +863,7 @@ jobs:
               rows.append((shard, s['passed'], s['failed'], s['skipped'], s['p1Failed'], s['total'], doc.get('seconds', 0)))
               for k, v in (('passed', s['passed']), ('failed', s['failed']), ('skipped', s['skipped']), ('p1', s['p1Failed']), ('total', s['total'])):
                   tot[k] += v
+              results += doc['results']
               for r in doc['results']:
                   if r['pass'] is False:
                       fails.append((shard, r))
@@ -873,6 +879,14 @@ jobs:
                   word = 'FAIL' if r.get('priority', 1) == 1 else 'fail (P2)'
                   detail = str(r.get('detail', '')).replace('|', '/').replace('\n', ' ')[:300]
                   lines.append('| %s | %s %s | %s | %s | %s | %s | %s |' % (shard, word, r['id'], r['page'], r['size'], r['lang'], r['theme'], detail))
+          # a check that left no entry was not run at all; the skips are listed so that somebody sees them
+          missing = ci_plan.missing_ids(results)
+          if missing:
+              bad.append('%d check id(s) without any entry: %s' % (len(missing), ', '.join(missing)))
+          skips = ci_plan.skipped(results)
+          if skips:
+              lines += ['', '### Skipped', '', '| id | entries | reason |', '|---|--:|---|']
+              lines += ['| %s | %d | %s |' % (i, n, why.replace('|', '/')) for i, why, n in skips]
           lines += [''] + (['**Not green:** ' + '; '.join(bad)] if bad else ['**Green:** every shard passed.'])
           text = '\n'.join(lines) + '\n'
           print(text)

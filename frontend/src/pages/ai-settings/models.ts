@@ -13,9 +13,10 @@ import { miniSwitch } from '../../components/mini-switch.ts';
 import { holdTip } from '../../components/tooltip.ts';
 import { effortAria, effortTip, providerIcon } from '../../components/provider-icons.ts';
 import {
-  connOn, defaultUnusable, firstChoice, modelGroups, modelKind, parseRefKey, refKey, slotFeature, slotModel, slotNote, slotOn,
-  slotUsing, SLOTS, type ModelGroup,
+  connOn, defaultUnusable, emptyListNote, firstChoice, inSentence, listSummary, modelGroups, modelKind, parseRefKey, refKey, slotFeature,
+  slotModel, slotNote, slotOn, slotUsing, SLOTS, validChoice, type ModelGroup,
 } from '../../domain/ai-settings.ts';
+import { createLatest } from '../../domain/ai-reads.ts';
 import { aiCodeText, errorText } from '../../i18n/errors.ts';
 import { t, tn, type MsgKey } from '../../i18n/index.ts';
 import { onRouteChange, refreshAi } from '../../state/actions.ts';
@@ -26,7 +27,7 @@ import { matches, TOUCH_MQ } from '../../utils/media.ts';
 import { toast } from '../../utils/toast.ts';
 import { effortPost, effortView, rowPaused } from './effort.ts';
 import { aiDown } from './status.ts';
-import { A, adopt, num, redraw } from './state.ts';
+import { A, adopt, connErrorText, connTurns, focusFree, num, redraw, restoreFocus } from './state.ts';
 
 const KIND_LABEL: Record<NonNullable<ReturnType<typeof modelKind>>, MsgKey> = {
   rerank: 'ai.set.kind.rerank', embedding: 'ai.set.kind.embedding', guard: 'ai.set.kind.guard', image: 'ai.set.kind.image',
@@ -35,16 +36,42 @@ const KIND_LABEL: Record<NonNullable<ReturnType<typeof modelKind>>, MsgKey> = {
 
 // ---------------------------------------------------------------- loading the merged list
 
+/** Asked for while a listing runs (a connection was added or switched on meanwhile): listed once more afterwards */
+let again: { refresh: boolean } | null = null;
+const takeAgain = (): { refresh: boolean } | null => {
+  const a = again;
+  again = null;
+  return a;
+};
+const listReads = createLatest();
+
 /** Reads the models of every connection (the service caches them for 10 minutes; `refresh` lists again) */
 export async function loadModels(refresh: boolean): Promise<void> {
-  if (A.modelsBusy) return;
+  if (A.modelsBusy) {
+    again = { refresh: refresh || again?.refresh === true };
+    return;
+  }
+  const newest = listReads.begin();
   A.modelsBusy = true;
   A.modelsError = null;
   redraw();
-  try {
-    A.models = await fetchModels(refresh);
-  } catch (e) {
-    if (!aiDown(e)) A.modelsError = t('ai.set.modelsErr', { reason: errorText(e) });
+  let next: { refresh: boolean } | null = { refresh };
+  while (next) {
+    let down = false;
+    try {
+      const list = await fetchModels(next.refresh);
+      if (!newest()) return;
+      A.models = list;
+      A.modelsError = null;
+    } catch (e) {
+      if (!newest()) return;
+      down = aiDown(e);
+      if (!down) A.modelsError = t('ai.set.modelsErr', { reason: errorText(e) });
+    }
+    next = takeAgain();
+    if (down) next = null;
+    // The first answer shows while the second one is awaited
+    else if (next) redraw();
   }
   A.modelsBusy = false;
   redraw();
@@ -89,14 +116,18 @@ function focusQuiet(id: string): void {
   const el = document.getElementById(id);
   if (!el) return;
   quietId = id;
-  el.focus();
+  el.focus({ preventScroll: true });
   quietId = null;
 }
+
+/** The text typed into the open picker (a filter): a redraw in the background builds the field with it again */
+let draft: { id: string; text: string } | null = null;
 
 function modelPicker(s: AiSettings, o: PickerOptions): HTMLElement {
   let opts: Opt[] = [];
   let active = -1;
-  let typed = false;
+  const kept = draft?.id === o.id ? draft.text : null;
+  let typed = kept != null;
   const listId = `${o.id}-list`;
   const listEl = h('ul', { id: listId, class: 'ais-combo-list', role: 'listbox', 'aria-label': o.label ?? t('ai.set.pickModel') });
   listEl.hidden = true;
@@ -131,7 +162,13 @@ function modelPicker(s: AiSettings, o: PickerOptions): HTMLElement {
           m.inPool ? miniIcon('check', 'ais-tick') : null));
       }
     }
-    if (!groups.some((g) => g.models.length)) items.push(h('li', { class: 'ais-combo-none', role: 'presentation' }, t('ai.set.noMatch')));
+    if (!groups.some((g) => g.models.length)) {
+      const note = emptyListNote(modelGroups(A.models, s, '').filter((g) => !one || g.connectionId === o.connectionId), A.modelsBusy, typed && input.value.trim() !== '');
+      // Without "type a model name" there is always a line, so the open list is never empty
+      const text = note === 'loading' ? t('ai.set.detecting') : typeof note === 'object' && note ? t('ai.set.modelsErr', { reason: aiCodeText(note.error) })
+        : note === 'noMatch' || !o.onManual ? t('ai.set.noMatch') : null;
+      if (text) items.push(h('li', { class: 'ais-combo-none', role: 'presentation' }, text));
+    }
     if (o.onManual) add({ kind: 'manual' }, (i) => optEl(i, h('span', { class: 'ais-combo-id ais-manual' }, t('ai.set.slot.manual'))));
     listEl.replaceChildren(...items);
     if (active >= 0) input.setAttribute('aria-activedescendant', `${o.id}-o${active}`);
@@ -152,22 +189,26 @@ function modelPicker(s: AiSettings, o: PickerOptions): HTMLElement {
   function choose(i: number): void {
     const opt = opts[i];
     if (!opt) return;
+    draft = null;
     open(false);
     if (opt.kind === 'manual') o.onManual?.();
     else o.onPick(opt.kind === 'follow' ? null : opt.ref);
   }
   const input = h('input', {
-    type: 'text', id: o.id, class: 'ais-model', value: o.text, maxlength: '200', role: 'combobox', 'aria-autocomplete': 'list',
+    type: 'text', id: o.id, class: 'ais-model', value: kept ?? o.text, title: o.text || null, maxlength: '200', role: 'combobox', 'aria-autocomplete': 'list',
     'aria-expanded': 'false', 'aria-controls': listId, placeholder: o.placeholder || t('ai.set.modelFilter'), autocomplete: 'off',
     spellcheck: 'false', disabled: o.disabled, 'aria-label': o.label ?? null,
     onfocus: () => {
-      typed = false;
+      // Back in the field after a redraw: the typed filter goes on
+      const going = draft?.id === o.id ? draft.text : null;
+      typed = going != null;
       active = -1;
-      input.select();
+      if (going == null) input.select();
+      else if (input.value !== going) input.value = going;
       // Focused by the page after a pick: no scrolling, no list (a click, a tap or a key opens it)
       if (quietId === o.id) return;
       // On touch the field goes near the top of the visual viewport (below the top bar), so the list and the keyboard fit
-      if (matches(TOUCH_MQ)) {
+      if (going == null && matches(TOUCH_MQ)) {
         const nudge = (): void => {
           if (!input.isConnected) return;
           const top = (window.visualViewport?.offsetTop ?? 0) + (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--top-h')) || 0) + 12;
@@ -182,6 +223,10 @@ function modelPicker(s: AiSettings, o: PickerOptions): HTMLElement {
     onblur: () => {
       open(false);
       input.value = o.text;
+      // A redraw removes the field (blur) and focuses the new one at once: only a focus that really went away ends the filter
+      window.setTimeout(() => {
+        if (draft?.id === o.id && document.activeElement?.id !== o.id) draft = null;
+      }, 0);
       o.onLeave?.();
     },
     // A click or tap on the field that already has the focus (its list is closed after a pick or Escape)
@@ -190,6 +235,7 @@ function modelPicker(s: AiSettings, o: PickerOptions): HTMLElement {
     },
     oninput: () => {
       typed = true;
+      draft = { id: o.id, text: input.value };
       active = -1;
       open(true);
     },
@@ -205,6 +251,7 @@ function modelPicker(s: AiSettings, o: PickerOptions): HTMLElement {
         choose(active);
       } else if (e.key === 'Escape' && !listEl.hidden) {
         e.preventDefault();
+        draft = null;
         open(false);
       }
     },
@@ -216,18 +263,26 @@ function modelPicker(s: AiSettings, o: PickerOptions): HTMLElement {
 
 /** The connection chosen on the left of a row whose model is not picked yet (the row itself has not changed) */
 const pendingConn: Partial<Record<AiSlot, number>> = {};
-/** The pick being tested (null = follow the default): the row shows it until the answer is in */
-const picking: Partial<Record<AiSlot, ModelRef | null>> = {};
+/** The model names being typed by hand, per row (a redraw in the background builds the field with them again) */
+const manualText: Partial<Record<AiSlot, string>> = {};
 
 /** Drops every half-made choice (also called when another settings category is chosen: the rows leave the page) */
 export function forgetPending(): void {
-  for (const k of SLOTS) delete pendingConn[k];
+  for (const k of SLOTS) {
+    delete pendingConn[k];
+    delete manualText[k];
+  }
+  draft = null;
 }
 // A half-made choice never outlives the page (entering, leaving, sign-out)
 onRouteChange((from, to) => {
   if ((from.name === 'aiSettings') !== (to.name === 'aiSettings')) forgetPending();
 });
-onClearUserData(forgetPending);
+onClearUserData(() => {
+  forgetPending();
+  again = null;
+  listReads.cancel();
+});
 
 /** The focus left a row whose connection was chosen but no model: the row shows its saved value again */
 function dropPending(slot: AiSlot): void {
@@ -244,41 +299,47 @@ async function pickSlot(slot: AiSlot, ref: ModelRef | null, manual = false): Pro
   const s = A.settings;
   if (!s || A.slotBusy[slot]) return;
   if (!ref && slot === 'default') return;
-  picking[slot] = ref;
+  A.picking[slot] = ref;
   const was = slotUsing(s, slot);
   A.slotBusy[slot] = true;
   A.slotMsg[slot] = null;
-  A.manualOpen = null;
+  if (A.manualOpen === slot) A.manualOpen = null;
   redraw();
   try {
-    const body = ref
-      ? { slot, connectionId: ref.connectionId, model: ref.model, manual }
-      : { slot: slot as Exclude<AiSlot, 'default'>, clear: true as const };
-    const r = await pickModel(body);
+    // One test per connection at a time: the row shows "Testing…" while it waits for its turn
+    const r = ref
+      ? await connTurns.run(ref.connectionId, () => pickModel({ slot, connectionId: ref.connectionId, model: ref.model, manual }))
+      : await pickModel({ slot: slot as Exclude<AiSlot, 'default'>, clear: true as const });
+    // Signed out while it waited
+    if (!r) return;
     adopt(r.settings);
+    if (!ref || r.ok) delete manualText[slot];
     if (!ref) A.slotMsg[slot] = null;
     else if (r.ok) A.slotMsg[slot] = { ok: true, text: t('ai.set.slot.switched', { ms: num(r.latencyMs ?? 0) }) };
-    else A.slotMsg[slot] = { ok: false, text: t('ai.set.slot.failed', { reason: aiCodeText(r.code ?? 'ai.internal'), model: was?.model ?? t('ai.set.card.model.none') }) };
+    else A.slotMsg[slot] = { ok: false, text: t('ai.set.slot.failed', { reason: inSentence(aiCodeText(r.code ?? 'ai.internal')), model: was?.model ?? t('ai.set.card.model.none') }) };
     void refreshAi(true);
   } catch (e) {
-    if (!aiDown(e)) A.slotMsg[slot] = { ok: false, text: errorText(e) };
+    if (!aiDown(e)) A.slotMsg[slot] = { ok: false, text: connErrorText(e) };
   }
   A.slotBusy[slot] = false;
-  delete picking[slot];
+  delete A.picking[slot];
   delete pendingConn[slot];
   redraw();
   // A row that follows the default has no model field to focus (it is disabled): the connection picker takes the focus
   // The list of the model field stays closed (it would cover the rows below on a phone)
   const field = document.getElementById(`ai-slot-${slot}`) as HTMLInputElement | null;
-  if (field && !field.disabled) focusQuiet(field.id);
-  else document.getElementById(`ai-slot-${slot}-conn`)?.focus();
+  if (!field || field.disabled) restoreFocus(`ai-slot-${slot}-conn`);
+  else if (focusFree()) focusQuiet(field.id);
 }
 
 /** "Type a model name" for the connection chosen on the left (for a service that lists no models) */
 function manualRow(slot: AiSlot, connId: number, connName: string): HTMLElement {
   const input = h('input', {
-    type: 'text', id: `ai-slot-${slot}-name`, class: 'ais-model', maxlength: '200', autocomplete: 'off', spellcheck: 'false',
+    type: 'text', id: `ai-slot-${slot}-name`, class: 'ais-model', maxlength: '200', autocomplete: 'off', spellcheck: 'false', value: manualText[slot] ?? '',
     placeholder: t('ai.set.slot.manual'), 'aria-label': `${connName} · ${t('ai.set.slot.manual')}`,
+    oninput: () => {
+      manualText[slot] = input.value;
+    },
   });
   const go = (): void => {
     const model = input.value.trim();
@@ -294,6 +355,7 @@ function manualRow(slot: AiSlot, connId: number, connName: string): HTMLElement 
     h('button', { class: 'btn primary', type: 'button', onclick: go }, t('ai.set.save')),
     h('button', { class: 'btn', type: 'button', onclick: () => {
       A.manualOpen = null;
+      delete manualText[slot];
       redraw();
       focusQuiet(`ai-slot-${slot}`);
     } }, t('common.cancel')));
@@ -308,17 +370,18 @@ async function enable(on: boolean, def?: ModelRef): Promise<void> {
   A.enableMsg = null;
   redraw();
   try {
-    const r = await setEnabledApi(on, def);
+    const r = def ? await connTurns.run(def.connectionId, () => setEnabledApi(on, def)) : await setEnabledApi(on, def);
+    if (!r) return;
     adopt(r.settings);
     if (r.ok) toast(t(on ? 'ai.set.enabled' : 'ai.set.disabled'));
     else A.enableMsg = { ok: false, text: t('ai.set.testFail', { reason: aiCodeText(r.code ?? 'ai.internal') }) };
   } catch (e) {
-    if (!aiDown(e)) A.enableMsg = { ok: false, text: errorText(e) };
+    if (!aiDown(e)) A.enableMsg = { ok: false, text: connErrorText(e) };
   }
   A.enableBusy = false;
   await refreshAi(true);
   redraw();
-  document.getElementById('ai-enable')?.focus();
+  restoreFocus('ai-enable');
 }
 
 export function enableSection(s: AiSettings): HTMLElement {
@@ -335,7 +398,10 @@ export function enableSection(s: AiSettings): HTMLElement {
       s.enabled ? h('span', { class: 'ais-enable-v' }, t('ai.set.enable.on', { conn: def.connectionName, model: def.model })) : null);
   } else {
     const none = !s.connections.length;
+    // A model of a connection that was deleted or switched off meanwhile is no choice any more
+    A.enableChoice = validChoice(A.enableChoice, s, A.models, A.enableByHand);
     if (!A.enableChoice) {
+      A.enableByHand = false;
       const first = firstChoice(A.models, s);
       if (first) A.enableChoice = refKey(first);
     }
@@ -348,6 +414,7 @@ export function enableSection(s: AiSettings): HTMLElement {
             id: 'ai-enable-model', text: labelOf(choice, s), follow: false, disabled: none || A.enableBusy, placeholder: '',
             onPick: (r) => {
               A.enableChoice = r ? refKey(r) : '';
+              A.enableByHand = r != null;
               redraw();
               focusQuiet('ai-enable-model');
             },
@@ -379,7 +446,7 @@ async function flipFeature(slot: AiSlot, on: boolean): Promise<void> {
   }
   A.slotBusy[slot] = false;
   redraw();
-  document.getElementById(`ai-sw-${slot}`)?.focus();
+  restoreFocus(`ai-sw-${slot}`);
 }
 
 // ---------------------------------------------------------------- thinking strength (v1.6, v2.1)
@@ -398,11 +465,11 @@ async function saveEffort(slot: AiSlot, level: string | null, focusId: string): 
   }
   A.slotBusy[slot] = false;
   redraw();
-  document.getElementById(focusId)?.focus();
+  restoreFocus(focusId);
 }
 
 /**
- * The row above a slot's pickers (v2.1): the family icon of the connection the row uses (not a button; its tip is the
+ * The thinking strength of a slot (v2.1; the last column of a wide row, a line above the pickers on narrow screens): the family icon of the connection the row uses (not a button; its tip is the
  * parameter it sends), the level list of that family (Default first: nothing is sent) and a grey hint saying so. Untouched rows show Default. A row that does not resolve has an empty, disabled list; hidden on an older ai-service.
  */
 function effortRow(s: AiSettings, slot: AiSlot, busy: boolean, slotName: string): HTMLElement | null {
@@ -412,7 +479,7 @@ function effortRow(s: AiSettings, slot: AiSlot, busy: boolean, slotName: string)
   const id = `ai-slot-${slot}-effort`;
   const select = h('select', {
     id: `${id}-level`, class: 'ais-select ais-effort-level', 'aria-label': t('ai.set.effort.levelOf', { slot: slotName }),
-    disabled: busy || fam === null,
+    disabled: busy || fam === null, title: view?.level === '' ? t('ai.set.effort.defaultTip') : null,
     onchange: (e: Event) => void saveEffort(slot, effortPost((e.target as HTMLSelectElement).value), `${id}-level`),
   }, fam === null
     ? h('option', { value: '' }, '')
@@ -449,7 +516,7 @@ function slotRow(s: AiSettings, slot: AiSlot): HTMLElement {
   const pend = pendingConn[slot];
   const pendOk = pend != null && s.connections.some((c) => c.id === pend);
   // While a pick is tested the row shows that pick (not the saved value), so it does not look dropped
-  const pick = busy ? picking[slot] : undefined;
+  const pick = busy ? A.picking[slot] : undefined;
   const connId = pick !== undefined ? pick?.connectionId ?? 0 : pendOk ? pend : own?.connectionId ?? 0;
   const conn = s.connections.find((c) => c.id === connId);
   // The row's own model, unless another connection was just chosen on the left (then: "Choose a model…")
@@ -457,7 +524,8 @@ function slotRow(s: AiSettings, slot: AiSlot): HTMLElement {
   const def = slotModel(s, 'default');
   const onConn = (): void => {
     const v = Number(sel.value);
-    A.manualOpen = null;
+    if (A.manualOpen === slot) A.manualOpen = null;
+    delete manualText[slot];
     if (!v) {
       // "Follow the default model" switches at once (nothing to test)
       delete pendingConn[slot];
@@ -486,6 +554,10 @@ function slotRow(s: AiSettings, slot: AiSlot): HTMLElement {
       : h('option', { value: String(c.id), disabled: true }, t('ai.set.slot.connOff', { name: c.name })))));
   sel.value = String(connId);
   const connIsOff = conn != null && !connOn(conn);
+  // Its own model on a connection that is off: shown (kept), not editable; following the default: the default's model (its
+  // connection is in the default row and in the tip)
+  const mutedText = connIsOff ? text : canFollow ? def?.model ?? '' : '';
+  const mutedTip = !connIsOff && canFollow && def ? labelOf({ connectionId: def.connectionId, model: def.model }, s) : mutedText;
   const picker = conn && !connIsOff
     ? modelPicker(s, {
       id: `ai-slot-${slot}`, text, follow: false, disabled: locked, placeholder: t('ai.set.slot.pickModel'), connectionId: conn.id,
@@ -502,18 +574,19 @@ function slotRow(s: AiSettings, slot: AiSlot): HTMLElement {
     // Following the default (or no connection chosen yet): nothing to pick; the default's model shows, muted
     : h('div', { class: 'ais-combo' }, h('input', {
       type: 'text', id: `ai-slot-${slot}`, class: 'ais-model ais-model-follow', disabled: true,
-      // Its own model on a connection that is off: shown (kept), not editable; following the default: the default's model
-      value: connIsOff ? text : canFollow ? labelOf(def ? { connectionId: def.connectionId, model: def.model } : null, s) : '',
+      value: mutedText, title: mutedTip || null,
       placeholder: canFollow ? '' : t('ai.set.slot.pickModel'), 'aria-label': t('ai.set.slot.modelOf', { slot: name }),
     }));
   const switched = slot === 'default' ? null : miniSwitch({
     id: `ai-sw-${slot}`, checked: !off, label: t('ai.set.slot.swAria', { name }), disabled: busy || paused, onToggle: (v) => void flipFeature(slot, v),
   });
-  return h('li', { class: 'ais-slot' + (off ? ' off' : (note?.kind === 'noRoute' || note?.kind === 'connOff' || bad ? ' warn' : '')), id: `ais-slot-${slot}` },
+  return h('li', { class: 'ais-slot' + (off ? ' off' : (note?.kind === 'noRoute' || note?.kind === 'connOff' || bad ? ' warn' : ''))
+    // Follows the default: phones leave out the greyed field with the default's name
+    + (canFollow && !conn ? ' follows' : ''), id: `ais-slot-${slot}` },
     h('div', { class: 'ais-slot-h' }, h('span', { class: 'ais-slot-l', id: labelId }, name), switched),
-    effortRow(s, slot, locked, name),
     h('div', { class: 'ais-slot-pick', role: 'group', 'aria-labelledby': labelId }, sel, picker),
-    busy && slot in picking ? h('p', { class: 'ais-note ais-slot-s', role: 'status' }, t(pick === null ? 'ai.set.slot.switching' : 'ai.set.slot.testing')) : null,
+    effortRow(s, slot, locked, name),
+    busy && slot in A.picking ? h('p', { class: 'ais-note ais-slot-s', role: 'status' }, t(pick === null ? 'ai.set.slot.switching' : 'ai.set.slot.testing')) : null,
     paused ? h('p', { class: 'ais-note ais-slot-n' }, t('ai.set.slot.paused'))
       : featureOff ? h('p', { class: 'ais-note ais-slot-n' }, t('ai.set.slot.off')) : null,
     msg ? h('p', { class: (msg.ok ? 'ais-ok' : 'ais-ferr') + ' ais-slot-s', role: msg.ok ? 'status' : 'alert' }, msg.text) : null,
@@ -525,22 +598,32 @@ function slotRow(s: AiSettings, slot: AiSlot): HTMLElement {
 }
 
 export function modelsSection(s: AiSettings): HTMLElement {
-  let status: Child = null;
-  if (A.modelsBusy) status = h('p', { class: 'ais-note', role: 'status' }, t('ai.set.detecting'));
-  else if (A.modelsError) status = h('p', { class: 'ais-ferr', role: 'alert' }, A.modelsError);
+  let status: Child[] = [];
+  if (A.modelsBusy) status = [h('p', { class: 'ais-note', role: 'status' }, t('ai.set.detecting'))];
+  else if (A.modelsError) status = [h('p', { class: 'ais-ferr', role: 'alert' }, A.modelsError)];
   else if (A.models) {
-    const n = A.models.connections.reduce((a, c) => a + c.models.length, 0);
-    status = h('p', { class: 'ais-note', role: 'status' }, n ? tn('ai.set.models', n) : t('ai.set.noList'));
+    const sum = listSummary(modelGroups(A.models, s, ''));
+    status = [
+      sum.n || sum.noList ? h('p', { class: 'ais-note', role: 'status' }, sum.n ? tn('ai.set.models', sum.n) : t('ai.set.noList')) : null,
+      ...sum.failed.map((f) => h('p', { class: 'ais-ferr', role: 'alert' }, t('ai.set.modelsErrOf', { name: f.name, reason: inSentence(aiCodeText(f.error)) }))),
+    ];
   }
   return h('section', { class: 'panel ais-sec', 'aria-labelledby': 'ais-models-h' },
     h('div', { class: 'ais-sechead' },
       h('h2', { id: 'ais-models-h', tabindex: '-1' }, t('ai.set.sec.model')),
       h('button', {
-        class: 'btn', id: 'ai-models-refresh', type: 'button', disabled: A.modelsBusy || !s.connections.length, onclick: () => void loadModels(true),
+        class: 'btn', id: 'ai-models-refresh', type: 'button', disabled: !s.connections.length,
+        'aria-disabled': A.modelsBusy ? 'true' : null, 'aria-busy': A.modelsBusy ? 'true' : null,
+        onclick: () => { if (!A.modelsBusy) void loadModels(true); },
       }, t('ai.set.models.refresh'))),
     s.connections.length ? h('p', { class: 'ais-note' }, t('ai.set.models.note')) : null,
+    // The column names of the one-line rows (wide screens); every control has its own accessible name
+    s.connections.length
+      ? h('div', { class: 'ais-slots-head', 'aria-hidden': 'true' }, h('span', null, t('ai.usage.col.connection')), h('span', null, t('ai.set.col.model')),
+        s.effortLevels ? h('span', null, t('ai.set.effort.label')) : null)
+      : null,
     s.connections.length
       ? h('ul', { class: 'ais-slots' }, SLOTS.map((k) => slotRow(s, k)))
       : h('p', { class: 'ais-note' }, t('ai.set.enable.needConn')),
-    status);
+    ...status);
 }

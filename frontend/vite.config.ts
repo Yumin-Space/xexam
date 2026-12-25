@@ -1,8 +1,10 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import { parseChangelog } from './src/domain/changelog.ts';
+import { isStartKey, texts } from './src/i18n/texts.ts';
 
 // In development, proxy /api to the backend. changeOrigin must be false: the backend compares Host with Origin,
 // and rewriting Host makes write requests fail with 403 (verified in the audit). Open the dev page via localhost or 127.0.0.1.
@@ -97,12 +99,68 @@ function changelog(): Plugin {
   };
 }
 
+/**
+ * `uiTexts()` (v3.8): one file per interface language instead of all three in the script. It puts another module in the place of
+ * src/i18n/texts.ts: the start texts of every language, and a loader for the rest of each (`virtual:ui-texts/en`, `/zh`, `/ja`).
+ * The catalogs belong to this configuration, so the dev server starts again by itself when a text changes.
+ */
+function uiTexts(): Plugin {
+  const id = 'virtual:ui-texts';
+  const langs = ['en', 'zh', 'ja'] as const;
+  const part = (lang: (typeof langs)[number], start: boolean): string =>
+    JSON.stringify(Object.fromEntries(Object.entries(texts[lang]).filter(([k]) => isStartKey(k) === start)));
+  return {
+    name: 'xexam-ui-texts',
+    enforce: 'pre',
+    resolveId(source, importer) {
+      if (source === './texts.ts' && importer && /\/src\/i18n\/index\.ts$/.test(importer.replaceAll('\\', '/').replace(/\?.*$/, ''))) return '\0' + id;
+      return langs.some((l) => source === `${id}/${l}`) ? '\0' + source : null;
+    },
+    load(loadId) {
+      if (loadId === '\0' + id) {
+        return `export const texts = {${langs.map((l) => `${l}: ${part(l, true)}`).join(', ')}};\n`
+          + `export const loaders = {${langs.map((l) => `${l}: () => import('${id}/${l}')`).join(', ')}};\n`;
+      }
+      const lang = langs.find((l) => loadId === `\0${id}/${l}`);
+      return lang ? `export default ${part(lang, false)};` : null;
+    },
+  };
+}
+
+/**
+ * `bootScript()` (v3.8): src/boot.js, which index.html runs before anything is painted, becomes /assets/boot-<hash>.js. Everything
+ * waits for this script, so it must come out of the browser's cache without a question to the server; a changed one has another name.
+ */
+function bootScript(): Plugin {
+  const from = '/src/boot.js';
+  const source = readFileSync(fileURLToPath(new URL(`.${from}`, import.meta.url)), 'utf8');
+  const fileName = `assets/boot-${createHash('sha256').update(source).digest('base64url').slice(0, 8)}.js`;
+  return {
+    name: 'xexam-boot-script',
+    apply: 'build',
+    generateBundle() {
+      this.emitFile({ type: 'asset', fileName, source });
+    },
+    transformIndexHtml: {
+      order: 'post',
+      handler(html) {
+        const out = html.replace(`src="${from}"`, `src="/${fileName}"`);
+        if (out === html) throw new Error(`index.html does not name ${from}`);
+        return out;
+      },
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [changelog(), xexamAiAuth()],
+  plugins: [changelog(), uiTexts(), bootScript(), xexamAiAuth()],
   build: {
     target: ['es2020', 'safari15'],
     sourcemap: false,
     assetsInlineLimit: 0,
+    // One stylesheet for all pages, also those that are fetched later: once a style file of a lazy page fails to load, Vite's
+    // import() counts it as loaded, and the page would be drawn without its styles until the app is loaded again
+    cssCodeSplit: false,
   },
   server: {
     host: '127.0.0.1',

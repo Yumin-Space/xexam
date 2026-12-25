@@ -61,21 +61,6 @@ pub const POLL_WAIT_MAX_MS: u64 = 20_000;
 /// Longest part of a place (characters).
 const PLACE_MAX: usize = 64;
 
-/// Who gets the place of a lookup when it arrives.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Target {
-    /// `users.last_login_*` of this user
-    Signin(i64),
-    /// `users.last_active_*` of this user
-    Active(i64),
-    /// v3.1: `devices.signin_*` of this device
-    DeviceSignin(i64),
-    /// v3.1: `devices.active_*` of this device
-    DeviceActive(i64),
-    /// Every record of the address that still has no place (the backfill lane, v1.6)
-    Backfill,
-}
-
 /// The failure vocabulary shared with ai-service (`/internal/ai/geo/result`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailCode {
@@ -140,21 +125,12 @@ pub enum Outcome {
     Failed(FailCode),
 }
 
-/// What [`Geo::complete`] hands to the caller that writes it into the database.
+/// What [`Geo::complete`] hands to the caller that writes it into the database: the place for every record of the address
+/// that has none (`Store::geo_fill_all`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Completed {
     pub ip: String,
     pub place: Place,
-    /// Unix seconds: activity rows of the address written since then get the place
-    pub since: i64,
-    pub signin_users: Vec<i64>,
-    pub active_users: Vec<i64>,
-    /// v3.1: the devices whose `signin_*` / `active_*` columns get the place (`Store::geo_apply_devices`)
-    pub signin_devices: Vec<i64>,
-    pub active_devices: Vec<i64>,
-    /// The lookup belongs to the backfill: fill EVERY placeless record of the address (`Store::geo_fill_all`), whatever
-    /// its age or owner, instead of only the recent rows and `signin_users` / `active_users`
-    pub backfill: bool,
 }
 
 // ---------------------------------------------------------------- the reserved-address filter
@@ -261,7 +237,8 @@ struct Job {
     ip: IpAddr,
     gen: u64,
     queued_at: i64,
-    targets: Vec<Target>,
+    /// The lookup came from the backfill lane, not from a sign-in or the last-activity write
+    backfill: bool,
     /// Backfill jobs: hand-outs used so far, this one included
     attempts: u8,
 }
@@ -436,10 +413,10 @@ impl Geo {
 
     // ------------------------------------------------------------ asking
 
-    /// Asks for a lookup of `ip` for `target` (see 4.3 of the spec): only in API mode, with the eye open, for a public
-    /// address that has no fresh cache entry. A job for the address that is already queued or in flight gets the target
-    /// added. Returns whether the target is (now) waiting for a result.
-    pub fn request(&self, ip: IpAddr, target: Target, now: i64) -> bool {
+    /// Asks for a lookup of `ip` (see 4.3 of the spec): only in API mode, with the eye open, for a public address that has
+    /// no fresh cache entry. An address that is already queued or in flight is not asked for twice. Returns whether a result
+    /// for the address is (now) awaited.
+    pub fn request(&self, ip: IpAddr, now: i64) -> bool {
         if !self.active() {
             return false;
         }
@@ -452,12 +429,7 @@ impl Geo {
         if st.cache.get(&ip).is_some_and(|e| e.expires > now) {
             return false;
         }
-        if let Some(job) = st.queue.iter_mut().find(|j| j.ip == ip) {
-            add_target(&mut job.targets, target);
-            return true;
-        }
-        if let Some(f) = st.inflight.values_mut().find(|f| f.job.ip == ip) {
-            add_target(&mut f.job.targets, target);
+        if st.queue.iter().any(|j| j.ip == ip) || st.inflight.values().any(|f| f.job.ip == ip) {
             return true;
         }
         if st.queue.len() >= QUEUE_MAX {
@@ -471,7 +443,7 @@ impl Geo {
             ip,
             gen,
             queued_at: now,
-            targets: vec![target],
+            backfill: false,
             attempts: 0,
         });
         drop(st);
@@ -540,7 +512,7 @@ impl Geo {
                     ip,
                     gen: st.gen,
                     queued_at: now,
-                    targets: vec![Target::Backfill],
+                    backfill: true,
                     attempts: attempts.saturating_add(1),
                 };
                 out.push((job.id.clone(), ip));
@@ -603,7 +575,7 @@ impl Geo {
             return None;
         }
         let ip = f.job.ip;
-        let is_backfill = f.job.targets.contains(&Target::Backfill);
+        let is_backfill = f.job.backfill;
         match outcome {
             Outcome::Failed(code) => {
                 if is_backfill {
@@ -646,28 +618,9 @@ impl Geo {
                 if place.is_empty() || !self.is_api() {
                     return None;
                 }
-                let mut signin_users = Vec::new();
-                let mut active_users = Vec::new();
-                let mut signin_devices = Vec::new();
-                let mut active_devices = Vec::new();
-                for t in &f.job.targets {
-                    match t {
-                        Target::Signin(u) => signin_users.push(*u),
-                        Target::Active(u) => active_users.push(*u),
-                        Target::DeviceSignin(d) => signin_devices.push(*d),
-                        Target::DeviceActive(d) => active_devices.push(*d),
-                        Target::Backfill => {}
-                    }
-                }
                 Some(Completed {
                     ip: ip.to_string(),
                     place,
-                    since: f.job.queued_at.saturating_sub(5),
-                    signin_users,
-                    active_users,
-                    signin_devices,
-                    active_devices,
-                    backfill: is_backfill || in_backfill,
                 })
             }
         }
@@ -736,12 +689,6 @@ impl Geo {
     }
 }
 
-fn add_target(targets: &mut Vec<Target>, t: Target) {
-    if !targets.contains(&t) {
-        targets.push(t);
-    }
-}
-
 /// 16 random lower-case hex digits.
 fn new_job_id() -> String {
     token_hash(&crate::auth::new_session_token())[..16].to_string()
@@ -775,10 +722,7 @@ fn purge_stale(st: &mut State, now: i64) {
             continue;
         };
         // A backfill lookup that got no answer is tried again (at most BACKFILL_MAX_ATTEMPTS times in all)
-        if f.job.targets.contains(&Target::Backfill)
-            && f.job.gen == st.gen
-            && st.backfill_set.contains(&f.job.ip)
-        {
+        if f.job.backfill && f.job.gen == st.gen && st.backfill_set.contains(&f.job.ip) {
             if f.job.attempts < BACKFILL_MAX_ATTEMPTS {
                 st.backfill.push_back((f.job.ip, f.job.attempts));
             } else {
@@ -954,48 +898,37 @@ mod tests {
     #[test]
     fn request_needs_api_mode_the_eye_and_a_public_address() {
         let g = Geo::new();
-        assert!(!g.request(ip("8.8.8.8"), Target::Signin(1), 1000));
+        assert!(!g.request(ip("8.8.8.8"), 1000));
         g.set_api(true);
-        assert!(
-            !g.request(ip("8.8.8.8"), Target::Signin(1), 1000),
-            "eye closed"
-        );
+        assert!(!g.request(ip("8.8.8.8"), 1000), "eye closed");
         g.set_eye(true);
-        assert!(
-            !g.request(ip("192.0.2.1"), Target::Signin(1), 1000),
-            "reserved"
-        );
-        assert!(
-            !g.request(ip("10.0.0.1"), Target::Signin(1), 1000),
-            "private"
-        );
-        assert!(g.request(ip("8.8.8.8"), Target::Signin(1), 1000));
+        assert!(!g.request(ip("192.0.2.1"), 1000), "reserved");
+        assert!(!g.request(ip("10.0.0.1"), 1000), "private");
+        assert!(g.request(ip("8.8.8.8"), 1000));
         assert_eq!(g.queue_len(), 1);
         g.set_api(false);
         assert_eq!(g.queue_len(), 0, "Cloudflare mode forgets the queue");
-        assert!(!g.request(ip("8.8.4.4"), Target::Signin(1), 1000));
+        assert!(!g.request(ip("8.8.4.4"), 1000));
     }
 
     #[test]
-    fn same_address_shares_one_job_and_collects_targets() {
+    fn same_address_shares_one_job() {
         let g = open();
-        assert!(g.request(ip("8.8.8.8"), Target::Signin(1), 1000));
-        assert!(g.request(ip("8.8.8.8"), Target::Active(1), 1000));
-        assert!(g.request(ip("8.8.8.8"), Target::Active(1), 1000));
-        assert!(g.request(ip("::ffff:8.8.8.8"), Target::Active(2), 1000));
+        assert!(g.request(ip("8.8.8.8"), 1000));
+        assert!(g.request(ip("8.8.8.8"), 1000));
+        assert!(g.request(ip("8.8.8.8"), 1000));
+        assert!(g.request(ip("::ffff:8.8.8.8"), 1000));
         assert_eq!(g.queue_len(), 1);
         let jobs = g.take(1001);
         assert_eq!(jobs.len(), 1);
         // In flight: another request still joins it
-        assert!(g.request(ip("8.8.8.8"), Target::Active(3), 1002));
+        assert!(g.request(ip("8.8.8.8"), 1002));
         assert_eq!(g.queue_len(), 0);
         let done = g
             .complete(&jobs[0].0, Outcome::Place(here()), 1003)
             .expect("applies");
-        assert_eq!(done.signin_users, vec![1]);
-        assert_eq!(done.active_users, vec![1, 2, 3]);
         assert_eq!(done.ip, "8.8.8.8");
-        assert_eq!(done.since, 995);
+        assert_eq!(done.place, here());
         assert_eq!(g.inflight_len(), 0);
     }
 
@@ -1003,19 +936,16 @@ mod tests {
     fn a_fresh_cache_entry_stops_a_new_request() {
         let g = open();
         g.cache_place(ip("8.8.8.8"), here(), 1000);
-        assert!(!g.request(ip("8.8.8.8"), Target::Signin(1), 1000 + CACHE_TTL_SECS - 1));
-        assert!(g.request(ip("8.8.8.8"), Target::Signin(1), 1000 + CACHE_TTL_SECS));
+        assert!(!g.request(ip("8.8.8.8"), 1000 + CACHE_TTL_SECS - 1));
+        assert!(g.request(ip("8.8.8.8"), 1000 + CACHE_TTL_SECS));
     }
 
     #[test]
     fn cache_ttls_and_failure_rules() {
         let g = open();
         let mut ids = Vec::new();
-        for (i, a) in ["8.8.8.1", "8.8.8.2", "8.8.8.3", "8.8.8.4"]
-            .iter()
-            .enumerate()
-        {
-            assert!(g.request(ip(a), Target::Signin(i as i64 + 1), 1000));
+        for a in ["8.8.8.1", "8.8.8.2", "8.8.8.3", "8.8.8.4"] {
+            assert!(g.request(ip(a), 1000));
         }
         for (id, _) in g.take(1000) {
             ids.push(id);
@@ -1040,10 +970,10 @@ mod tests {
             Place::default()
         );
         // The failure is remembered for 15 minutes
-        assert!(!g.request(ip("8.8.8.2"), Target::Signin(2), 1000 + CACHE_FAIL_SECS - 1));
-        assert!(g.request(ip("8.8.8.2"), Target::Signin(2), 1000 + CACHE_FAIL_SECS));
+        assert!(!g.request(ip("8.8.8.2"), 1000 + CACHE_FAIL_SECS - 1));
+        assert!(g.request(ip("8.8.8.2"), 1000 + CACHE_FAIL_SECS));
         // rateLimited is not cached: asking again queues at once
-        assert!(g.request(ip("8.8.8.3"), Target::Signin(3), 1001));
+        assert!(g.request(ip("8.8.8.3"), 1001));
     }
 
     fn client(a: &str) -> ClientInfo {
@@ -1099,19 +1029,12 @@ mod tests {
         let g = open();
         for i in 0..QUEUE_MAX {
             let a = IpAddr::V4(Ipv4Addr::from(0x0800_0000u32 + i as u32));
-            assert!(g.request(a, Target::Signin(1), 1000));
+            assert!(g.request(a, 1000));
         }
-        assert!(
-            !g.request(ip("9.9.9.9"), Target::Signin(1), 1000),
-            "queue full"
-        );
+        assert!(!g.request(ip("9.9.9.9"), 1000), "queue full");
         assert_eq!(g.queue_len(), QUEUE_MAX);
         // Too old: dropped by the next request
-        assert!(g.request(
-            ip("9.9.9.9"),
-            Target::Signin(1),
-            1000 + QUEUE_STALE_SECS + 1
-        ));
+        assert!(g.request(ip("9.9.9.9"), 1000 + QUEUE_STALE_SECS + 1));
         assert_eq!(g.queue_len(), 1);
     }
 
@@ -1120,7 +1043,7 @@ mod tests {
         let g = open();
         for i in 0..40 {
             let a = IpAddr::V4(Ipv4Addr::from(0x0800_0000u32 + i));
-            assert!(g.request(a, Target::Signin(1), 600));
+            assert!(g.request(a, 600));
         }
         // minute 10 = 600..659: 3 batches of 10 = 30, then the cap
         let mut got = 0;
@@ -1138,15 +1061,11 @@ mod tests {
     #[test]
     fn stale_inflight_jobs_are_forgotten() {
         let g = open();
-        assert!(g.request(ip("8.8.8.8"), Target::Signin(1), 1000));
+        assert!(g.request(ip("8.8.8.8"), 1000));
         let id = g.take(1000).remove(0).0;
         assert_eq!(g.inflight_len(), 1);
         // Another request after the stale time purges it and queues a new job
-        assert!(g.request(
-            ip("8.8.8.8"),
-            Target::Signin(1),
-            1000 + INFLIGHT_STALE_SECS + 1
-        ));
+        assert!(g.request(ip("8.8.8.8"), 1000 + INFLIGHT_STALE_SECS + 1));
         assert_eq!(g.inflight_len(), 0);
         assert_eq!(g.queue_len(), 1);
         assert!(g.complete(&id, Outcome::Place(here()), 1100).is_none());
@@ -1156,9 +1075,9 @@ mod tests {
     fn clear_bumps_the_generation_and_drops_late_results() {
         let g = open();
         g.cache_place(ip("8.8.4.4"), here(), 1000);
-        assert!(g.request(ip("8.8.8.8"), Target::Signin(1), 1000));
+        assert!(g.request(ip("8.8.8.8"), 1000));
         let id = g.take(1000).remove(0).0;
-        assert!(g.request(ip("1.1.1.1"), Target::Signin(1), 1000));
+        assert!(g.request(ip("1.1.1.1"), 1000));
         let gen = g.generation();
         g.clear();
         assert_eq!(g.generation(), gen + 1);
@@ -1170,8 +1089,8 @@ mod tests {
     #[test]
     fn closing_the_eye_forgets_everything_and_blocks_results() {
         let g = open();
-        assert!(g.request(ip("8.8.8.8"), Target::Signin(1), 1000));
-        assert!(g.request(ip("1.1.1.1"), Target::Signin(1), 1000));
+        assert!(g.request(ip("8.8.8.8"), 1000));
+        assert!(g.request(ip("1.1.1.1"), 1000));
         let id = g.take(1000).remove(0).0;
         g.set_eye(false);
         assert_eq!((g.queue_len(), g.inflight_len()), (0, 0));
@@ -1212,9 +1131,7 @@ mod tests {
             let done = g
                 .complete(id, Outcome::Place(here()), 1001)
                 .expect("applies");
-            assert!(done.backfill);
             assert_eq!(done.ip, a.to_string());
-            assert!(done.signin_users.is_empty() && done.active_users.is_empty());
         }
         assert_eq!(g.backfill_left(), 0);
         assert!(g.take(1002).is_empty());
@@ -1224,13 +1141,13 @@ mod tests {
     fn live_jobs_go_first_and_the_cap_holds_for_both() {
         let g = open();
         g.start_backfill(&addrs(50));
-        assert!(g.request(ip("9.9.9.9"), Target::Signin(1), 600));
+        assert!(g.request(ip("9.9.9.9"), 600));
         let first = g.take(610);
         assert_eq!(first.len(), BATCH_MAX);
         assert_eq!(first[0].1, ip("9.9.9.9"), "the live job is first");
         assert_eq!(first[1].1, addr(0));
         // A live job asked for later still goes before the rest of the backfill
-        assert!(g.request(ip("9.9.9.8"), Target::Signin(2), 611));
+        assert!(g.request(ip("9.9.9.8"), 611));
         let second = g.take(611);
         assert_eq!(second[0].1, ip("9.9.9.8"));
         let third = g.take(612);
@@ -1248,12 +1165,9 @@ mod tests {
         g.start_backfill(&addrs(300));
         assert_eq!(g.backfill_left(), 300, "not bounded by the queue limit");
         for i in 0..QUEUE_MAX {
-            assert!(g.request(addr(10_000 + i as u32), Target::Signin(1), 1000));
+            assert!(g.request(addr(10_000 + i as u32), 1000));
         }
-        assert!(
-            !g.request(ip("9.9.9.9"), Target::Signin(1), 1000),
-            "live queue full"
-        );
+        assert!(!g.request(ip("9.9.9.9"), 1000), "live queue full");
         assert_eq!(g.backfill_left(), 300);
         // Far past the stale time of live jobs: they go, the backfill stays
         assert!(g.take(1000 + QUEUE_STALE_SECS + 1).len() <= BATCH_MAX);
@@ -1276,7 +1190,7 @@ mod tests {
         assert_eq!(g.backfill_queued(), 1);
         // Paused: nothing for 15 minutes, live jobs still flow
         assert!(g.take(1000 + BACKFILL_PAUSE_SECS - 1).is_empty());
-        assert!(g.request(ip("9.9.9.9"), Target::Signin(1), 1100));
+        assert!(g.request(ip("9.9.9.9"), 1100));
         assert_eq!(g.take(1100).len(), 1);
         assert_eq!(
             g.cache_len(),
@@ -1394,7 +1308,7 @@ mod tests {
     fn a_live_answer_for_a_backfill_address_finishes_it() {
         let g = open();
         g.start_backfill(&[addr(1), addr(2)]);
-        assert!(g.request(addr(1), Target::Signin(7), 1000));
+        assert!(g.request(addr(1), 1000));
         let jobs = g.take(1000);
         // The live job for addr(1) goes first; the backfill does not look it up a second time
         assert_eq!(
@@ -1404,13 +1318,12 @@ mod tests {
         let done = g
             .complete(&jobs[0].0, Outcome::Place(here()), 1001)
             .expect("applies");
-        assert!(done.backfill, "the handler fills every placeless row of it");
-        assert_eq!(done.signin_users, vec![7]);
+        assert_eq!(done.ip, addr(1).to_string());
         assert_eq!(g.backfill_left(), 1);
         assert_eq!(g.backfill_queued(), 0);
         // A live job already out when the backfill reaches the address: the backfill waits for it
         let g = open();
-        assert!(g.request(addr(1), Target::Signin(7), 1000));
+        assert!(g.request(addr(1), 1000));
         let live = g.take(1000);
         g.start_backfill(&[addr(1)]);
         assert!(
@@ -1420,7 +1333,7 @@ mod tests {
         let done = g
             .complete(&live[0].0, Outcome::Place(here()), 1002)
             .expect("applies");
-        assert!(done.backfill);
+        assert_eq!(done.ip, addr(1).to_string());
         assert_eq!(g.backfill_left(), 0);
         assert!(g.take(1003).is_empty());
     }
@@ -1444,7 +1357,7 @@ mod tests {
         assert!(g.next(80).await.is_empty());
         assert!(t.elapsed() >= Duration::from_millis(70));
         // A pending job: at once
-        assert!(g.request(ip("8.8.8.8"), Target::Signin(1), unix_now()));
+        assert!(g.request(ip("8.8.8.8"), unix_now()));
         let t = std::time::Instant::now();
         assert_eq!(g.next(5000).await.len(), 1);
         assert!(t.elapsed() < Duration::from_millis(1000));
@@ -1452,7 +1365,7 @@ mod tests {
         let g2 = g.clone();
         let waiter = tokio::spawn(async move { g2.next(5000).await });
         tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(g.request(ip("1.1.1.1"), Target::Signin(1), unix_now()));
+        assert!(g.request(ip("1.1.1.1"), unix_now()));
         let got = tokio::time::timeout(Duration::from_secs(2), waiter)
             .await
             .expect("woken")

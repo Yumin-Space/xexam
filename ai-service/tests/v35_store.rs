@@ -66,7 +66,7 @@ fn a_failing_upgrade_started_again_and_again_keeps_the_first_copy_only() {
             .execute_batch("DROP TRIGGER stop_here;")
             .expect("repair");
         drop(Store::open(dir.path(), journal).expect("upgrade"));
-        assert_eq!(schema_of(dir.path()), "11");
+        assert_eq!(schema_of(dir.path()), "12");
         assert_eq!(copies(dir.path()).len(), 2);
     }
 }

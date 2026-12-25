@@ -25,7 +25,8 @@ test('binding texts', () => {
   assert.equal(t('aiplus.why.assessFew'), '至少完成 3 次考试或练习后可用');
   assert.equal(t('aiplus.chat.suffix.assess'), 'AI学习评估');
   setUiLang('en');
-  assert.equal(t('aiplus.busy.assess'), 'Writing the study assessment…');
+  // like the other busy notes: something else is still being written
+  assert.equal(t('aiplus.busy.assess'), 'An AI study assessment is still being written.');
   // v2.6: the assessment is its own feature; the summary label is just "AI summary"
   assert.equal(t('ai.feature.summary'), 'AI summary');
   assert.equal(t('ai.feature.assess'), 'AI study assessment');
@@ -38,7 +39,7 @@ test('binding texts', () => {
   setUiLang('zh');
   assert.equal(t('ai.feature.summary'), 'AI 总结');
   assert.equal(t('ai.feature.assess'), 'AI 学习评估');
-  assert.equal(t('ai.err.assessDaily'), '今天的 AI 学习评估次数已用完，明天再来吧。');
+  assert.equal(t('ai.err.assessDaily'), '今天的评估次数已用完，明天再来吧。');
   assert.equal(t('dash.ai.wait.daily'), '今天的评估次数已用完，明天再来');
   assert.equal(t('dash.ai.remaining', { n: 2 }), '今天还能评估 2 次');
 });

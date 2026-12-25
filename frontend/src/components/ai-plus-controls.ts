@@ -8,7 +8,7 @@ import {
   type AiPlusView, type ControlSpec, type ControlState, type QuestionLang, type RunningInfo, type StudyKind,
 } from '../domain/ai-plus.ts';
 import { studySavedQuery, studySpec } from '../domain/ai-spec.ts';
-import { sessionPart, studyKey } from '../domain/ai-study.ts';
+import { createKeyBook, sessionPart, studyKey, type AnswerKey } from '../domain/ai-study.ts';
 import { studyTransport } from '../api/ai.ts';
 import { t, uiLang, type MsgKey } from '../i18n/index.ts';
 import { aiStatus } from '../state/ai.ts';
@@ -74,6 +74,17 @@ function gated(state: ControlState, kind: StudyKind): ControlState {
   return own.show && !own.usable ? own : state;
 }
 
+const keys = createKeyBook();
+
+/**
+ * The answer key the page has for a question: the loaded banks, else the running practice's own copy (taken at its start, so it
+ * may be older); null = not there
+ */
+function pageKey(questionId: string): AnswerKey | null {
+  const is = (q: { id: string }): boolean => q.id === questionId;
+  return (S.bank?.questions.find(is) ?? S.session?.qs.find(is))?.answer ?? null;
+}
+
 /** What an opener hands to the panel (also the answer of `resolveRunning`) */
 function panelArgs(
   target: StudyTarget, spec: ControlSpec, anchorKey: string, o: { bar: boolean; byKeyboard: boolean },
@@ -97,7 +108,9 @@ function panelArgs(
         kind: spec.kind, mode: target.mode, key: target.key, startedAt: target.startedAt, questionId: target.questionId,
         no: target.no, qlang: target.qlang(), ui: uiLang(), source: spec.source, recordId,
       }),
+      (key) => keys.heard(target.questionId, key, pageKey(target.questionId)),
     ),
+    answerKey: () => (spec.kind === 'explain' ? keys.now(target.questionId, pageKey(target.questionId)) : null),
     sessionPrefix: `${target.mode}|${part}|`,
     fromBar: o.bar,
     byKeyboard: o.byKeyboard,
@@ -154,9 +167,10 @@ export function studyButton(target: StudyTarget, spec: ControlSpec, shared: Cont
   btn.classList.add('aip-bar-btn');
   btn.dataset.slot = spec.kind;
   btn.append(h('span', { class: 'aip-ai-mark', 'aria-hidden': 'true' }, AI_MARK), h('span', { class: 'lbl' }, label));
+  // Greyed too: the open panel sees whether the page still shows its question
+  btn.setAttribute('data-aip-pair', `${target.questionId}|${spec.kind}|${spec.source}`);
   if (!usable) return withReason(btn, greyText(state, label));
   btn.setAttribute('data-aip-opener', '');
-  btn.setAttribute('data-aip-pair', `${target.questionId}|${spec.kind}|${spec.source}`);
   btn.__aipArgs = () => panelArgs(target, spec, key, { bar: o.bar, byKeyboard: false });
   // The tip explains what the button does; its accessible name stays the label
   if (spec.tipKey) holdTip(btn, t(spec.tipKey));

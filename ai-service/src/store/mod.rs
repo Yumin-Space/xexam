@@ -341,8 +341,12 @@ pub fn write_schema9_fixture(path: &Path) -> rusqlite::Result<()> {
 /// Copies the whole database (`VACUUM INTO`) to `<backups>/xexam-ai-schema<from>-<YYYYMMDD-HHMMSS>.db` (local time;
 /// `-2`, `-3`, ... when the name is taken) and returns the path. The directory is created private (0700). A copy that
 /// could not be finished is removed again.
+///
+/// The copy is written as `<name>.unfinished`, checked, synced and only then renamed: a stop or a power cut in between
+/// never leaves a broken file with the name of a real backup.
 fn backup_copy(conn: &Connection, backups: &Path, from: &str) -> Result<PathBuf, String> {
     create_dir_private(backups).map_err(|e| format!("{}: {}", backups.display(), e.kind()))?;
+    remove_unfinished(backups);
     let stamp = jiff::Zoned::now().strftime("%Y%m%d-%H%M%S").to_string();
     let base = format!("xexam-ai-schema{from}-{stamp}");
     let mut n = 1u32;
@@ -361,15 +365,93 @@ fn backup_copy(conn: &Connection, backups: &Path, from: &str) -> Result<PathBuf,
             return Err(format!("{}: no free file name", backups.display()));
         }
     };
-    let text = target
-        .to_str()
-        .ok_or_else(|| format!("{}: not a UTF-8 path", target.display()))?;
-    if let Err(e) = conn.execute("VACUUM INTO ?1", [text]) {
-        // the name was free above, so this can only be the part this call wrote
-        let _ = std::fs::remove_file(&target);
+    let named = |suffix: &str| {
+        let mut name = target.clone().into_os_string();
+        name.push(suffix);
+        PathBuf::from(name)
+    };
+    let part = named(UNFINISHED);
+    let write = || -> Result<(), String> {
+        let text = part.to_str().ok_or("not a UTF-8 path")?;
+        conn.execute("VACUUM INTO ?1", [text])
+            .map_err(|e| e.to_string())?;
+        if !is_complete_copy(&part) {
+            return Err("the copy is not complete".to_string());
+        }
+        // VACUUM INTO does not promise that the file is on the disk
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&part)
+            .and_then(|f| f.sync_all())
+            .and_then(|()| std::fs::rename(&part, &target))
+            .map_err(|e| e.kind().to_string())
+    };
+    if let Err(e) = write() {
+        let _ = std::fs::remove_file(&part);
+        let _ = std::fs::remove_file(named(UNFINISHED_JOURNAL));
         return Err(format!("{}: {e}", target.display()));
     }
+    #[cfg(unix)]
+    if let Ok(d) = std::fs::File::open(backups) {
+        let _ = d.sync_all();
+    }
     Ok(target)
+}
+
+/// Suffix of a copy that is still being written.
+const UNFINISHED: &str = ".unfinished";
+/// SQLite's own file next to such a copy; a kill leaves both.
+const UNFINISHED_JOURNAL: &str = ".unfinished-journal";
+
+/// Deletes what an interrupted start left behind: regular files named `xexam-ai-schema<N>-….db.unfinished` and their
+/// `-journal`, nothing else.
+fn remove_unfinished(backups: &Path) {
+    let Ok(dir) = std::fs::read_dir(backups) else {
+        return;
+    };
+    for e in dir.flatten() {
+        let name = e.file_name();
+        let ours = name
+            .to_str()
+            .and_then(|n| n.strip_prefix("xexam-ai-schema"))
+            .and_then(|n| {
+                n.strip_suffix(UNFINISHED)
+                    .or_else(|| n.strip_suffix(UNFINISHED_JOURNAL))
+            })
+            .and_then(|n| n.strip_suffix(".db"))
+            .and_then(|n| n.split_once('-'))
+            .is_some_and(|(v, _)| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()));
+        if ours && e.file_type().is_ok_and(|t| t.is_file()) {
+            match std::fs::remove_file(e.path()) {
+                Ok(()) => tracing::info!(
+                    "Removed {}, a copy that an interrupted start did not finish.",
+                    e.path().display()
+                ),
+                Err(err) => {
+                    tracing::warn!("cannot remove {}: {}", e.path().display(), err.kind());
+                }
+            }
+        }
+    }
+}
+
+/// Whether a file is a whole SQLite database: exactly as long as its header says (a cut-off copy is not).
+fn is_complete_copy(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 32];
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    if f.read_exact(&mut head).is_err() || !head.starts_with(b"SQLite format 3\0") {
+        return false;
+    }
+    // page size: 2 bytes at 16 (1 = 65,536); number of pages: 4 bytes at 28
+    let size = match u16::from_be_bytes([head[16], head[17]]) {
+        1 => 65_536,
+        n => u64::from(n),
+    };
+    let pages = u64::from(u32::from_be_bytes([head[28], head[29], head[30], head[31]]));
+    pages > 0 && f.metadata().is_ok_and(|m| m.len() == size * pages)
 }
 
 /// The schema number stored in a database.
@@ -391,9 +473,10 @@ fn has_other_copy(backups: &Path, from: &str, copy: &Path) -> bool {
         let named = name
             .to_str()
             .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".db"));
-        // opened read-only: a cut-off or empty file has no schema row
+        // a cut-off or empty file does not count
         named
             && path != copy
+            && is_complete_copy(&path)
             && Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .and_then(|c| schema_number(&c))
                 .is_ok_and(|v| v == from)
@@ -564,7 +647,7 @@ impl Store {
         Ok(store)
     }
 
-    /// Creates a new database, upgrades a schema-1 … 9 database (after a backup copy), or refuses an unknown schema; then
+    /// Creates a new database, upgrades a schema-1 … 11 database (after a backup copy), or refuses an unknown schema; then
     /// repairs answers left `streaming` by a crash. Reopening a current database writes nothing.
     fn init(&self, backups: &Path) -> Result<(), String> {
         let mut conn = self.lock();
@@ -575,6 +658,8 @@ impl Store {
             .optional()
             .unwrap_or(None);
         let now = crate::util::unix_now();
+        // the copy an upgrade of this start wrote
+        let mut upgrade_copy: Option<PathBuf> = None;
         match existing.as_deref() {
             None => {
                 let tx = conn
@@ -584,6 +669,7 @@ impl Store {
                     build_history(tx, now)?;
                     drop_retired(tx)?;
                     add_columns(tx, &schema::V21_COLUMNS)?;
+                    add_columns(tx, &schema::V38_COLUMNS)?;
                     tx.execute(
                         "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema', ?1)",
                         [schema::SCHEMA_VERSION],
@@ -605,6 +691,7 @@ impl Store {
                         .chain(schema::V16_COLUMNS.iter())
                         .chain(schema::V9_COLUMNS.iter())
                         .chain(schema::V21_COLUMNS.iter())
+                        .chain(schema::V38_COLUMNS.iter())
                         .filter(|(t, col, _)| !schema::is_retired(t, col))
                     {
                         let present: bool = c.query_row(
@@ -630,6 +717,7 @@ impl Store {
                         .and_then(|()| add_live_columns(&tx, &schema::V16_COLUMNS))
                         .and_then(|()| add_live_columns(&tx, &schema::V9_COLUMNS))
                         .and_then(|()| add_live_columns(&tx, &schema::V21_COLUMNS))
+                        .and_then(|()| add_live_columns(&tx, &schema::V38_COLUMNS))
                         .and_then(|()| tx.execute_batch(schema::V7_INDEXES))
                         .and_then(|()| tx.execute_batch(schema::V8_TABLES))
                         .map_err(|e| format!("cannot upgrade the AI database {{path}}: {e}"))?;
@@ -692,6 +780,7 @@ impl Store {
                     add(tx, &schema::V16_COLUMNS)?;
                     add(tx, &schema::V9_COLUMNS)?;
                     add_columns(tx, &schema::V21_COLUMNS)?;
+                    add_columns(tx, &schema::V38_COLUMNS)?;
                     tx.execute_batch(schema::V7_INDEXES)?;
                     tx.execute_batch(schema::V8_TABLES)?;
                     tx.execute(schema::V7_SEED, [now])?;
@@ -713,7 +802,7 @@ impl Store {
                     split_study_slot(tx, now)?;
                     // every reader of the retired items ran above; now they go (the backup holds them)
                     let (secret_rows, dropped) = if from < 10 { drop_retired(tx)? } else { (0, 0) };
-                    // the 10 -> 11 step (the number-based guard: a schema-11 file never gets here)
+                    // the 10 -> 11 step (the number-based guard: a schema-11 file keeps its families)
                     let (families, cleared) = if from < 11 {
                         conn::infer_families(tx)?
                     } else {
@@ -769,6 +858,7 @@ impl Store {
                     schema::SCHEMA_VERSION,
                     copy.display()
                 );
+                upgrade_copy = Some(copy);
                 // only the step to schema 10 removes legacy items; a schema-10 file has none left to report
                 if v.parse::<u32>().unwrap_or(0) < 10 {
                     tracing::info!(
@@ -842,8 +932,9 @@ impl Store {
             .map_err(|e| format!("cannot upgrade the AI database {{path}}: {e}"))?;
         }
         // v2.2: the pacing default moved from 13 / 240000 to 13 / 230000 (no schema bump, so v2.1 still opens the file).
-        // One-time: only a schema-11 file still holding exactly the v2.1 default is moved (after a backup copy); any
-        // other value stays as entered. Fresh files and 9 / 10 upgrades already carry the new default.
+        // One-time: only a file of schema 11 or newer still holding exactly the v2.1 default is moved (after a backup
+        // copy; the one of the upgrade counts); any other value stays as entered. Fresh files and 9 / 10 upgrades already
+        // carry the new default.
         let pace_flagged: bool = conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM meta WHERE key = ?1)",
@@ -852,7 +943,11 @@ impl Store {
             )
             .map_err(|e| format!("cannot read the AI database {{path}}: {e}"))?;
         if !pace_flagged {
-            if existing.as_deref() == Some(schema::SCHEMA_VERSION) {
+            let from: u32 = existing
+                .as_deref()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            if from >= 11 {
                 let cur: Option<(i64, i64)> = conn
                     .query_row("SELECT pace_rpm, pace_tpm FROM limits LIMIT 1", [], |r| {
                         Ok((r.get(0)?, r.get(1)?))
@@ -860,9 +955,12 @@ impl Store {
                     .optional()
                     .map_err(|e| format!("cannot read the AI database {{path}}: {e}"))?;
                 if cur == Some((13, 240_000)) {
-                    let copy = backup_copy(&conn, backups, schema::SCHEMA_VERSION).map_err(|e| {
-                        format!("cannot back up the AI database before the upgrade ({e}); nothing was changed")
-                    })?;
+                    let copy = match upgrade_copy {
+                        Some(copy) => copy,
+                        None => backup_copy(&conn, backups, schema::SCHEMA_VERSION).map_err(|e| {
+                            format!("cannot back up the AI database before the upgrade ({e}); nothing was changed")
+                        })?,
+                    };
                     conn.execute("UPDATE limits SET pace_tpm = 230000", [])
                         .map_err(|e| format!("cannot upgrade the AI database {{path}}: {e}"))?;
                     tracing::info!(
@@ -1044,6 +1142,66 @@ mod tests {
         let err = backup_copy(&c, &backups, "10").expect_err("the copy fails");
         assert!(err.contains("malformed"), "{err}");
         assert!(copies(&backups).is_empty());
+    }
+
+    #[test]
+    fn a_copy_of_an_interrupted_start_is_removed_and_foreign_files_stay() {
+        let dir = tempfile::tempdir().expect("dir");
+        let backups = dir.path().join(BACKUP_DIR);
+        let c = Connection::open(dir.path().join("x.db")).expect("open");
+        c.execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO meta VALUES ('schema', '10');",
+        )
+        .expect("fixture");
+        std::fs::create_dir(&backups).expect("dir");
+        // what a kill during VACUUM INTO leaves: a file that starts with zeros
+        let left = backups.join("xexam-ai-schema10-20260101-000000.db.unfinished");
+        std::fs::write(&left, [0u8; 8192]).expect("left-over");
+        // its journal, also one whose copy is gone already
+        let journals = ["000000", "000009"].map(|t| {
+            backups.join(format!(
+                "xexam-ai-schema10-20260101-{t}.db.unfinished-journal"
+            ))
+        });
+        for j in &journals {
+            std::fs::write(j, [0u8; 512]).expect("journal");
+        }
+        let foreign = [
+            "xexam-ai-schema10-20260101-000001.db",
+            "xexam-ai-schema10-20260101-000002.db.part",
+            "xexam-ai-schemaX-20260101-000003.db.unfinished",
+            "xexam-schema10-20260101-000004.db.unfinished",
+            "notes.unfinished",
+            "notes.unfinished-journal",
+            "xexam-ai-schema10-20260101-000005.db-journal",
+        ];
+        for f in foreign {
+            std::fs::write(backups.join(f), b"made up").expect("foreign");
+        }
+        let copy = backup_copy(&c, &backups, "10").expect("copy");
+        assert!(!left.exists());
+        assert!(journals.iter().all(|j| !j.exists()));
+        for f in foreign {
+            assert!(backups.join(f).exists(), "{f}");
+        }
+        assert_eq!(copies(&backups).len(), foreign.len() + 1);
+        let name = copy.file_name().and_then(|n| n.to_str()).expect("name");
+        assert!(
+            name.starts_with("xexam-ai-schema10-") && name.ends_with(".db"),
+            "{name}"
+        );
+        assert!(is_complete_copy(&copy));
+        assert_eq!(
+            Connection::open(&copy)
+                .and_then(|c| schema_number(&c))
+                .expect("schema"),
+            "10"
+        );
+        // cut off, it is no copy any more, although its header is intact
+        let whole = std::fs::read(&copy).expect("read");
+        std::fs::write(&copy, &whole[..whole.len() - 1]).expect("cut");
+        assert!(!is_complete_copy(&copy));
     }
 
     #[test]

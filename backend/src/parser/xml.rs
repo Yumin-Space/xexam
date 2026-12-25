@@ -5,17 +5,22 @@
 //! Stricter than ET (intentionally): any DOCTYPE is rejected (entities are not expanded); element depth and node count are capped.
 //! Encodings: UTF-8 (with BOM), UTF-16LE/BE (with or without BOM, transcoded first), single-byte text declared as ISO-8859-1.
 use std::borrow::Cow;
+use std::rc::Rc;
 
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::ResolveResult;
 use quick_xml::{NsReader, XmlVersion};
 
+use super::{figures, workbook};
+
 /// Maximum element depth (normal OOXML stays under 16).
 pub(super) const MAX_DEPTH: usize = 64;
-/// Maximum node count per XML part (the whole tree lives in memory, about 150 bytes per node).
+/// Maximum node count per XML part. The whole tree lives in memory: about 450 bytes for a cell with its value and attributes.
 pub(super) const MAX_NODES: usize = 1_000_000;
 /// Maximum number of attributes on one element (including namespace declarations). A real .xlsx has a few to a dozen or so per element; `MAX_NODES` counts only elements and cannot bound attributes.
 pub(super) const MAX_ATTRS_PER_ELEMENT: usize = 256;
+/// Maximum number of attributes per XML part: three per node, as many as a sheet of nothing but cells has (reference, style, type).
+pub(super) const MAX_ATTRS: usize = 3 * MAX_NODES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum XmlError {
@@ -31,14 +36,14 @@ pub(super) enum XmlError {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Attr {
-    pub ns: Option<String>,
+    pub ns: Option<Rc<str>>,
     pub local: String,
     pub value: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Element {
-    pub ns: Option<String>,
+    pub ns: Option<Rc<str>>,
     pub local: String,
     pub attrs: Vec<Attr>,
     /// Text before the first child element; `None` = no text (ET's `text is None`)
@@ -167,20 +172,62 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Cow<'_, str>, XmlError> {
         .map_err(|_| XmlError::Malformed)
 }
 
-fn resolve_ns(res: ResolveResult<'_>) -> Result<Option<String>, XmlError> {
-    match res {
-        ResolveResult::Bound(ns) => Ok(Some(ns.0.to_string())),
-        ResolveResult::Unbound => Ok(None),
-        ResolveResult::Unknown(_) => Err(XmlError::Malformed),
+/// The namespaces of "Strict Open XML Spreadsheet" files -> the usual ones, for the parts that are read here.
+const STRICT: [(&str, &str); 4] = [
+    (
+        "http://purl.oclc.org/ooxml/spreadsheetml/main",
+        workbook::NS,
+    ),
+    (
+        "http://purl.oclc.org/ooxml/officeDocument/relationships",
+        workbook::RNS,
+    ),
+    (
+        "http://purl.oclc.org/ooxml/drawingml/spreadsheetDrawing",
+        figures::XDR,
+    ),
+    ("http://purl.oclc.org/ooxml/drawingml/main", figures::A),
+];
+
+/// What is counted and shared while one part is read.
+#[derive(Default)]
+struct Shared {
+    /// The namespaces seen so far: every element points to the same copy
+    namespaces: Vec<Rc<str>>,
+    attrs: usize,
+}
+
+impl Shared {
+    fn resolve_ns(&mut self, res: ResolveResult<'_>) -> Result<Option<Rc<str>>, XmlError> {
+        let uri = match res {
+            ResolveResult::Bound(ns) => ns.0,
+            ResolveResult::Unbound => return Ok(None),
+            ResolveResult::Unknown(_) => return Err(XmlError::Malformed),
+        };
+        let uri = STRICT.iter().find(|s| s.0 == uri).map_or(uri, |s| s.1);
+        if let Some(known) = self.namespaces.iter().find(|n| ***n == *uri) {
+            return Ok(Some(Rc::clone(known)));
+        }
+        let new: Rc<str> = Rc::from(uri);
+        // A real part has a handful; more are simply not shared
+        if self.namespaces.len() < 32 {
+            self.namespaces.push(Rc::clone(&new));
+        }
+        Ok(Some(new))
     }
 }
 
-fn make_element(reader: &NsReader<&[u8]>, e: &BytesStart<'_>) -> Result<Element, XmlError> {
+fn make_element(
+    reader: &NsReader<&[u8]>,
+    e: &BytesStart<'_>,
+    shared: &mut Shared,
+) -> Result<Element, XmlError> {
     let (res, local) = reader.resolver().resolve_element(e.name());
-    let ns = resolve_ns(res)?;
+    let ns = shared.resolve_ns(res)?;
     let mut attrs = Vec::new();
     for (count, a) in e.attributes().enumerate() {
-        if count >= MAX_ATTRS_PER_ELEMENT {
+        shared.attrs += 1;
+        if count >= MAX_ATTRS_PER_ELEMENT || shared.attrs > MAX_ATTRS {
             return Err(XmlError::TooComplex);
         }
         let a = a.map_err(|_| XmlError::Malformed)?;
@@ -188,7 +235,7 @@ fn make_element(reader: &NsReader<&[u8]>, e: &BytesStart<'_>) -> Result<Element,
             continue;
         }
         let (ares, alocal) = reader.resolver().resolve_attribute(a.key);
-        let ans = resolve_ns(ares)?;
+        let ans = shared.resolve_ns(ares)?;
         let value = a
             .normalized_value(XmlVersion::Implicit1_0)
             .map_err(|_| XmlError::Malformed)?
@@ -257,6 +304,7 @@ pub(super) fn parse_until(
     let mut reader = NsReader::from_str(&text);
     let mut stack: Vec<Element> = Vec::new();
     let mut root: Option<Element> = None;
+    let mut shared = Shared::default();
     let mut nodes = 0usize;
     let mut events = 0u32;
     loop {
@@ -274,7 +322,7 @@ pub(super) fn parse_until(
                 if nodes > MAX_NODES || stack.len() >= MAX_DEPTH {
                     return Err(XmlError::TooComplex);
                 }
-                stack.push(make_element(&reader, &e)?);
+                stack.push(make_element(&reader, &e, &mut shared)?);
             }
             Event::Empty(e) => {
                 if root.is_some() {
@@ -284,7 +332,7 @@ pub(super) fn parse_until(
                 if nodes > MAX_NODES || stack.len() >= MAX_DEPTH {
                     return Err(XmlError::TooComplex);
                 }
-                let el = make_element(&reader, &e)?;
+                let el = make_element(&reader, &e, &mut shared)?;
                 attach(&mut stack, &mut root, el);
             }
             Event::End(_) => {
@@ -471,6 +519,31 @@ mod tests {
                 .as_deref(),
             Some("\u{e9}")
         );
+    }
+
+    #[test]
+    fn strict_namespaces_are_the_usual_ones() {
+        let e = p(
+            r#"<a xmlns="http://purl.oclc.org/ooxml/spreadsheetml/main" xmlns:r="http://purl.oclc.org/ooxml/officeDocument/relationships" r:id="x"/>"#,
+        )
+        .unwrap();
+        assert!(e.is(M, "a"));
+        assert_eq!(e.attr(Some(workbook::RNS), "id"), Some("x"));
+    }
+
+    #[test]
+    fn the_attributes_of_a_part_are_limited_together() {
+        // few elements, each within its own limit
+        let one = format!(
+            "<b {}/>",
+            (0..250)
+                .map(|i| format!("a{i}=\"\""))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        let xml = |n: usize| format!("<a>{}</a>", one.repeat(n));
+        assert!(p(&xml(10)).is_ok());
+        assert_eq!(p(&xml(MAX_ATTRS / 250 + 1)), Err(XmlError::TooComplex));
     }
 
     #[test]

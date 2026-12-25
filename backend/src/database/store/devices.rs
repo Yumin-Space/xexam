@@ -10,16 +10,15 @@
 //! - IP and place columns follow the sign-in info switch exactly like `users.last_*`: written only while the eye is open,
 //!   the three place parts always together, the place by the `geo.source` rule.
 //! - Delete order (every foreign key is `ON DELETE NO ACTION`): sessions, then the push subscription with its outbox rows
-//!   and the saved-session markers (`store::push`), then the device.
+//!   (`store::push`), then the device. Its unfinished sessions stay (they belong to the account, v3.8), without a reminder.
 
 use super::push::{push_remove_device, saved_delete_device};
-use super::system_settings::{flag, get, GEO_SOURCE, SIGNIN_INFO};
+use super::system_settings::{flag, SIGNIN_INFO};
 use super::users::{
     ensure_active, format_unix_second, location_json, trim_sessions, NewSession, SigninInfo,
 };
 use super::{run_tx, Store};
 use crate::auth::{self, Role, SessionTimes};
-use crate::database::Place;
 use crate::error::DbError;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -108,8 +107,8 @@ fn insert_device(
     Ok(c.last_insert_rowid())
 }
 
-/// Deletes one device row child-first (A.7): its sessions, its push subscription and queued pushes, its saved-session
-/// markers, then the row.
+/// Deletes one device row child-first (A.7): its sessions, its push subscription and queued pushes, then the row. The
+/// unfinished practices / exams it wrote last stay for the user's other devices.
 pub(super) fn delete_device(c: &Connection, device_id: i64) -> Result<(), DbError> {
     c.execute(
         "DELETE FROM sessions WHERE device_id=?1",
@@ -715,46 +714,5 @@ impl Store {
             })?;
         }
         Ok(n)
-    }
-
-    /// Writes the place of an address into the sign-in / activity columns of the given devices (like `geo_apply`): nothing
-    /// for an empty place, with the eye closed or when the place source is not `api` (both read inside the transaction);
-    /// a device is only filled while its stored address is still `ip` and the three place parts are still NULL.
-    /// Returns whether a row changed.
-    pub fn geo_apply_devices(
-        &self,
-        ip: &str,
-        place: &Place,
-        _since: i64,
-        signin: &[i64],
-        active: &[i64],
-    ) -> Result<bool, DbError> {
-        if place.is_empty() || (signin.is_empty() && active.is_empty()) {
-            return Ok(false);
-        }
-        let g = self.lock();
-        run_tx(&g, |c| {
-            if !flag(c, SIGNIN_INFO)? || get(c, GEO_SOURCE)?.as_deref() != Some("api") {
-                return Ok(false);
-            }
-            let mut changed = 0usize;
-            for id in signin {
-                changed += c.execute(
-                    "UPDATE devices SET signin_country=?1, signin_region=?2, signin_city=?3 \
-                     WHERE id=?4 AND signin_ip=?5 AND signin_country IS NULL AND signin_region IS NULL \
-                     AND signin_city IS NULL",
-                    params![place.country, place.region, place.city, id, ip],
-                )?;
-            }
-            for id in active {
-                changed += c.execute(
-                    "UPDATE devices SET active_country=?1, active_region=?2, active_city=?3 \
-                     WHERE id=?4 AND active_ip=?5 AND active_country IS NULL AND active_region IS NULL \
-                     AND active_city IS NULL",
-                    params![place.country, place.region, place.city, id, ip],
-                )?;
-            }
-            Ok(changed > 0)
-        })
     }
 }

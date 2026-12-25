@@ -10,8 +10,8 @@ import { handMode, toggleHandMode } from './hand-mode.ts';
 import { barStep, initialBar } from '../domain/top-bar.ts';
 import { t, type MsgKey } from '../i18n/index.ts';
 import { routeHash, sectionOf, type NavSection, type Route } from '../router.ts';
-import { navigate, render, setNavOpen, signOut } from '../state/actions.ts';
-import { registerBackLayer } from '../state/app-back.ts';
+import { navigate, render, setMenuDrawer, setNavOpen, signOut } from '../state/actions.ts';
+import { noteBackState, registerBackLayer } from '../state/app-back.ts';
 import { isDark, updateSettings } from '../state/preferences.ts';
 import { toast } from '../utils/toast.ts';
 import { aiStatus } from '../state/ai.ts';
@@ -19,11 +19,13 @@ import { navAllowed, type NavNeed } from '../state/bank-access.ts';
 import { S, isAdmin } from '../state/store.ts';
 import type { AuthUser, Role } from '../types/api.ts';
 import { ask } from '../utils/dialog.ts';
-import { h, isAppScroll } from '../utils/dom.ts';
+import { h, isAppScroll, keepFocus } from '../utils/dom.ts';
 import { matches, PHONE_MQ } from '../utils/media.ts';
 import { offList, readFeatures } from '../domain/ai-features.ts';
 import { aiBadge, badgeReasonText, badgeTipText } from './ai-badge.ts';
 import { brand } from './common.ts';
+import { swipeHoldsRender } from './edge-swipe.ts';
+import { updateBar } from './update-bar.ts';
 import { holdTip, tipEl, withTip } from './tooltip.ts';
 import { githubLine } from './github-line.ts';
 import { miniIcon } from './mini-icons.ts';
@@ -145,7 +147,7 @@ export const roleText = (u: Pick<AuthUser, 'role' | 'canManageBanks'>): string =
   [roleName(u.role), isBankManager(u) ? t('role.manager') : null].filter(Boolean).join(t('common.listSep'));
 
 async function quitProgram(): Promise<void> {
-  if (!(await ask({ title: t('shutdown.title'), body: t('shutdown.body'), ok: t('shutdown.ok'), cancel: t('shutdown.cancel') }))) return;
+  if (!(await ask({ title: t('shutdown.title'), body: t('shutdown.body'), ok: t('shutdown.ok'), cancel: t('shutdown.cancel'), safe: true }))) return;
   try {
     await shutdownApp();
   } catch {
@@ -360,11 +362,10 @@ function refreshAccountControl(): void {
 }
 
 /**
- * Wraps a page in the shell: a slim header with the menu button and the brand, the page (centered), the footer.
- * The navigation is a small dropdown that opens from the menu button and closes again after a choice, a click outside or Esc,
- * so the page itself keeps the whole width.
+ * The slim header with the menu button and the brand. The navigation is a small dropdown that opens from the menu button and
+ * closes again after a choice, a click outside or Esc, so the page itself keeps the whole width.
  */
-export function shell(content: HTMLElement): HTMLElement {
+function topbar(): HTMLElement {
   const active = sectionOf(S.route);
   const open = S.navOpen;
   const user = S.user;
@@ -447,21 +448,38 @@ export function shell(content: HTMLElement): HTMLElement {
   const pinned = S.route.name !== 'ai';
   const barClass = 'topbar' + (pinned ? ' topbar-pin' : '') + (pinned && bar.hidden && !open ? ' topbar-hide' : '')
     + (pinned && window.scrollY > 0 ? ' topbar-scrolled' : '');
-  const header = h('header', { class: barClass },
-    h('a', { class: 'top-brand', href: '#/', onclick: (e: MouseEvent) => { e.preventDefault(); navigate({ name: 'home' }); } }, brand()),
-    h('div', { class: 'menu-wrap' }, handBtn, themeBtn, accountBtn, menuBtn, menu));
-
   if (open && focusMenuOnOpen) {
     focusMenuOnOpen = false;
     queueMicrotask(() => document.querySelector<HTMLElement>('#nav-menu .nav-link.on, #nav-menu .nav-link')?.focus());
   }
+  return h('header', { class: barClass },
+    h('a', { class: 'top-brand', href: '#/', onclick: (e: MouseEvent) => { e.preventDefault(); navigate({ name: 'home' }); } }, brand()),
+    h('div', { class: 'menu-wrap' }, handBtn, themeBtn, accountBtn, menuBtn, menu));
+}
+
+/** Wraps a page in the shell: the header, the page (centered), the footer */
+export function shell(content: HTMLElement): HTMLElement {
   // .main-body takes the height left over, so on a short page the footer sits at the screen bottom (owner, v1.0)
-  return h('div', { class: 'shell' }, h('main', { class: 'main' + (pinned ? ' main-pin' : ''), id: 'main' },
-    h('div', { class: 'main-body' }, header, content), footer()));
+  return h('div', { class: 'shell' }, h('main', { class: 'main' + (S.route.name !== 'ai' ? ' main-pin' : ''), id: 'main' },
+    h('div', { class: 'main-body' }, topbar(), updateBar(), content), footer()));
+}
+
+/**
+ * The menu was opened or closed: only the header is drawn again, so the page under it keeps everything (what is folded open, its
+ * scrolled boxes, its pictures). False when no header is on the screen, or while a swipe holds the page.
+ */
+function drawMenu(): boolean {
+  const cur = document.querySelector<HTMLElement>('#main .topbar');
+  if (!cur || swipeHoldsRender()) return false;
+  keepFocus(() => cur.replaceWith(topbar()));
+  afterShellRender();
+  noteBackState();
+  return true;
 }
 
 /** Installs the closing behaviour of the menu (once): Esc, a click outside it. */
 export function installShellHandlers(): void {
+  setMenuDrawer(drawMenu);
   // v3.3: the open menu is a back layer of installed app mode (Back key / system back closes it, focus returns to its button)
   registerBackLayer({
     id: 'menu',

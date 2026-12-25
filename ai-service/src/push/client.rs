@@ -176,7 +176,10 @@ pub fn map_status(code: u16, retry_after: Option<u32>) -> Delivery {
     }
 }
 
-/// Maps a failed request without ever formatting the error.
+/// Maps a failed request without ever formatting the error. A connection that never came about (DNS, refused, connect
+/// timeout, TLS) sent nothing and says nothing about the subscription: `Deferred`, so the try is given back and the
+/// message lives until its TTL. A timeout or a broken connection after that may have delivered the message: `Retry`.
+/// Both have status 0 (the worker sets the wait).
 fn map_error(e: &reqwest::Error) -> Delivery {
     use std::error::Error;
     let mut cur: Option<&(dyn Error + 'static)> = Some(e);
@@ -187,7 +190,11 @@ fn map_error(e: &reqwest::Error) -> Delivery {
         cur = err.source();
     }
     Delivery {
-        outcome: PushOutcome::Retry,
+        outcome: if e.is_connect() {
+            PushOutcome::Deferred
+        } else {
+            PushOutcome::Retry
+        },
         status: Some(0),
         retry_after: None,
     }

@@ -1,6 +1,5 @@
 /* The Markdown look of AI answers (`.ai-md`), moved out of ai.css in v0.9 so the AI popover and the AI summary overlay can
-   use it on pages that do not load ai.css. The rules are copied byte for byte from ai.css (the `.ai-md` block and
-   `.ai-md .ai-h strong`); delete them there when this file is installed. pages/ai.ts keeps importing ai.css. */
+   use it on pages that do not load ai.css. */
 .ai-md { font-size: 15px; line-height: 1.65; color: var(--ink); }
 .ai-md > * { margin: 0; }
 .ai-md > * + * { margin-top: .65em; }
@@ -8,6 +7,23 @@
 .ai-md ul, .ai-md ol { padding-left: 1.4em; }
 .ai-md li + li { margin-top: .2em; }
 .ai-md li { white-space: pre-line; }
+/* What is indented under a list item: a nested list close to it, other blocks with a little air */
+.ai-md li > ul, .ai-md li > ol { margin-block: .2em 0; }
+.ai-md li > :is(p, pre, blockquote, .ai-tbl) { margin-block: .45em; }
+.ai-md blockquote { padding: 2px 0 2px 12px; border-left: 3px solid var(--line); color: var(--ink2); }
+.ai-md blockquote > * { margin: 0; }
+.ai-md blockquote > * + * { margin-top: .45em; }
+/* A table scrolls sideways in its own box; a short column keeps four Chinese characters on one line, long cells wrap */
+.ai-md .ai-tbl { max-width: 100%; overflow-x: auto; }
+.ai-md .ai-tbl:focus-visible { outline: 2px solid var(--print); outline-offset: 2px; }
+.ai-md table { border-collapse: collapse; font-size: 14px; line-height: 1.5; }
+.ai-md th, .ai-md td {
+  min-width: 6em; max-width: 22em; padding: 6px 10px; border: 1px solid var(--line-soft); text-align: left; vertical-align: top;
+  white-space: pre-line; overflow-wrap: break-word;
+}
+.ai-md th { background: var(--fill); font-weight: 600; }
+.ai-md .ai-c { text-align: center; }
+.ai-md .ai-r { text-align: right; font-variant-numeric: tabular-nums; }
 .ai-md code { padding: 0 4px; border-radius: 4px; background: var(--fill); font-family: var(--mono); font-size: .88em; }
 .ai-md pre { padding: 10px 12px; border-radius: 8px; background: var(--fill); font-size: 13px; line-height: 1.55; }
 .ai-md pre code { padding: 0; background: none; font-size: inherit; white-space: pre; }

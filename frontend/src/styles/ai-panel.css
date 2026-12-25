@@ -72,11 +72,11 @@
 @media (pointer: coarse) { .aip-note-btn { min-height: 44px; } }
 
 /* Body: a fixed height with inner scroll on desktop (owner); on a phone it follows the text up to a maximum */
-.aip-panel-body { height: clamp(180px, 32vh, 340px); overflow-y: auto; overscroll-behavior: contain; padding: 12px 16px; }
+.aip-panel-body { height: clamp(180px, 32vh, 340px); overflow-y: auto; overscroll-behavior: contain; --aip-pad-y: 12px; --aip-pad-x: 16px; padding: var(--aip-pad-y) var(--aip-pad-x); }
 .aip-panel-body:focus-visible { outline-offset: -2px; }
 @media (max-width: 600px), (orientation: landscape) and (max-height: 500px) { /* PHONE */
   /* No scroll trap: a swipe that reaches the end of the text moves the page on */
-  .aip-panel-body { overscroll-behavior-y: auto; padding: 10px 14px; }
+  .aip-panel-body { overscroll-behavior-y: auto; --aip-pad-y: 10px; --aip-pad-x: 14px; }
 }
 @media (max-width: 600px) {
   .aip-panel-body { height: auto; min-height: 72px; max-height: clamp(160px, 38vh, 300px); }
@@ -85,20 +85,8 @@
   .aip-panel-body { height: auto; min-height: 72px; max-height: max(120px, calc(100dvh - 220px - env(safe-area-inset-bottom))); }
 }
 .aip-panel-empty { margin: 0; color: var(--ink2); font-size: 14px; }
-.aip-panel-pending { display: inline-flex; align-items: center; gap: 8px; color: var(--ink); font-weight: 600; }
-.aip-ami { width: 14px; height: 14px; flex: none; }
-.aip-panel-pending .aip-ami { animation: aip-spin 1s linear infinite; }
-@keyframes aip-spin { to { transform: rotate(360deg); } }
 
-/* Waiting for a regenerated answer: the old text dims and a sticky line at the top says what is happening */
-.aip-panel-body.aip-wait > * { opacity: .38; transition: opacity .15s; }
-.aip-panel-body.aip-wait::before {
-  content: attr(data-wait); display: block; position: sticky; top: -12px; z-index: 1; margin: -12px -16px 10px; padding: 8px 16px;
-  background: var(--card); border-bottom: 1px solid var(--line-soft); color: var(--ink); font-size: 13.5px; font-weight: 600;
-}
-@media (max-width: 600px), (orientation: landscape) and (max-height: 500px) { /* PHONE */
-  .aip-panel-body.aip-wait::before { top: -10px; margin: -10px -14px 8px; padding: 8px 14px; }
-}
+/* The waiting looks (.aip-pending, .aip-wait) are shared with the summary window: ai-plus.css */
 
 /* Footer: one row of fixed slots, Copy · Regenerate / 正在回答… · Stop, then the muted "saved in AI Chat" text at the right end. All slots are always
    there; what cannot be used now is disabled, so nothing moves when an answer starts or ends. */
@@ -138,8 +126,7 @@
 @media (prefers-reduced-motion: reduce) {
   .aip-chev-i { transition: none; }
   .aip-dot { animation: none; }
-  .aip-panel-pending .aip-ami, .aip-slot.aip-busy .ibtn-ic { animation: none; }
-  .aip-panel-body.aip-wait > * { transition: none; }
+  .aip-slot.aip-busy .ibtn-ic { animation: none; }
 }
 @media (forced-colors: active) {
   .aip-panel { border: 1px solid CanvasText; }

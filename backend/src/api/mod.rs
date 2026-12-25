@@ -173,6 +173,22 @@ pub fn build_router(state: AppState) -> Router {
         .with_state(state)
 }
 
+/// v3.8: drops expired upload previews once a minute (a closed tab cancels nothing, and one can hold 190 MB). Runs until the
+/// caller aborts it.
+pub fn spawn_preview_purge(state: AppState) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(Duration::from_secs(60));
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            every.tick().await;
+            let n = state.0.pending.purge_expired();
+            if n > 0 {
+                tracing::info!("dropped {n} expired upload preview(s)");
+            }
+        }
+    })
+}
+
 fn panic_response(_err: Box<dyn Any + Send>) -> Response {
     tracing::error!("a request handler panicked");
     error_json(
@@ -361,12 +377,14 @@ fn note_rejection(st: &AppState, what: String) {
     }
 }
 
+/// The requests refused by the peer allow-list. Process-wide (one backend per process), so the shared `Inner` literal in the
+/// test helpers stays unchanged.
+static PEER_REFUSALS: std::sync::LazyLock<crate::logs::BurstLog> =
+    std::sync::LazyLock::new(Default::default);
+
 /// Logs a request refused by the peer allow-list (`XEXAM_FRONTEND_PEERS`), about one line a minute. Only the path is
 /// logged, never the query.
 fn note_peer_refusal(peer: Option<std::net::SocketAddr>, path: &str) {
-    // Process-wide (one backend per process), so the shared `Inner` literal in the test helpers stays unchanged
-    static REFUSALS: std::sync::LazyLock<crate::logs::BurstLog> =
-        std::sync::LazyLock::new(Default::default);
     let ip = peer.map_or_else(
         || "unknown".to_string(),
         |p| crate::activity::normalize_ip(p.ip()).to_string(),
@@ -375,13 +393,24 @@ fn note_peer_refusal(peer: Option<std::net::SocketAddr>, path: &str) {
         "a request from {ip}: the address is not in XEXAM_FRONTEND_PEERS ({})",
         safe_path(path)
     );
-    if let Some(report) = REFUSALS.note(std::time::Instant::now(), what) {
-        match report {
-            crate::logs::BurstReport::One(w) => tracing::warn!("refused {w}"),
-            crate::logs::BurstReport::Many { count, last } => tracing::warn!(
-                "refused {count} request(s) from addresses that are not in XEXAM_FRONTEND_PEERS since the last report; the last one: {last}"
-            ),
-        }
+    if let Some(report) = PEER_REFUSALS.note(std::time::Instant::now(), what) {
+        log_peer_refusals(&report);
+    }
+}
+
+/// Reports the refusals after the last report line ([`auth::spawn_refusal_reports`] calls it once a minute).
+fn flush_peer_refusals(now: std::time::Instant) {
+    if let Some(report) = PEER_REFUSALS.flush(now) {
+        log_peer_refusals(&report);
+    }
+}
+
+fn log_peer_refusals(report: &crate::logs::BurstReport) {
+    match report {
+        crate::logs::BurstReport::One(w) => tracing::warn!("refused {w}"),
+        crate::logs::BurstReport::Many { count, last } => tracing::warn!(
+            "refused {count} request(s) from addresses that are not in XEXAM_FRONTEND_PEERS since the last report; the last one: {last}"
+        ),
     }
 }
 
@@ -455,15 +484,19 @@ async fn dispatch(State(st): State<AppState>, req: Request) -> Response {
             resp
         }
         Method::POST => {
-            let client = crate::activity::ClientInfo::from_headers(&parts.headers);
-            let (mut resp, authed) =
-                post_route(&st, &parts.headers, host.as_deref(), &path, body).await;
-            if let Some(a) = authed.as_ref() {
-                // v1.3: the activity entry of the route (an administrator's POST always, a user's only the important ones)
-                crate::activity::after_post(&st.0.activity, &client, &path, &a.user, &mut resp);
+            let upload = path == "/api/upload";
+            let work = post(st, parts.headers, host, path, body);
+            // An upload nobody waits for is given up: nobody could confirm it
+            if upload {
+                return work.await;
             }
-            auth::finish(&mut resp, authed.as_ref());
-            resp
+            // Everything else runs to its end, also when the client is gone: a deletion that is written must reach the
+            // activity log
+            match tokio::spawn(work).await {
+                Ok(resp) => resp,
+                Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+                Err(_) => error_response(AppError::Internal, false),
+            }
         }
         _ => {
             // Other methods: the Host guard still runs first (stricter than the old 501), then 405 + Allow
@@ -751,6 +784,7 @@ async fn get_route(
         || path == "/api/users/devices"
         || path == "/api/users/push"
         || path == "/api/push/config"
+        || path == "/api/study/saved"
     {
         // v3.1: signed-in routes (the admin route is checked by `auth::ROUTES`); the handlers need the whole session
         let a = authed.ok_or(AppError::Status(401, response::MSG_SIGN_IN_REQUIRED))?;
@@ -758,6 +792,7 @@ async fn get_route(
             "/api/devices" => devices::list(st, a).await?,
             "/api/users/devices" => devices::admin_list(st, a, query).await?,
             "/api/users/push" => push::users_list(st).await?,
+            "/api/study/saved" => saved::list(st, a, query, head_only).await?,
             _ => push::config(st, a).await?,
         };
         return Ok(resp);
@@ -848,6 +883,24 @@ fn machine_arch() -> &'static str {
 }
 
 // ---------------------------------------------------------------- POST
+
+/// A POST with everything that follows it: the activity entry and the cookie refresh.
+async fn post(
+    st: AppState,
+    headers: HeaderMap,
+    host: Option<String>,
+    path: String,
+    body: Body,
+) -> Response {
+    let client = crate::activity::ClientInfo::from_headers(&headers);
+    let (mut resp, authed) = post_route(&st, &headers, host.as_deref(), &path, body).await;
+    if let Some(a) = authed.as_ref() {
+        // v1.3: the activity entry of the route (an administrator's POST always, a user's only the important ones)
+        crate::activity::after_post(&st.0.activity, &client, &path, &a.user, &mut resp);
+    }
+    auth::finish(&mut resp, authed.as_ref());
+    resp
+}
 
 /// A POST: the response, and the session it was made with (for the cookie refresh).
 async fn post_route(
@@ -980,8 +1033,13 @@ async fn post_body(
         "/api/banks/category" => categories::move_banks(st, a, &data).await,
         "/api/import/confirm" => confirm(st, a, &data).await,
         "/api/import/cancel" => {
-            // Only the caller's own staged upload: another user's preview is never touched
-            services::cancel_pending_import_as(&st.0.pending, user);
+            // Only the caller's own staged upload: another user's preview is never touched. v3.8: with a `token` only that
+            // preview, not a newer one from another device
+            let token = match data.get("token") {
+                Some(PyVal::Str(s)) => Some(s.as_str()),
+                _ => None,
+            };
+            services::cancel_pending_import_as(&st.0.pending, user, token);
             Ok(json_resp(StatusCode::OK, &json!({ "ok": true }), false))
         }
         "/api/attempt" => {
@@ -999,11 +1057,13 @@ async fn post_body(
             let saved_key = tag.key.clone();
             let progress =
                 blocking(move || eng.record_attempt_tagged(&v, &attempt, &answers, &tag)).await?;
-            // v3.1: the answer finished the saved practice / exam of this session (never fails the answer)
+            // v3.8: this session is finished on every device (never fails the answer: a session with a record counts as
+            // finished anyway)
             if let Some(key) = saved_key {
                 let store = st.0.store.clone();
-                if let Err(e) = blocking(move || store.saved_done(user, &key)).await {
-                    tracing::warn!("clearing the saved-session marker failed: {e:?}");
+                let now = store.unix_now();
+                if let Err(e) = blocking(move || store.saved_done(user, &key, now)).await {
+                    tracing::warn!("marking the saved session as finished failed: {e:?}");
                 }
             }
             Ok(crate::activity::with_note(
@@ -1057,10 +1117,10 @@ async fn upload(
         return Err(AppError::NotFoundMsg(MSG_BANK_NOT_FOUND));
     }
     let timeout = Duration::from_secs(st.0.cfg.parse_timeout_secs.max(1));
-    let wb: ParsedWorkbook =
+    let mut wb: ParsedWorkbook =
         services::parse_upload(st.0.engine.clone(), st.0.parse_gate.clone(), data, timeout).await?;
     // v0.7: a 3- or 4-column workbook is refused here, before anything is planned or staged (a new bank or an update alike)
-    services::check_layout(&wb.questions, st.0.old_layouts, &filename)?;
+    services::check_workbook(&mut wb, st.0.old_layouts, &filename)?;
     let (plan, wb) = services::plan_import_for(st.0.engine.clone(), target, wb).await?;
     let plan = plan.ok_or(AppError::NotFoundMsg(MSG_BANK_NOT_FOUND))?;
     let note = json!({ "sheets": wb.sheets.len(), "questions": wb.questions.len() });
@@ -1089,6 +1149,8 @@ async fn confirm(st: &AppState, a: &Authed, data: &PyVal) -> Result<Response, Ap
     };
     // v3.4: the optional category; all three refusals below leave the staged upload in place (the check comes before the token)
     let category = categories::optional_category(data)?;
+    // v3.8: `"slim": true` leaves the library out of the answer (the page reads it again anyway)
+    let slim = body_flag(data.get("slim"))?;
     // Read before the token is taken: a failure here leaves the staged upload in place
     let viewer = auth::viewer(st, a).await?;
     if let Some(id) = category {
@@ -1114,20 +1176,18 @@ async fn confirm(st: &AppState, a: &Authed, data: &PyVal) -> Result<Response, Ap
     services::check_layout(&item.questions, st.0.old_layouts, &item.filename)?;
     // Only an upload that named its target gets `bankId` (the v0.4 response stays byte-identical)
     let explicit = item.target.is_explicit();
-    // The database write after the token is taken runs in a separate task: even if the client disconnects mid-request and the request is dropped, the transaction still commits
+    // A client that disconnects does not stop the write: every POST but the upload runs in its own task (see `dispatch`)
     let eng = st.0.engine.clone();
-    let joined =
-        tokio::spawn(
-            async move { services::apply_import_placed(eng, viewer, item, category).await },
-        )
-        .await;
-    match joined {
-        Ok(Ok(Some(done))) => {
-            let body = if explicit {
-                json!({ "result": done.result, "bank": done.bank, "bankId": done.bank_id })
-            } else {
-                json!({ "result": done.result, "bank": done.bank })
-            };
+    let applied = services::apply_import_placed(eng, viewer, item, category, slim).await;
+    match applied {
+        Ok(Some(done)) => {
+            let mut body = json!({ "result": done.result });
+            if let Some(bank) = done.bank {
+                body["bank"] = bank;
+            }
+            if explicit {
+                body["bankId"] = json!(done.bank_id);
+            }
             Ok(crate::activity::with_note(
                 json_resp(StatusCode::OK, &body, false),
                 Some(note.0),
@@ -1135,23 +1195,21 @@ async fn confirm(st: &AppState, a: &Authed, data: &PyVal) -> Result<Response, Ap
             ))
         }
         // The target bank was deleted after the preview: nothing was written (the token is consumed)
-        Ok(Ok(None)) => Err(AppError::NotFoundMsg(MSG_BANK_NOT_FOUND)),
+        Ok(None) => Err(AppError::NotFoundMsg(MSG_BANK_NOT_FOUND)),
         // The bank changed owner after the preview (or the permission is gone): nothing was written
-        Ok(Err(DbError::NotBankOwner)) => Err(AppError::Status(403, response::MSG_NOT_BANK_OWNER)),
+        Err(DbError::NotBankOwner) => Err(AppError::Status(403, response::MSG_NOT_BANK_OWNER)),
+        // The bank changed after the preview and more questions would be retired than it said: nothing was written
+        Err(DbError::PreviewStale) => Err(AppError::Coded {
+            status: 409,
+            msg: services::MSG_PREVIEW_STALE,
+            code: "banks.previewStale",
+        }),
         // The target is an AI-generated bank: nothing was written
-        Ok(Err(DbError::AiBank)) => Err(AppError::BadRequest(
+        Err(DbError::AiBank) => Err(AppError::BadRequest(
             response::MSG_AI_BANK_IMPORT.to_string(),
         )),
-        Ok(Err(e)) => {
-            tracing::error!("apply_import failed: {e}");
-            Ok(error_json(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                services::MSG_APPLY_FAILED,
-                false,
-            ))
-        }
         Err(e) => {
-            tracing::error!("apply_import task failed: {e}");
+            tracing::error!("apply_import failed: {e}");
             Ok(error_json(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 services::MSG_APPLY_FAILED,
@@ -1266,7 +1324,8 @@ async fn delete_sheets(st: &AppState, a: &Authed, data: &PyVal) -> Result<Respon
 }
 
 /// `POST /api/records/delete`: `{"id": <int>}` (that record and its detail; stats unchanged) or
-/// `{"all": true, "withStats": <bool, default false>}` → `{"records": [...], "retention": 500, "progress": {...}}`.
+/// `{"all": true, "withStats": <bool, default false>, "upTo": <record id, optional>}` (v3.8 `upTo`: only the records up to that
+/// one, so one that another device saved in the meantime stays) → `{"records": [...], "retention": 500, "progress": {...}}`.
 /// Only the signed-in user's own records are ever deleted; `progress` is as they see it.
 async fn delete_records(st: &AppState, a: &Authed, data: &PyVal) -> Result<Response, AppError> {
     let user = a.user.id;
@@ -1274,7 +1333,7 @@ async fn delete_records(st: &AppState, a: &Authed, data: &PyVal) -> Result<Respo
     let mut deleted = 1_usize;
     match (data.get("id"), data.get("all")) {
         (Some(id), None) => {
-            if data.get("withStats").is_some() {
+            if data.get("withStats").is_some() || data.get("upTo").is_some() {
                 return Err(bad_request());
             }
             let id = body_id(Some(id))?.ok_or(AppError::NotFoundMsg(MSG_RECORD_NOT_FOUND))?;
@@ -1284,14 +1343,13 @@ async fn delete_records(st: &AppState, a: &Authed, data: &PyVal) -> Result<Respo
         }
         (None, Some(PyVal::Bool(true))) => {
             let with_stats = body_flag(data.get("withStats"))?;
-            let eng2 = eng.clone();
-            deleted = blocking(move || {
-                let mut r = eng2.records(user)?;
-                Ok(take_key(&mut r, "records").as_array().map_or(0, Vec::len))
-            })
-            .await
-            .unwrap_or(0);
-            blocking(move || eng.delete_all_records(user, with_stats)).await?;
+            let up_to = match data.get("upTo") {
+                None => None,
+                // An integer no id can reach is no limit
+                Some(PyVal::Int(i)) if *i >= 1 => Some(i64::try_from(*i).unwrap_or(i64::MAX)),
+                Some(_) => return Err(bad_request()),
+            };
+            deleted = blocking(move || eng.delete_records_up_to(user, up_to, with_stats)).await?;
         }
         _ => return Err(bad_request()),
     }

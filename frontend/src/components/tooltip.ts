@@ -137,6 +137,16 @@ let shownFor: HTMLElement | null = null;
 let holdTimer: number | undefined;
 let hideTimer: number | undefined;
 let holdGlobals = false;
+/** The last thing the person used was a finger or a pen, not the mouse or the keyboard */
+let lastTouch = false;
+/** Where the mouse is, and where it was at the last key press: while it rests there, a control that appears under it (a page drawn
+ *  anew by that key) shows no tip */
+let mouseAt = '';
+let keyAt: string | null = null;
+const spot = (e: PointerEvent): string => `${e.screenX},${e.screenY}`;
+/** An on-screen keyboard sends keys too: what is typed into a text field says nothing, Tab does */
+const typedKey = (e: KeyboardEvent): boolean =>
+  e.key !== 'Tab' && (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement);
 
 /** The one shared tip element (aria-hidden: the control's own aria-label is its accessible name) */
 function holdTipEl(): HTMLElement {
@@ -194,9 +204,22 @@ function installHoldGlobals(): void {
     if (holdOwner) feedHold(holdOwner, { type: 'scroll' });
     hideHoldTip();
   }, true);
+  document.addEventListener('pointerdown', (e) => { lastTouch = e.pointerType !== 'mouse'; }, true);
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') hideHoldTip();
+    if (!typedKey(e)) lastTouch = false;
+    // Whoever works with the keyboard has read it, and the page may change under it (Tab shows the tip of the next control after this)
+    keyAt = mouseAt;
+    hideHoldTip();
   }, true);
+  document.addEventListener('pointermove', (e) => {
+    if (e.pointerType !== 'mouse') return;
+    mouseAt = spot(e);
+    if (mouseAt !== keyAt) keyAt = null;
+  }, { capture: true, passive: true });
+  // Its control went away under the mouse: that one is told nothing any more
+  document.addEventListener('pointerover', () => {
+    if (shownFor && !shownFor.isConnected) hideHoldTip();
+  }, { capture: true, passive: true });
   window.addEventListener('resize', () => hideHoldTip());
 }
 
@@ -218,13 +241,14 @@ export function holdTip<T extends HTMLElement>(control: T, text: string, o: { to
     || (holdOwner != null && !holdOwner.isConnected && holdOwner.id !== '' && holdOwner.id === control.id);
   const hoverTip = o.touchOnly !== true;
   control.addEventListener('pointerenter', (e) => {
-    if (hoverTip && !touchy(e)) showHoldTip(control);
+    if (hoverTip && !touchy(e) && spot(e) !== keyAt) showHoldTip(control);
   });
   control.addEventListener('pointerleave', (e) => {
     if (!touchy(e) && shownFor === control) hideHoldTip();
   });
   control.addEventListener('focus', () => {
-    if (hoverTip && control.matches(':focus-visible')) showHoldTip(control);
+    // A text field matches :focus-visible after a tap too: there the tip would cover the page for as long as one types
+    if (hoverTip && !lastTouch && control.matches(':focus-visible')) showHoldTip(control);
   });
   control.addEventListener('blur', () => {
     if (shownFor === control) hideHoldTip();

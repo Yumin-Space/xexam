@@ -5,10 +5,13 @@ import { TOUCH_MQ, matches } from './media.ts';
 
 export interface AskOptions {
   title: string;
-  body: string;
+  /** One paragraph, or several */
+  body: string | readonly string[];
   ok?: string;
   cancel?: string;
   danger?: boolean;
+  /** v3.8: what `ok` does cannot be undone although it is no `danger`: with a mouse the other button gets the focus */
+  safe?: boolean;
 }
 
 export interface AskCheckOptions extends AskOptions {
@@ -34,7 +37,7 @@ export function dialogTitleId(): string {
 
 /**
  * Where the focus goes when a dialog opens (SH-5): on a touch screen the title (tabindex -1), so the keyboard does not cover
- * the form at once; with a mouse the caller's own choice (the first field).
+ * the form at once; with a mouse (false) the caller's own choice: the first field, or the button that Enter presses.
  */
 function focusTitle(d: HTMLElement, titleId: string): boolean {
   if (!matches(TOUCH_MQ)) return false;
@@ -44,24 +47,41 @@ function focusTitle(d: HTMLElement, titleId: string): boolean {
   return true;
 }
 
-function open(opts: AskOptions, extra: HTMLElement | null, onClose: (ok: boolean) => void): void {
-  const { title, body, ok = t('common.ok'), cancel = t('common.cancel'), danger = false } = opts;
+/** With a mouse: Enter presses `btn` at once. A key still held from the button that opened the dialog must not press it */
+function focusButton(d: HTMLElement, btn: HTMLElement): void {
+  btn.focus({ preventScroll: true });
+  d.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.repeat) e.preventDefault();
+  });
+}
+
+/** The text under the title: its paragraphs, and the ids by which the dialog is described (a screen reader reads them with the title) */
+function describe(titleId: string, texts: readonly string[]): { ps: HTMLElement[]; ids: string | null } {
+  const ps = texts.map((x, i) => h('p', { id: `${titleId}-b${i}` }, x));
+  return { ps, ids: ps.map((p) => p.id).join(' ') || null };
+}
+
+const bodyOf = (o: AskOptions): readonly string[] => (typeof o.body === 'string' ? [o.body] : o.body);
+
+function open(opts: AskOptions, extra: HTMLElement | null, onClose: (ok: boolean, value: string) => void): void {
+  const { title, ok = t('common.ok'), cancel = t('common.cancel'), danger = false } = opts;
   const titleId = dialogTitleId();
-  const d = h('dialog', { class: 'dlg', 'aria-labelledby': titleId },
+  const text = describe(titleId, bodyOf(opts));
+  const backBtn = h('button', { class: 'btn', type: 'button', onclick: () => d.close('back') }, cancel);
+  // A destructive confirm (delete, disable) is solid red instead of the primary colour
+  const okBtn = h('button', { class: 'btn ' + (danger ? 'danger solid' : 'primary'), type: 'button', onclick: () => d.close('ok') }, ok);
+  const d = h('dialog', { class: 'dlg', 'aria-labelledby': titleId, 'aria-describedby': text.ids },
     h('h3', { id: titleId, tabindex: '-1' }, title),
-    h('p', null, body),
+    text.ps,
     extra,
-    h('div', { class: 'acts' },
-      h('button', { class: 'btn', type: 'button', onclick: () => d.close('cancel') }, cancel),
-      // A destructive confirm (delete, disable) is solid red instead of the primary colour
-      h('button', { class: 'btn ' + (danger ? 'danger solid' : 'primary'), type: 'button', onclick: () => d.close('ok') }, ok)));
+    h('div', { class: 'acts' }, backBtn, okBtn));
   d.addEventListener('close', () => {
     d.remove();
-    onClose(d.returnValue === 'ok');
+    onClose(d.returnValue === 'ok', d.returnValue);
   });
   document.body.append(d);
   d.showModal();
-  focusTitle(d, titleId);
+  if (!focusTitle(d, titleId)) focusButton(d, danger || opts.safe ? backBtn : okBtn);
 }
 
 /**
@@ -78,10 +98,21 @@ const hasDialog = (): boolean => typeof (document.createElement('dialog') as HTM
 export function ask(opts: AskOptions): Promise<boolean> {
   return new Promise((resolve) => {
     if (!hasDialog()) {
-      resolve(window.confirm(opts.title + '\n' + opts.body));
+      resolve(window.confirm([opts.title, ...bodyOf(opts)].join('\n')));
       return;
     }
     open(opts, null, resolve);
+  });
+}
+
+/** The same dialog where the second button does something of its own: Esc or closing from outside is then 'dismiss', not 'back' */
+export function askBack(opts: AskOptions): Promise<'ok' | 'back' | 'dismiss'> {
+  return new Promise((resolve) => {
+    if (!hasDialog()) {
+      resolve(window.confirm([opts.title, ...bodyOf(opts)].join('\n')) ? 'ok' : 'back');
+      return;
+    }
+    open(opts, null, (ok, value) => resolve(ok ? 'ok' : value === 'back' ? 'back' : 'dismiss'));
   });
 }
 
@@ -105,11 +136,13 @@ export function askChoice(o: AskChoiceOptions): Promise<'keep' | 'discard' | nul
       return;
     }
     const titleId = dialogTitleId();
-    const d = h('dialog', { class: 'dlg dlg-choice', 'aria-labelledby': titleId },
+    const text = describe(titleId, [o.body]);
+    const keepBtn = h('button', { class: 'btn primary', type: 'button', onclick: () => d.close('keep') }, o.keep);
+    const d = h('dialog', { class: 'dlg dlg-choice', 'aria-labelledby': titleId, 'aria-describedby': text.ids },
       h('h3', { id: titleId, tabindex: '-1' }, o.title),
-      h('p', null, o.body),
+      text.ps,
       h('div', { class: 'acts' },
-        h('button', { class: 'btn primary', type: 'button', onclick: () => d.close('keep') }, o.keep),
+        keepBtn,
         h('button', { class: 'btn danger solid', type: 'button', onclick: () => d.close('discard') }, o.discard),
         h('button', { class: 'btn', type: 'button', onclick: () => d.close('cancel') }, o.back)));
     d.addEventListener('close', () => {
@@ -118,7 +151,7 @@ export function askChoice(o: AskChoiceOptions): Promise<'keep' | 'discard' | nul
     });
     document.body.append(d);
     d.showModal();
-    focusTitle(d, titleId);
+    if (!focusTitle(d, titleId)) focusButton(d, keepBtn);
   });
 }
 
@@ -151,9 +184,10 @@ export function askPick<T extends string>(o: AskPickOptions<T>): Promise<T | nul
     const setPickable = (on: boolean): void => {
       for (const b of Array.from(d.querySelectorAll<HTMLButtonElement>('.picks .pick'))) b.disabled = !on;
     };
-    const d = h('dialog', { class: 'dlg dlg-pick', 'aria-labelledby': titleId },
+    const text = describe(titleId, [o.body]);
+    const d = h('dialog', { class: 'dlg dlg-pick', 'aria-labelledby': titleId, 'aria-describedby': text.ids },
       h('h3', { id: titleId, tabindex: '-1' }, o.title),
-      h('p', null, o.body),
+      text.ps,
       o.extra ? o.extra(setPickable) : null,
       h('div', { class: 'picks' }, o.choices.map((c) =>
         h('button', { class: 'btn pick', type: 'button', id: `dlg-pick-${c.value}`, 'aria-label': c.aria, onclick: () => d.close(c.value) },
@@ -177,14 +211,17 @@ export function askPick<T extends string>(o: AskPickOptions<T>): Promise<T | nul
 export function askCheck(opts: AskCheckOptions): Promise<AskCheckResult> {
   return new Promise((resolve) => {
     if (!hasDialog()) {
-      const okd = window.confirm(opts.title + '\n' + opts.body);
+      const okd = window.confirm([opts.title, ...bodyOf(opts)].join('\n'));
       const checked = okd && window.confirm(opts.check.label + (opts.check.hint ? '\n' + opts.check.hint : ''));
       resolve({ ok: okd, checked });
       return;
     }
-    const box = h('input', { type: 'checkbox', checked: !!opts.check.checked });
+    // The label names the box, the hint describes it (else the whole of both would be its name)
+    const id = `${dialogTitleId()}-c`;
+    const { label, hint } = opts.check;
+    const box = h('input', { type: 'checkbox', checked: !!opts.check.checked, 'aria-labelledby': `${id}-l`, 'aria-describedby': hint ? `${id}-h` : null });
     const extra = h('label', { class: 'dlg-check' }, box,
-      h('span', null, h('span', { class: 'dlg-check-l' }, opts.check.label), opts.check.hint ? h('span', { class: 'dlg-check-h' }, opts.check.hint) : null));
+      h('span', null, h('span', { class: 'dlg-check-l', id: `${id}-l` }, label), hint ? h('span', { class: 'dlg-check-h', id: `${id}-h` }, hint) : null));
     open(opts, extra, (ok) => resolve({ ok, checked: ok && box.checked }));
   });
 }
@@ -217,6 +254,7 @@ export function formDialog(o: FormDialogOptions): Promise<boolean> {
   return new Promise((resolve) => {
     let busy = false;
     const titleId = dialogTitleId();
+    const text = describe(titleId, o.body ? [o.body] : []);
     const err = h('div', { class: 'err dlg-err', role: 'alert', hidden: true });
     const okBtn = h('button', { class: 'btn ' + (o.danger ? 'danger solid' : 'primary'), type: 'submit' }, o.ok);
     const cancelBtn = h('button', { class: 'btn', type: 'button', onclick: () => d.close('cancel') }, o.cancel ?? t('common.cancel'));
@@ -228,11 +266,11 @@ export function formDialog(o: FormDialogOptions): Promise<boolean> {
       },
     },
     h('h3', { id: titleId, tabindex: '-1' }, o.title),
-    o.body ? h('p', null, o.body) : null,
+    text.ps,
     o.content,
     err,
     h('div', { class: 'acts' }, cancelBtn, okBtn));
-    const d = h('dialog', { class: 'dlg dlg-wide' + (o.className ? ' ' + o.className : ''), 'aria-labelledby': titleId }, form);
+    const d = h('dialog', { class: 'dlg dlg-wide' + (o.className ? ' ' + o.className : ''), 'aria-labelledby': titleId, 'aria-describedby': text.ids }, form);
 
     async function run(): Promise<void> {
       if (busy) return;

@@ -8,7 +8,7 @@ import {
   adminChat, clearAiData, deleteConnection, fetchAiSettings, fetchLimits, fetchModels, orderConnections, pickModel, removeModel,
   saveConnection, saveRetention, setEnabled, setFeatureSwitches, testConnection, testModel,
 } from './ai-admin.ts';
-import { fetchGenJob } from './ai-gen.ts';
+import { cancelGen, fetchGenJob } from './ai-gen.ts';
 import { askStudy, editMessage, regenerate, setChatModel, switchBranch } from './ai.ts';
 import { loginSession } from './auth.ts';
 import { clearSigninInfo, setSigninInfo, usersListOf } from './users.ts';
@@ -209,4 +209,12 @@ test('admin limits / clear / chat viewer', async () => {
   await adminChat(2, 9, 641);
   assert.deepEqual(calls.map((c) => c.url), ['/api/ai/admin/limits', '/api/ai/admin/clear', '/api/ai/admin/chat?user=2&id=9', '/api/ai/admin/chat?user=2&id=9&at=641']);
   assert.deepEqual(calls[1]?.body, { what: 'shared' });
+});
+
+test('v3.8 cancelGen: keep and decline are sent only when asked for', async () => {
+  replies = [json(200, { job: job() }), json(200, { job: job() }), json(200, { job: job() })];
+  await cancelGen(5);
+  await cancelGen(5, { keep: true });
+  await cancelGen(5, { decline: true });
+  assert.deepEqual(calls.map((c) => c.body), [{ id: 5 }, { id: 5, keep: true }, { id: 5, decline: true }]);
 });

@@ -104,6 +104,19 @@ export function carryLanguage(lang: UiLang): void {
   }
 }
 
+/**
+ * v3.8: the interface language to store for the user after a sign-in (null = none). `stored`: whether the account has one already
+ * (`uiLangSet`): then a new browser never changes it. Else the account gets the language in use once: `picked`, the one of the
+ * sign-in page on a browser that is new to this user, or the one they have been reading (also when that is the default). An older
+ * server does not say it (undefined): the picked one, while all settings are still the defaults.
+ */
+export function langToStore(picked: UiLang | null, s: Settings, stored: boolean | undefined): UiLang | null {
+  if (stored !== undefined) return stored ? null : picked ?? s.uiLang;
+  const D = DEFAULT_SETTINGS;
+  const untouched = s.theme === D.theme && s.uiLang === D.uiLang && s.autoAdvance === D.autoAdvance && s.questionLang === D.questionLang;
+  return picked && picked !== s.uiLang && untouched ? picked : null;
+}
+
 /** Caches the settings of the signed-in user (nothing when nobody is signed in) */
 export function cacheSettings(s: Settings): void {
   const id = storageOwner();

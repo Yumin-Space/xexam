@@ -236,11 +236,9 @@ fn kind_name(k: Kind) -> &'static str {
     }
 }
 
-/// v3.7: the line that tells the AI about the pictures of the QUESTION (the AI gets no pictures), in the language asked; `None`
-/// without such a picture. It counts the pictures of one language, the ones the page shows for `want`, and names their alt
-/// texts, cut to `cap` characters together. Neutral wording, because AI Chat shows the sent question to the user.
-/// Explanation pictures are never mentioned: a hint must not learn the answer from them.
-fn figure_line(q: &Question, want: StudyLang, cap: usize) -> Option<(String, bool)> {
+/// The pictures of the QUESTION in one language (the ones the page shows for `want`: that language, else the first that has
+/// any): how many, and their alt texts joined. `None` without one.
+pub(super) fn stem_pictures(q: &Question, want: StudyLang) -> Option<(usize, String)> {
     let shown: Vec<&Figure> = [want, StudyLang::En, StudyLang::Zh, StudyLang::Ja]
         .into_iter()
         .map(|l| {
@@ -250,16 +248,22 @@ fn figure_line(q: &Question, want: StudyLang, cap: usize) -> Option<(String, boo
                 .collect::<Vec<_>>()
         })
         .find(|of| !of.is_empty())?;
-    let n = shown.len();
     let alts: Vec<&str> = shown
         .iter()
         .map(|f| f.alt.as_str())
         .filter(|a| !a.is_empty())
         .collect();
-    let (alt, cut) = cut_text(
-        &alts.join(if want == StudyLang::En { "; " } else { "；" }),
-        cap,
-    );
+    let alt = alts.join(if want == StudyLang::En { "; " } else { "；" });
+    Some((shown.len(), alt))
+}
+
+/// v3.7: the line that tells the AI about the pictures of the QUESTION (the AI gets no pictures), in the language asked; `None`
+/// without such a picture. It counts the pictures of one language, the ones the page shows for `want`, and names their alt
+/// texts, cut to `cap` characters together. Neutral wording, because AI Chat shows the sent question to the user.
+/// Explanation pictures are never mentioned: a hint must not learn the answer from them.
+fn figure_line(q: &Question, want: StudyLang, cap: usize) -> Option<(String, bool)> {
+    let (n, alt) = stem_pictures(q, want)?;
+    let (alt, cut) = cut_text(&alt, cap);
     let line = match (want, alt.is_empty()) {
         (StudyLang::Zh, true) => format!("（本题有 {n} 张图，这里没有附上。）"),
         (StudyLang::Zh, false) => format!("（本题有 {n} 张图，这里没有附上。图的说明：{alt}）"),
@@ -909,6 +913,11 @@ fn mode_key(m: &str) -> &str {
     }
 }
 
+/// The open questions of the wrong-answer notebook of user `?1` (`?2` = the streak that takes one off), per bank.
+const NOTEBOOK_OPEN_SQL: &str = "SELECT q.bank_id, COUNT(*) FROM user_stats s \
+     JOIN questions q INDEXED BY idx_questions_bank_of ON q.id = s.question_id \
+     WHERE s.user_id = ?1 AND s.wrong > 0 AND s.streak < ?2 AND q.active = 1 GROUP BY q.bank_id";
+
 /// `{"ok": true, ...}` for the dashboard's study assessment of `user`, or the `few` refusal. Only counts and times of the
 /// caller's own records: never sheets, banks, question ids or texts, nor user names. Read-only.
 fn assess_basis(c: &Connection, user: i64, now: &str) -> Result<Value, DbError> {
@@ -1041,13 +1050,25 @@ fn assess_basis(c: &Connection, user: i64, now: &str) -> Result<Value, DbError> 
         json!((exam_percent.iter().sum::<i64>() + n / 2) / n)
     };
     let since_last = parse_day(&latest_at).map_or(0, |d| day_diff(today, d).max(0));
-    let (seen, answers, good, open, mastered): (i64, i64, i64, i64, i64) = c.query_row(
-        "SELECT COUNT(*), COALESCE(SUM(attempts), 0), COALESCE(SUM(correct), 0), \
-                COALESCE(SUM(wrong > 0 AND streak < ?2), 0), COALESCE(SUM(streak >= ?2), 0) \
+    let (seen, answers, good, mastered): (i64, i64, i64, i64) = c.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(attempts), 0), COALESCE(SUM(correct), 0), COALESCE(SUM(streak >= ?2), 0) \
          FROM user_stats WHERE user_id = ?1",
         params![user, crate::database::MASTER_STREAK],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;
+    // Only what the wrong-answer notebook of the page shows: questions in use, of the banks the user can see
+    let open: i64 = {
+        let scope = viewer_of(c, user)?.scope;
+        let mut st = c.prepare(NOTEBOOK_OPEN_SQL)?;
+        let mut rows = st.query(params![user, crate::database::MASTER_STREAK])?;
+        let mut n = 0;
+        while let Some(r) = rows.next()? {
+            if scope.allows(r.get(0)?) {
+                n += r.get::<_, i64>(1)?;
+            }
+        }
+        n
+    };
     Ok(json!({
         "ok": true,
         "uiLang": ui_lang(c, user)?,

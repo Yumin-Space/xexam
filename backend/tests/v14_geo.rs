@@ -23,7 +23,6 @@ use xexam_backend::api::internal::InternalToken;
 use xexam_backend::api::{build_router, AppState};
 use xexam_backend::auth::{self, Role};
 use xexam_backend::database::{ActivityFilter, FixedClock, Place, Store, UserChange};
-use xexam_backend::geo::Target;
 use xexam_backend::services::RealEngine;
 
 const HOST: &str = "127.0.0.1:8765";
@@ -698,6 +697,47 @@ async fn a_result_puts_the_place_on_the_signin_the_activity_and_the_log_rows() {
     assert_eq!(kim["lastLoginLocation"]["city"], "Example City");
 }
 
+/// The lookup of the sign-in failed; the one asked for by a later request fills the sign-in too.
+#[tokio::test]
+async fn a_later_answer_also_fills_the_sign_in_whose_own_lookup_failed() {
+    let a = app();
+    let adm = admin_cookie(&a).await;
+    eye(&a, &adm, true).await;
+    set_source(&a, "api").await;
+    let c = cookie_of(&login_from(&a, "kim", IP_A, UA_PHONE).await);
+    a.state.0.activity.flush().await;
+    // the sign-in was a while ago
+    raw(&a.db)
+        .execute("UPDATE activity_log SET ts = ts - 900", [])
+        .expect("age");
+    let jobs = next_jobs(&a, 0).await;
+    let failed = json!({"id": jobs[0].0, "ok": false, "code": "rateLimited"});
+    assert_eq!(send_results(&a, vec![failed]).await.status, 200);
+    assert!(user_row(&a, &adm, "kim").await["lastLoginLocation"].is_null());
+    reopen_gate(&a, "kim");
+    let who = visitor(IP_A, UA_PHONE);
+    let r = call(&a, "GET", "/api/banks", Some(&c), &who, None).await;
+    assert_eq!(r.status, 200);
+    let jobs = next_jobs(&a, 0).await;
+    assert_eq!(jobs.len(), 1);
+    send_results(&a, vec![place_ok(&jobs[0].0, "Example City")]).await;
+    let kim = user_row(&a, &adm, "kim").await;
+    assert_eq!(kim["lastActiveLocation"]["city"], "Example City");
+    assert_eq!(kim["lastLoginLocation"]["city"], "Example City");
+    assert_eq!(
+        signin_row(&a, "kim").await.2.as_deref(),
+        Some("Example City")
+    );
+    let device: Option<String> = raw(&a.db)
+        .query_row(
+            "SELECT signin_city FROM devices WHERE signin_ip = ?1",
+            [IP_A],
+            |r| r.get(0),
+        )
+        .expect("device");
+    assert_eq!(device.as_deref(), Some("Example City"));
+}
+
 #[tokio::test]
 async fn a_place_is_written_only_where_none_is_set_and_the_address_still_matches() {
     let a = app();
@@ -1089,7 +1129,7 @@ async fn the_cap_keeps_a_flood_of_sign_ins_from_hammering_the_provider() {
     let now = auth::unix_now();
     for i in 0..40u32 {
         let ip = std::net::IpAddr::V4(std::net::Ipv4Addr::from(0x0900_0000u32 + i));
-        assert!(geo.request(ip, Target::Signin(1), now));
+        assert!(geo.request(ip, now));
     }
     let mut got = 0;
     for _ in 0..5 {
@@ -1162,7 +1202,7 @@ fn a_schema_8_file_with_data_migrates_to_9_with_one_backup_and_one_row() {
         .expect("query")
         .map(|r| r.expect("row"))
         .collect();
-    assert_eq!(rows, vec![r#"{"from":8,"to":14}"#.to_string()]);
+    assert_eq!(rows, vec![r#"{"from":8,"to":15}"#.to_string()]);
     // fresh == migrated, and the next open changes nothing
     assert_eq!(master(&db), master(&fresh));
     drop(c);

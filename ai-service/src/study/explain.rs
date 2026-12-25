@@ -6,6 +6,7 @@ use crate::study::render::{esc, format_key, format_user, question_block};
 
 /// Version of the explanation prompt, part of the shared-answer hash: bump it whenever [`EXPLAIN_SYSTEM`] (or the
 /// blocks it is sent with) changes, so stored explanations of the old text stop matching.
+/// v3.8 took the question number out of the block without a bump, on purpose: the stored explanations stay valid.
 pub const EXPLAIN_PROMPT_V: u32 = 1;
 
 /// System prompt template; `{MINE_RULE}` and `{LANG_LINE}` are filled in by [`explain_prompt`].
@@ -35,12 +36,11 @@ pub enum Mine<'a> {
     Answer(&'a [UserEntry]),
 }
 
-/// `(system, user)` for an explanation of question number `no`, replying in `lang`.
+/// `(system, user)` for an explanation, replying in `lang`.
 pub fn explain_prompt(
     q: &StudyQuestion,
     sol: &Solution,
     mine: Mine<'_>,
-    no: u32,
     lang: Lang,
 ) -> (String, String) {
     let rule = match mine {
@@ -55,7 +55,7 @@ pub fn explain_prompt(
         .replace("{MINE_RULE}\n", &rule)
         .replace("{LANG_LINE}", &language_line(lang));
 
-    let mut user = question_block(q, no);
+    let mut user = question_block(q);
     let mut part = |tag: &str, text: &str| {
         if !text.is_empty() {
             user.push_str(&format!("\n<{tag}>{}</{tag}>", esc(text)));
@@ -72,13 +72,8 @@ pub fn explain_prompt(
 }
 
 /// The practice-page explanation (the user's answer is not discussed).
-pub fn practice_explain_prompt(
-    q: &StudyQuestion,
-    sol: &Solution,
-    no: u32,
-    lang: Lang,
-) -> (String, String) {
-    explain_prompt(q, sol, Mine::NotAsked, no, lang)
+pub fn practice_explain_prompt(q: &StudyQuestion, sol: &Solution, lang: Lang) -> (String, String) {
+    explain_prompt(q, sol, Mine::NotAsked, lang)
 }
 
 /// The result-page explanation: `answer` is the saved record item's answer, `None` when it was not answered.
@@ -86,12 +81,11 @@ pub fn result_explain_prompt(
     q: &StudyQuestion,
     sol: &Solution,
     answer: Option<&[UserEntry]>,
-    no: u32,
     lang: Lang,
 ) -> (String, String) {
     let mine = match answer {
         Some(a) => Mine::Answer(a),
         None => Mine::Unanswered,
     };
-    explain_prompt(q, sol, mine, no, lang)
+    explain_prompt(q, sol, mine, lang)
 }

@@ -1,27 +1,31 @@
 openapi: 3.0.3
 info:
   title: Xexam API
-  version: "3.7"
+  version: "3.8"
   description: |
     The REST API of Xexam. The endpoints that existed in the legacy Python implementation behave as it did, and the Rust
     backend stays consistent with it (172 golden responses compared item by item, see tests/baseline/). The intentional
     differences are listed under "Differences from the old version" in docs/en/api.md, and the changes of each version under
-    "Changes in v0.5", "Changes in v0.6", "Changes in v0.7", "Changes in v0.7.5", "Changes in v0.8" and "Changes in v0.9". Endpoints
-    and fields marked (v0.5), (v0.6), (v0.7), (v0.8), (v0.9) or (v1.0) were added in that version.
+    "Changes in v…". Endpoints and fields marked with a version, for example (v0.5) or (v3.8), were added in that version.
 
     All responses carry `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`, and no `Server` header; only a picture
     (v3.7, GET /api/figure) may be kept by the browser.
     JSON is UTF-8 and the key order is fixed (see the order of the properties in each schema).
-    Errors are always `{"error": "<reason, in Chinese>"}` (a 429 adds `retryAfter`; the v3.1 answers of the device, push and category routes add a stable `code`; the v1.0 `ai.callLimit` 429 adds `cap`, `limit`, `retryAt`); docs/en/api.md lists every message with
+    Errors are always `{"error": "<reason, in Chinese>"}` (a 429 adds `retryAfter`; many newer answers add a stable `code`; the v1.0 `ai.callLimit` 429 adds `cap`, `limit`, `retryAt`); docs/en/api.md lists every message with
     its English meaning. Only the low-level answers of the request layer keep the old short English text (`bad content type`,
     `too large`, `bad json`, `not found`, `method not allowed`).
+
+    (v3.8) **Request sizes**: Nginx refuses larger bodies with 413 before they reach a service: 64 KiB on ordinary routes, 1 MiB for
+    `POST /api/attempt` and `POST /api/study/saved` (the backend: 1,000,000 bytes of JSON), 80 MiB for `/api/upload`, 256 KiB under
+    `/api/ai/` and 20 MiB for `/api/ai/import/upload`. The answer of the ordinary routes is `{"error": "too large"}`.
 
     **Guard order**: GET / HEAD: Host → session and access level → routing. POST: Host → Origin → session and access level →
     Content-Type → request body size → JSON parsing → routing. The session check runs before any of the body is read.
 
     **Access levels** (`x-access` on each operation): `Public` (no session), `SignedIn` (any signed-in user), `BankManager`
     (administrators, and plain users with the "can manage question banks" permission, v0.7), `BankDownloader` (administrators, and plain users with the "download question banks" permission, v1.6), `Admin` (administrators only).
-    Without a valid session every non-public route, known or not, answers 401 `请先登录。`. While the account must choose a new
+    Without a valid session every non-public route, known or not, answers 401 `请先登录。`; a session that has run out answers 401
+    `登录已过期，请重新登录。` with `code` `auth.expired`, once (also `GET /api/auth/state`). While the account must choose a new
     password, every route except the public ones (`GET /api/info`, `GET /api/auth/state`, `POST /api/auth/login`) and
     `POST /api/auth/password` and `POST /api/auth/logout`
     answers 403 `请先设置新密码。`. (v2.6) An account without a username (`needsName`) is held the same way with 403
@@ -38,8 +42,8 @@ info:
     plus `field` or `limit` where they apply (schema `AiError`). Access levels: `AiSigned` (any signed-in user), `AiUser` (the
     AI+ feature is on, ai-service is connected to the backend, the user is an administrator or has AI+ and is not paused; else 403
     `ai.disabled` / `ai.notAllowed` / `ai.suspended`, or 503 `ai.backendDown`), `AiAdmin` (administrators,
-    also while AI is off; else 403 `ai.adminOnly`). `/api/ai/send` and `/api/ai/retry` answer with a stream of server-sent
-    events. The **internal routes** (`/internal/*`, tag `internal`, `x-internal: true`) are the link between the backend and
+    also while AI is off; else 403 `ai.adminOnly`). `/api/ai/send`, `retry`, `regenerate`, `edit` and the three `ask` routes answer with a
+    stream of server-sent events. The **internal routes** (`/internal/*`, tag `internal`, `x-internal: true`) are the link between the backend and
     ai-service; Nginx has no location for them, so they are not reachable from outside (404). docs/en/api.md, sections 5
     and 6, describes both in full.
 
@@ -47,7 +51,7 @@ info:
     after every change, every 25 s, and when it stops). The backend treats AI+ as available while the last report is younger
     than 60 s, is not a stopping report and says `enabled`. `GET /api/auth/state` and the user list answers carry
     `aiAvailable`; while it is false, `POST /api/users/update` with an `ai` key and `POST /api/users/create` with `ai: true`
-    answer 409 `ai.serviceOff` (the only error of the backend's own routes with a `code`).
+    answer 409 `ai.serviceOff`.
 
     **(v0.9) The AI+ feature in practice** (`/api/ai/study/*` and `/api/ai/summary/*`, tag `ai`): AI hints and analyses of one
     question, and the AI summary of a study record. The two `ask` routes are `AiUser` routes that answer with the event stream
@@ -55,8 +59,7 @@ info:
     `practice`, `exam` or `summary`). The question and the record are read by ai-service from the backend with the caller's own
     session (three more internal routes, `/internal/ai/question`, `/internal/ai/record` and `/internal/ai/record-info`), never
     from the browser. `POST /api/attempt` takes the optional `key` and `startedAt` of the session and answers with `recordId`;
-    `GET /api/record` returns `sessionKey` and `startedAt`. Main database schema 6 and AI database schema 3, each upgrade after
-    a backup. docs/en/api.md, section 5.5, describes the study routes in full.
+    `GET /api/record` returns `sessionKey` and `startedAt`. docs/en/api.md, section 5.5, describes the study routes in full.
 
     **What a plain user sees** (v0.7): the banks an administrator chose for them (`banks`; with `newBanks`, every bank created
     later is added to them when it is created), plus, while they are a bank manager, the banks they own. `/api/bank`, `/api/banks`, the statistics of `/api/progress`, the questions
@@ -115,14 +118,20 @@ paths:
       security: []
       description: |
         Signed out (no cookie, or a session that is no longer valid): `{"user": null, "defaultAdmin": <string | null>}`.
-        Signed in (also while the account must choose a new password): `{"user": {...}, "library": "<32 hex digits>",
-        "aiAvailable": <bool>}`; (v0.8, round 2) for administrators also `"aiService": {...}`.
+        Signed in (also while the account must choose a new password): the other keys of AuthState; (v0.8, round 2) for
+        administrators also `"aiService": {...}`. (v3.8) `saved`, `study` and `prefs` are stamps like `library`: an open page
+        compares them and reads the data again when another device changed it.
       responses:
         "200":
           description: OK
           content:
             application/json:
               schema: { $ref: "#/components/schemas/AuthState" }
+        "401":
+          description: "(v1.3) The session has run out (told once): `登录已过期，请重新登录。`, `auth.expired`"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CodedError" }
         "403": { $ref: "#/components/responses/ForbiddenHost" }
   /api/auth/login:
     post:
@@ -131,7 +140,7 @@ paths:
       x-access: Public
       security: []
       description: |
-        Sets two cookies: `xexam_session=<token>; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000` (30 days, sliding; a new
+        Sets two cookies: `xexam_session=<token>; HttpOnly; SameSite=Strict; Path=/` (`Max-Age` by the session rule, see below; a new
         random token on every sign-in; at most 20 sessions per user: a sign-in beyond that ends the other sessions that would expire first, the new one always stays (v3.5)) and the known-browser cookie
         `xexam_device=<tag>; HttpOnly; SameSite=Strict; Path=/api/auth; Max-Age=34560000` (400 days). Both get `Secure` only when
         the request's `Origin` is `https://…` or `XEXAM_COOKIE_SECURE=1`. The username is trimmed and compared ignoring case.
@@ -141,7 +150,7 @@ paths:
         15 min, 30 min, 1 h, then 1 day), per account and separately for browsers that carry the account's `xexam_device`
         cookie. During a lock every attempt gets 429, even with the right password; 429 answers are not counted.
 
-        (v1.3) The answer also has `session`: `{"rule": "admin" | "remember" | "browser", "idleSecs": 86400, "hardEndsAt": "2026-11-21 07:20:00" | null}`. The cookie is
+        (v1.3) The answer also has `session`: `SessionRule`. The cookie is
         `Max-Age=604800` once for an administrator, `Max-Age=2592000` for a user with `remember` (re-sent at most hourly), and a
         browser-session cookie otherwise. An ended session answers every signed-in route with 401 and `code` `auth.expired`.
       requestBody:
@@ -158,7 +167,12 @@ paths:
               schema: { type: string }
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/UserEnvelope" }
+              schema:
+                type: object
+                required: [user, session]
+                properties:
+                  user: { $ref: "#/components/schemas/SessionUser" }
+                  session: { $ref: "#/components/schemas/SessionRule" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401":
           description: "`邮箱或密码不对。` (The e-mail or password is not correct; `用户名或密码不对。` before v2.6)"
@@ -199,7 +213,7 @@ paths:
         403 `当前密码不对。` and counts in the same sign-in buckets as a failed sign-in (so 429 applies too).
 
         On success every session of the account ends, this one included: this browser gets a new `xexam_session` cookie and the
-        `xexam_device` cookie of the new password. 400: `password` (or a required `current`) missing or not a string →
+        `xexam_device` cookie of the new password. (v3.8) The sign-in lock of the account is lifted, for every browser. 400: `password` (or a required `current`) missing or not a string →
         `请求的格式不对。`; a password outside 8–128 characters → `密码需要 8–128 个字符。`; the same password as before →
         `新密码不能和原来的一样。`. 401 `请先登录。` when the account was disabled or deleted, or its password changed elsewhere
         while the request ran (nothing is written).
@@ -623,7 +637,7 @@ paths:
   /api/records:
     get:
       tags: [records]
-      summary: "(v0.5) Every kept study record of the user (at most 500), newest first"
+      summary: "(v0.5) Every kept study record of the user (at most 500), the last finished first (v3.8: by `at`, then `id`; by `id` before)"
       x-access: SignedIn
       responses:
         "200":
@@ -685,6 +699,7 @@ paths:
         Unknown keys are ignored. A known key with an invalid value → 400 `设置的值不对。` and nothing is written.
         (v3.1) While `push.required` is on, a plain user's `push` reads as true and writing `"push": false` → 409 `push.required`
         (administrators are not affected).
+        (v3.8) The answer ends with `uiLangSet`, which is not a setting and cannot be written.
       requestBody:
         required: false
         content:
@@ -710,6 +725,7 @@ paths:
       tags: [settings]
       summary: "(v0.5) Restore theme, uiLang, autoAdvance and answerFx to their defaults (questionLang, push and tz are kept)"
       x-access: SignedIn
+      description: "(v3.8) The default language `en` is stored as the user's choice, so `uiLangSet` is true afterwards."
       requestBody:
         required: false
         content:
@@ -753,6 +769,9 @@ paths:
         (v3.7) PNG, JPEG and GIF pictures lying over a cell of columns A to F are read too: A, B, C = question in English, Chinese,
         Japanese; D, E, F = explanation. A picture that cannot be used never stops the import; the preview lists it (`figureNotes`).
         A cell that holds a picture instead of text ("Place in Cell") counts as empty.
+
+        (v3.8) A row that can be read in two ways is listed as unreadable. Three more warnings use `warnings`: the Chinese (B) or
+        Japanese (C) question does not match column A, and an option holds a line that starts like another list of options.
       parameters:
         - name: X-Filename
           in: header
@@ -809,6 +828,9 @@ paths:
         Not an integer → 400 `请求的格式不对。`; from a non-administrator → 403 `只有管理员可以进行这个操作。`; an unknown category →
         404 with `code` `banks.categoryNotFound`. All three are checked before the confirmation code, so the code is not used up.
         A category deleted between the check and the write leaves the bank uncategorised. The response does not change.
+        (v3.8) `slim: true` leaves `bank` out of the answer; not a boolean → 400 `请求的格式不对。`, also before the confirmation code.
+        (v3.8) When the bank changed after the preview and more questions would be deactivated than it said, nothing is written →
+        409 `banks.previewStale`; the code is used up.
       requestBody:
         required: true
         content:
@@ -819,6 +841,7 @@ paths:
               properties:
                 token: { type: string }
                 categoryId: { type: integer, nullable: true, description: "(v3.4) Administrators only: the category of the new bank; missing or null = uncategorised" }
+                slim: { type: boolean, default: false, description: "(v3.8) true = no `bank` in the answer" }
       responses:
         "200":
           description: The import result and the latest question bank
@@ -826,10 +849,10 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [result, bank]
+                required: [result]
                 properties:
                   result: { $ref: "#/components/schemas/ImportPlan" }
-                  bank: { $ref: "#/components/schemas/Bank" }
+                  bank: { allOf: [{ $ref: "#/components/schemas/Bank" }], description: "Always there unless `slim` is true (v3.8)" }
                   bankId: { type: integer, description: "(v0.5) Only when the upload carried `X-Bank-Target`: the created / updated bank" }
         "400":
           description: "This file contains no usable questions (nothing is imported): `这份文件里没有读到任何可用的题，没有导入。`; (v0.7) the workbook is in an old layout (see /api/upload)"
@@ -844,10 +867,13 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "409":
-          description: "The preview has expired, was dropped or was already handled (this includes a wrong, foreign or non-ASCII confirmation code): `这次上传的预览已经过期或已被处理，请重新上传。`"
+          description: "The preview has expired, was dropped or was already handled (this includes a wrong, foreign or non-ASCII confirmation code): `这次上传的预览已经过期或已被处理，请重新上传。`; (v3.8) with `code` `banks.previewStale`, the bank changed after the preview: `这个题库在预览之后被改过，请重新上传并再看一次预览。`"
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/Error" }
+              schema:
+                oneOf:
+                  - { $ref: "#/components/schemas/Error" }
+                  - { $ref: "#/components/schemas/CodedError" }
         "415": { $ref: "#/components/responses/BadContentType" }
         "500":
           description: "Writing to the database failed; the question bank is left completely unchanged: `写入数据库失败，题库没有任何改动。`"
@@ -863,7 +889,10 @@ paths:
         required: false
         content:
           application/json:
-            schema: { type: object }
+            schema:
+              type: object
+              properties:
+                token: { type: string, description: "(v3.8) Cancel only the upload with this confirmation code; missing or not a string = whatever is pending. The answer is the same in every case" }
       responses:
         "200":
           description: OK
@@ -980,7 +1009,8 @@ paths:
       description: |
         One transaction: the bank's questions (active and deactivated), its import history, the users' access to it and the bank
         itself. With `withRecords: true` also the statistics and per-question detail of those questions, and every study record
-        that drew from this bank and from no bank that still exists (with the rest of its detail). Without it, study records and
+        that drew from this bank and from no bank that still exists (with the rest of its detail). (v3.8) A record that keeps
+        questions of another bank gets `total`, `correct` and `percent` worked out again. Without it, study records and
         statistics stay. Every pending upload that targets this bank, of any user, is discarded.
 
         An administrator deletes any bank, and `withRecords` removes the study data of every user. (v0.7) A bank manager deletes
@@ -1029,7 +1059,8 @@ paths:
       description: |
         `{"id": <int>}`: that record and its detail (the per-question statistics are not changed).
         `{"all": true, "withStats": <bool, default false>}`: every record of the user and its detail; `withStats` also empties
-        their statistics. Any other shape (neither or both of `id` / `all`, `all` not `true`, `withStats` together with `id`,
+        their statistics. (v3.8) With `upTo` only the records with an id up to that one (`withStats` still empties all statistics).
+        Any other shape (neither or both of `id` / `all`, `all` not `true`, `withStats` or `upTo` together with `id`,
         wrong types) → 400. Only the caller's own records are ever deleted.
       requestBody:
         required: true
@@ -1046,6 +1077,7 @@ paths:
                   properties:
                     all: { type: boolean, enum: [true] }
                     withStats: { type: boolean, default: false }
+                    upTo: { type: integer, minimum: 1, description: "(v3.8) Only records with an id of at most this one" }
       responses:
         "200":
           description: The records and the study records after the deletion
@@ -1074,16 +1106,16 @@ paths:
       summary: "Record the result of one exam or (v0.7) practice: {question id, correct or not}, optionally the answer given"
       x-access: SignedIn
       description: |
-        Sanitizing rules: `results` must be a list (otherwise 400 `成绩的格式不对`, "malformed results"), and only its first
-        2000 entries are read; each entry needs a string `id` (cut to 64 characters) and a boolean `correct` (other entries are
-        dropped); no valid entry → 400 `没有成绩可保存` ("no results to save"). `sheets` keeps at most 50 strings (each cut to
+        Sanitizing rules: `results` must be a list (otherwise 400 `成绩的格式不对`, "malformed results") of at most
+        10,000 entries (v3.8; more → 400 `一次最多保存 10000 道题的成绩`; before, only the first 2000 were read); each entry needs a string `id` (cut to 64 characters) and a boolean `correct` (other entries are
+        dropped); no valid entry → 400 `没有成绩可保存` ("no results to save"). `sheets` keeps at most 1000 strings (v3.8; 50 before; each cut to
         80 characters); a `mode` other than all / weak / retry is treated as all; `seconds` is clamped to 0..604800 and abnormal
         values become 0. The server **trusts** `correct`; grading happens in the browser.
         (v0.5) An optional `answer` per result is stored for later review: an array of at most 64 elements, each a string of at
         most 8 characters, an integer 0..999 or null; anything else is stored as "no answer" (the result is still accepted). The
         database keeps the user's 500 newest records with their per-question detail.
-        (v0.7) `kind`: `exam` (default, also when missing or null) or `practice`; anything else → 400 `成绩的格式不对`. Both kinds
-        update the statistics the same way.
+        (v0.7) `kind`: `exam` (default, also when missing or null) or `practice`; anything else → 400 `成绩的格式不对`. A question
+        without an answer counts in `total` but writes no statistics (exams since v1.1, practices since v3.8).
         (v0.7) Only questions that exist and belong to a bank the user may see are counted. Other results (a bank deleted during
         the exam, a made-up id, a bank the user cannot see) are left out of the statistics, the detail, total / correct / percent
         and the bank snapshot, and their ids come back in `notCounted`; the record's `sheets` then lists only the sheets (in the
@@ -1092,8 +1124,11 @@ paths:
         (v0.9) Optional `key` (32 lower-case hexadecimal digits, one per practice or exam session) and `startedAt` (integer
         1..4102444800, unix seconds) say which session the record was saved from, so that the AI+ feature can keep that session's
         answers in one chat. Each is judged on its own: a missing or invalid one is stored as NULL and the request is never refused
-        because of it. The key is not unique and nothing is looked up by it in the main database. The answer ends with `recordId`,
-        the id of the record that was just saved, always last.
+        because of it. The answer ends with `recordId`, the id of the record that was just saved, always last.
+        (v1.3) A repeat (same key, start time and kind) writes nothing: `duplicate: true`; (v3.8) `differs: true` when it holds other
+        answers than the stored record. (v3.8) When the server holds the unfinished session of `key`, its start time is used, and
+        a successful save ends that session on every device. (v3.8) `ago`: the session was finished that many seconds ago (sent
+        late); the record and the statistics get that time.
       requestBody:
         required: true
         content:
@@ -1251,7 +1286,7 @@ paths:
       description: |
         Failures before the answer starts are JSON errors: 403 `ai.disabled` / `ai.notAllowed` / `ai.suspended` / `ai.adminOnly`; 400 `ai.tooLong` (with `limit`)
         / `ai.badRequest`; 404 `ai.notFound` (not your chat); 409 `ai.busy`, `ai.messageLimit`, `ai.chatLimit` (with `limit`),
-        `ai.keyProblem`; 503 `ai.backendDown` / `ai.serverBusy`. Otherwise 200 with `text/event-stream`: the event `start`,
+        `ai.keyProblem`, `ai.connectionOff`; 429 `ai.callLimit`, `ai.budget`; 503 `ai.backendDown` / `ai.serverBusy`. Otherwise 200 with `text/event-stream`: the event `start`,
         then (round 2) at most one `thinking` event (only before the first `delta`), then (v1.3, AI Chat only) `reasoning` events and one `reasoningDone`, then `delta` events, then exactly one of `done`, `stopped` or `error`; a comment `: keep-alive` every 15 s while nothing
         else was sent. The answer goes on, and is saved, when the client disconnects. Nginx: 20 starts a minute per session
         (burst 10), read timeout 600 s, no buffering.
@@ -1262,8 +1297,9 @@ paths:
         read. After a switch (the history sent holds messages of the other mode) one short mode line follows the language line.
         (v0.9) The `start` event also has `chatKind`. A message may be sent into a study chat (a follow-up question); it is a plain
         `chat` message, answered like any other, and `chatKind` is then `practice`, `exam` or `summary`.
-        The history is sent in full, whatever mode each message was written in, but old messages are shortened: the newest 4 in
-        full, older answers to 800 characters (then `…(shortened)`), older questions to 2000 characters (then `…`); stored
+        The history (the messages of the shown branch with visible text, up to 32,000 characters; (v3.8) also the part of an answer
+        that ended with an error) is sent whatever mode each message was written in, but old messages are shortened: the newest 4
+        to 11 in full (the line moves in steps of 8), older answers to 800 characters (then `…(shortened)`), older questions to 2000 characters (then `…`); stored
         messages never change. Prompt caching: in the Anthropic format the system block and the last history message carry a
         `cache_control` breakpoint (`ephemeral`); in the OpenAI and OpenAI Responses formats the provider's own automatic caching applies (no markers are sent). What the
         provider served from its cache is stored and reported as `tokensCached` in /api/ai/admin/usage.
@@ -1295,6 +1331,7 @@ paths:
                     Accepted for old clients and **ignored** whatever its value (no error, no effect): a chat has no mode, and the
                     mode of an answer is the user's free mode (`freeMode` in the status), switched by administrators only.
                   deprecated: true
+                model: { nullable: true, allOf: [{ $ref: "#/components/schemas/AiModelRef" }], description: "(v1.3) Administrators in free mode only; null = the default model (403 `ai.notAllowed` from another user, 400 `ai.badModel` outside free mode)" }
                 effort:
                   type: string
                   nullable: true
@@ -1315,11 +1352,12 @@ paths:
   /api/ai/retry:
     post:
       tags: [ai]
-      summary: "(v0.8) Write the last answer of a chat again (it failed or was stopped), as an event stream"
+      summary: "(v0.8) Write the last answer of a chat again, as an event stream (kept for older pages; see /api/ai/regenerate)"
       x-access: AiUser
       description: |
-        The chat's last message must be an assistant message with status `error` or `stopped` after a user message (else 409
-        `ai.notRetryable`). It is reset and written again in place; `start.retry` is true. Errors and events as for /api/ai/send.
+        (v1.3) The same as /api/ai/regenerate for the last message of the shown branch: an answer that failed without any text is
+        written again in place (`start.retry` true), any other finished answer gets a new version. 409 `ai.notRetryable` when the
+        last message is not an answer to a chat question. Errors and events as for /api/ai/send.
         (v0.9) A study answer (a hint, an analysis or a summary) is never retried this way: 409 `ai.notRetryable`, text unchanged.
         It is asked again through /api/ai/study/ask or /api/ai/summary/ask.
       requestBody:
@@ -1450,14 +1488,16 @@ paths:
         The chat is the practice or exam session's study chat (`kind` practice or exam, found by the session key; a record saved
         before v0.9 has no key and gets a chat of its own, of the record's kind, titled with the record's time). It is created by
         the first ask; its stored title is `YYYY-MM-DD HH:MM`, the start of the session. A hint is given the question without its
-        answer key; an analysis is given the question, the answer key and the stored explanation, and on a result page also
-        what the user answered. No memories, no earlier messages, no free mode. The reply language is `lang`, else the user's
+        answer key; an analysis is given the question, the answer key and the stored explanation, and on a result page, while
+        the limit `studyShare` is 0, also what the user answered. No memories, no earlier messages, no free mode. The reply language is `lang`, else the user's
         Settings language.
 
         The stream is that of /api/ai/send; its `start` event carries `chatKind`, `kind`, `questionId`, `questionNo`, `source`,
         `recordId` (the record only when `source` is result), `sample` (null) and `lang` (AiStreamStart). A hint is checked while
         it is written: if it gives the answer away it ends with the event `error` `ai.hintLeak` and `withdraw: true` (the client
-        removes the shown text; nothing of it is saved). A hint that reaches 6000 characters is cut and ends with `done` and
+        removes the shown text; nothing of it is saved). (v1.3) While `studyShare` is 1, a finished answer to the same question
+        content is reused: `start` has `shared: true`, the text comes as one `delta` and no request is counted. (v3.8) A stored hint
+        that would give the present answer away is written anew. The `start` event of an analysis has `answerKey`. A hint that reaches 6000 characters is cut and ends with `done` and
         `truncated: true`. Nginx: the same 20 starts a minute per session as send.
       requestBody:
         required: true
@@ -1465,19 +1505,20 @@ paths:
           application/json:
             schema:
               type: object
-              required: [kind, mode, source, questionId, no, qlang]
+              required: [kind, mode, source, questionId, "no", qlang]
               additionalProperties: false
               properties:
                 kind: { type: string, enum: [hint, explain] }
                 mode: { type: string, enum: [practice, exam], description: "The kind of the session" }
                 source: { type: string, enum: [practice, result], description: "Where it is asked: the practice page, or a result page / record detail" }
                 questionId: { type: string, pattern: "^[0-9A-Za-z_-]{1,64}$" }
-                no: { type: integer, minimum: 1, maximum: 100000, description: "The question number the user sees" }
+                "no": { type: integer, minimum: 1, maximum: 100000, description: "The question number the user sees" }
                 qlang: { type: string, enum: [en, zh, ja], description: "The language the question is shown in" }
                 key: { type: string, nullable: true, pattern: "^[0-9a-f]{32}$", description: "The session key (the `key` of POST /api/attempt)" }
                 startedAt: { type: integer, nullable: true, minimum: 1, description: "Unix seconds, when the session started; a time more than 5 minutes ahead or more than 400 days back counts as now" }
                 recordId: { type: integer, nullable: true, minimum: 1, description: "The saved record, for a result page" }
                 lang: { type: string, enum: [en, zh, ja, zh-CN], description: "The reply language; missing = the user's Settings language as the backend knows it. Any other value: 400 `ai.badRequest`" }
+                fresh: { type: boolean, default: false, description: "(v1.3) true = Regenerate: never a shared answer, always a new model call" }
       responses:
         "200": { $ref: "#/components/responses/AiStream" }
         "400": { $ref: "#/components/responses/AiError" }
@@ -1526,8 +1567,9 @@ paths:
       summary: "(v0.9) Ask for the AI summary of the wrong answers of one study record; the answer arrives as an event stream"
       x-access: AiUser
       description: |
-        ai-service asks the backend for at most 70 of the questions the user answered wrong in that record, chosen at random
-        (without repeats, in record order), with their question and answer side, together at most 120000 characters. Questions left
+        ai-service asks the backend for at most `summaryMaxItems` (default 40) of the questions the user answered wrong in that
+        record, chosen at random (without repeats, in record order), with their question and answer side, together at most 120000
+        characters; (v3.8) the prompt takes at most 1000 characters per allowed item. Questions left
         unanswered are not counted. Errors: as /api/ai/study/ask, plus 404 `ai.notFound` (not the user's record), 409 `ai.noDetail`
         (no per-question detail), 409 `ai.noWrong` (no answered-wrong question), 409 `ai.noUsable` (every wrong answer's question
         is deleted or no longer visible to the user). The chat is the record's `summary` chat (one per record, titled with the
@@ -1586,8 +1628,8 @@ paths:
       x-access: AiUser
       description: |
         Advice from the caller's own study habits. ai-service asks the backend for numbers only (counts and averages of the
-        caller's records of the last 30 days; never a question, bank, sheet or user name) and writes a short, encouraging paragraph (a prose-poem image, then advice from the numbers)
-        sentences of plain text from them (v2.6; about 300 words with headings before). (v2.6) Its own feature `assess` (switches,
+        caller's records of the last 30 days; never a question, bank, sheet or user name) and writes a short, encouraging paragraph
+        of plain text from them (a prose-poem image, then advice from the numbers) (v2.6; about 300 words with headings before). (v2.6) Its own feature `assess` (switches,
         per-user bit, 403 `ai.featureOff`), model slot `assess` and usage row; it counts toward the per-user request caps and has
         the Nginx start limit of /api/ai/summary/ask. At most `assessPerDay` (default 3) successful assessments per user per local
         day of ai-service, administrators exempt while `assessAdminsExempt` is 1; refused with 409 `ai.assessDaily` before any place
@@ -1649,9 +1691,10 @@ paths:
                   assess:
                     type: object
                     nullable: true
-                    required: [text, day, createdAt, latestAt, records, answered]
+                    required: [text, lang, day, createdAt, latestAt, records, answered]
                     properties:
                       text: { type: string }
+                      lang: { type: string, enum: [en, zh-CN, ja], description: "(v3.8) The language of the text" }
                       day: { type: string, example: "2026-11-22", description: "The local day of ai-service it was asked on" }
                       createdAt: { type: integer, description: "Unix seconds when it finished" }
                       latestAt: { type: string, example: "2026-11-22 09:10", description: "The newest study record it was written for" }
@@ -1752,8 +1795,8 @@ paths:
       x-access: AiUser
       description: |
         The message must be a user message of kind `chat` in one of your chats (else 404; (v0.9) the message of a study chat is
-        refused the same way); its first 2000 characters are sent. Takes your
-        answer place (409 `ai.busy`) and a global place (503 `ai.serverBusy`). An empty suggestion: 502 `ai.up.protocol`.
+        refused the same way); its first 2000 characters are sent. (v3.8) 409 `ai.busy` only while another suggestion of yours
+        runs (it takes no answer place any more); it needs a global place (503 `ai.serverBusy`). An empty suggestion: 502 `ai.up.protocol`.
         Save the note with /api/ai/memories/add and `source: chat`.
       requestBody:
         required: true
@@ -1802,16 +1845,11 @@ paths:
         "403": { $ref: "#/components/responses/AiForbidden" }
     post:
       tags: [ai-admin]
-      summary: "(v0.8) Change the AI settings (every key optional; a change of the connection or the model switches AI off)"
+      summary: "(v0.8) Change how long AI chats are kept (since v1.3 only this)"
       x-access: AiAdmin
       description: |
-        Validation order: provider, baseUrl (400 `ai.badUrl`), format and gatewayAuth, the key format (400 `ai.badKey` with
-        `field`), key re-entry (the provider or the origin of baseUrl changes and a saved key is not sent again as a string or
-        null: 400 `ai.keyReenter` with `field`, nothing saved), the header clash (400 `ai.headerClash`, `field: apiKey`), the
-        model charset, retentionDays (400 `ai.badRetention`). A change of provider, baseUrl, format, gatewayAuth, model or a key
-        clears the passed test and switches AI off (`switchedOff`); a save of only `retentionDays` changes none of these. Logged without any key or
-        address. `updatedBy` is "" on a fresh install until the first save; the AI settings page does not count a fresh install's factory
-        connection (OpenAI-compatible, its default address, no key) as saved, so a retention-only save leaves its chip at *Connection not set*.
+        (v1.3) Only `retentionDays`; any other key is 400 `ai.badRequest`, a value out of range 400 `ai.badRetention`. Never switches
+        AI off. Connections, keys and models have the routes /api/ai/admin/connections/* and /api/ai/admin/models/*.
       requestBody:
         required: true
         content:
@@ -1819,20 +1857,13 @@ paths:
             schema: { $ref: "#/components/schemas/AiSettingsUpdate" }
       responses:
         "200":
-          description: The settings after the change, plus `switchedOff`
+          description: The settings after the change
           content:
             application/json:
-              schema:
-                allOf:
-                  - { $ref: "#/components/schemas/AiSettings" }
-                  - type: object
-                    required: [switchedOff]
-                    properties:
-                      switchedOff: { type: boolean, description: "AI was on and this change switched it off" }
+              schema: { $ref: "#/components/schemas/AiSettings" }
         "400": { $ref: "#/components/responses/AiError" }
         "401": { $ref: "#/components/responses/AiSignIn" }
         "403": { $ref: "#/components/responses/AiForbidden" }
-        "409": { $ref: "#/components/responses/AiError" }
   /api/ai/admin/models:
     get:
       tags: [ai-admin]
@@ -1845,17 +1876,48 @@ paths:
       parameters:
         - { name: refresh, in: query, required: false, schema: { type: integer, enum: [0, 1] } }
       responses:
-        "200": { description: "The model lists" }
+        "200":
+          description: The model lists
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [connections]
+                properties:
+                  connections:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, provider, status, enabled, listed, error, models]
+                      properties:
+                        id: { type: integer }
+                        name: { type: string }
+                        provider: { type: string, enum: [openai, anthropic, gateway] }
+                        status: { type: string }
+                        enabled: { type: boolean }
+                        listed: { type: boolean, description: "false = the provider lists no models: enter one by hand" }
+                        error: { type: string, nullable: true, description: "An ai.* code" }
+                        models:
+                          type: array
+                          items:
+                            type: object
+                            required: [id, context, poolId, status]
+                            properties:
+                              id: { type: string }
+                              context: { type: integer, nullable: true }
+                              poolId: { type: integer, nullable: true }
+                              status: { type: string, nullable: true }
         "401": { $ref: "#/components/responses/AiSignIn" }
         "403": { $ref: "#/components/responses/AiForbidden" }
   /api/ai/admin/enable:
     post:
       tags: [ai-admin]
-      summary: "(v0.8) Switch the AI+ feature on (after a passed test of the current settings) or off (stops every running answer)"
+      summary: "(v0.8) Switch the AI+ feature on (it needs a usable model) or off (stops every running answer)"
       x-access: AiAdmin
       description: |
         (Round 2) The AI+ feature switch of the whole installation. ai-service reports the new state to the backend before it
-        answers, so `aiAvailable` follows at once.
+        answers, so `aiAvailable` follows at once. (v1.3) `default` is required while the default slot is empty (422
+        `ai.modelMissing`) and is tested like /api/ai/admin/models/pick; when the test fails, `ok` and `enabled` are false.
       requestBody:
         required: true
         content:
@@ -1866,20 +1928,31 @@ paths:
               additionalProperties: false
               properties:
                 enabled: { type: boolean }
+                default: { nullable: true, allOf: [{ $ref: "#/components/schemas/AiModelRef" }], description: "(v1.3) The model for the default slot" }
       responses:
         "200":
-          description: The settings after the change
+          description: The result, with the settings after the change
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/AiSettings" }
+              schema:
+                type: object
+                required: [ok, code, httpStatus, latencyMs, enabled, settings]
+                properties:
+                  ok: { type: boolean }
+                  code: { type: string, nullable: true, description: "An ai.up.* code when the test failed" }
+                  httpStatus: { type: integer, nullable: true }
+                  latencyMs: { type: integer, nullable: true }
+                  enabled: { type: boolean, description: "AI is on now (`effective` of the settings)" }
+                  settings: { $ref: "#/components/schemas/AiSettings" }
         "400": { $ref: "#/components/responses/AiError" }
         "401": { $ref: "#/components/responses/AiSignIn" }
         "403": { $ref: "#/components/responses/AiForbidden" }
         "409":
-          description: "`ai.notVerified` (no passed test of the current settings) or `ai.keyProblem`"
+          description: "`ai.notVerified` (no slot has a usable model), `ai.connectionOff`, `ai.busy` or `ai.keyProblem`"
           content:
             application/json:
               schema: { $ref: "#/components/schemas/AiError" }
+        "422": { $ref: "#/components/responses/AiError" }
   /api/ai/admin/suspend:
     post:
       tags: [ai-admin]
@@ -2015,6 +2088,7 @@ paths:
       parameters:
         - { name: user, in: query, required: true, schema: { type: integer, minimum: 1 } }
         - { name: id, in: query, required: true, schema: { type: integer, minimum: 1 } }
+        - { name: at, in: query, required: false, description: "(v1.3) A message of the chat: shows the branch of that version without changing the chat", schema: { type: integer, minimum: 1 } }
       responses:
         "200":
           description: OK
@@ -2032,7 +2106,8 @@ paths:
       summary: "(v0.8) Delete one chat, all chats or all memories of a user (audited)"
       x-access: AiAdmin
       description: |
-        `what: chat` needs `chatId`; `chats` and `memories` must not have one (400). A running answer in the cleared chat(s) is
+        `what: chat` needs `chatId`; `chats` and `memories` must not have one (400). (v1.3) `{"what": "shared"}` alone deletes the
+        shared hints and analyses. A running answer in the cleared chat(s) is
         stopped first. The audit line is written in the same transaction as the delete and delivered to the System log until the
         backend takes it.
       requestBody:
@@ -2041,12 +2116,12 @@ paths:
           application/json:
             schema:
               type: object
-              required: [userId, what]
+              required: [what]
               additionalProperties: false
               properties:
-                userId: { type: integer, minimum: 1 }
-                what: { type: string, enum: [chat, chats, memories] }
-                chatId: { type: integer, minimum: 1 }
+                userId: { type: integer, minimum: 1, description: "Required for every `what` but `shared`, which must not have it" }
+                what: { type: string, enum: [chat, chats, memories, shared] }
+                chatId: { type: integer, minimum: 1, description: "Required for `chat`, not allowed otherwise" }
       responses:
         "200": { $ref: "#/components/responses/AiDeleted" }
         "400": { $ref: "#/components/responses/AiError" }
@@ -2071,7 +2146,7 @@ paths:
       summary: "(v0.8) Change any of the safety limits (all or nothing; applies at once, never switches AI off)"
       x-access: AiAdmin
       description: |
-        A value out of range or not an integer: 400 `ai.limitRange` with `field`; an unknown key (also `messageChars`, v1.0): 400 `ai.badRequest`; call caps out of order: 400 `ai.limitOrder` with `field`; nothing
+        A value out of range or not an integer: 400 `ai.limitRange` with `field`; an unknown key (also `messageChars`, v1.0): 400 `ai.badRequest`; call caps out of order: 400 `ai.limitOrder` with `field`; the questions per generation (single plus multiple choice) not 1 to 100: 400 `ai.genCount` with `field`; nothing
         is saved then. Lowering a limit never deletes or shortens existing data. Logged as
         `AI limits changed by admin "<name>": chatsPerUser 1000 -> 2000`.
       requestBody:
@@ -2089,7 +2164,6 @@ paths:
         "401": { $ref: "#/components/responses/AiSignIn" }
         "403": { $ref: "#/components/responses/AiForbidden" }
 
-  # ---------------------------------------------------------------- (v0.8) internal routes, NOT reachable through Nginx
   /api/ai/gen/start:
     post:
       tags: [ai]
@@ -2098,61 +2172,188 @@ paths:
         One job per user (409 `ai.gen.busy`, `job` may be null). The daily quota counts one generation per job
         (429 `ai.gen.quota`). An AI-generated bank is never a source (422 `ai.gen.aiSource`). Section 5.7 of api.md.
         (v3.4) `source` `scope` and `wrong` take an optional `categoryId` (administrators only) for the new bank; not a positive
-        integer, from a non-administrator, or with `source` `bank` → 400 `ai.badRequest`.
+        integer, from a non-administrator, or with `source` `bank` → 400 `ai.badRequest`. (v3.8) While `genUnlimited` is 0 and the
+        allowed calls cannot give half of the questions: 409 `ai.gen.callCap` (`need`, `limit`); nothing is started or charged.
       x-access: AiUser
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              additionalProperties: true
-              properties:
-                categoryId: { type: integer, nullable: true, description: "(v3.4) Administrators only: the category of the new bank; missing or null = uncategorised" }
+              oneOf:
+                - type: object
+                  required: [source, bankId]
+                  additionalProperties: false
+                  properties:
+                    source: { type: string, enum: [bank] }
+                    bankId: { type: integer, minimum: 1 }
+                - type: object
+                  required: [source, sheets, name]
+                  additionalProperties: false
+                  properties:
+                    source: { type: string, enum: [scope, wrong] }
+                    sheets:
+                      type: array
+                      minItems: 1
+                      maxItems: 200
+                      items:
+                        type: object
+                        required: [bank, sheet]
+                        additionalProperties: false
+                        properties:
+                          bank: { type: integer, minimum: 1 }
+                          sheet: { type: string, minLength: 1, maxLength: 80 }
+                    name: { type: string, description: "The name of the new bank" }
+                    categoryId: { type: integer, nullable: true, description: "(v3.4) Administrators only: the category of the new bank; missing or null = uncategorised" }
       responses:
-        "200": { description: "OK, the job" }
+        "202": { $ref: "#/components/responses/AiJobStarted" }
+        "400": { $ref: "#/components/responses/AiError" }
         "401": { $ref: "#/components/responses/AiSignIn" }
         "403": { $ref: "#/components/responses/AiForbidden" }
-        "409": { description: "ai.gen.busy: another job of this user runs" }
-        "429": { description: "ai.gen.quota: the daily generation quota is used" }
+        "404": { $ref: "#/components/responses/AiError" }
+        "409":
+          description: "`ai.gen.busy` (another job of this user, `job`), `ai.gen.tooBig` (`tokens`, `chunks`, `limit`), (v3.8) `ai.gen.callCap` (`need`, `limit`)"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AiError" }
+        "422":
+          description: "`ai.gen.aiSource`, `ai.gen.tooFew` (`have`, `need`, `what`)"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AiError" }
+        "429": { $ref: "#/components/responses/AiGenQuota" }
+        "503": { $ref: "#/components/responses/AiBackendDown" }
   /api/ai/gen/job:
     get:
       tags: [ai]
-      summary: "(v1.1) The job: state, made / goal, progress and, on failure, the reason code and rejection counts"
-      x-access: AiUser
+      summary: "(v1.1) One of your jobs: state, made / goal, progress and, on failure, the reason code"
+      x-access: AiSigned
       description: |
         (v1.9) Every job object (this route, `/api/ai/admin/gen` and the import answers) has `"waiting": bool`: true only while the
         job is queued or running AND waiting for the provider's quota (pacing or a 429 delay). A provider's daily quota stops the
-        job with the job error `ai.gen.providerDaily` (not charged).
+        job with the job error `ai.gen.providerDaily` (not charged); (v3.8) a generation with at least half of its questions is
+        saved instead and says why it ended early in `stop`.
         (v3.5) In the phase `saving` an unanswered save is tried again for up to 2 minutes before the job fails with
         `ai.gen.save`. A job that was saving when ai-service stopped is looked up at the next start for up to 10 minutes: it
         ends as done, with the real number of questions in `made`, or as `ai.gen.interrupted` (not charged).
+      parameters:
+        - { name: id, in: query, required: true, schema: { type: integer, minimum: 1 } }
+        - { name: after, in: query, required: false, description: "(v1.3) Also return the questions written so far with a number above this one (at most 20)", schema: { type: integer, minimum: 0 } }
+        - { name: lang, in: query, required: false, description: "The language of these questions", schema: { type: string, enum: [en, zh, ja], default: en } }
       responses:
-        "200": { description: OK }
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [job]
+                properties:
+                  job:
+                    allOf:
+                      - { $ref: "#/components/schemas/AiJob" }
+                      - type: object
+                        properties:
+                          chunks: { type: integer, description: "Only with `after`: the parts the source was split into" }
+                          prefixTokens: { type: integer, description: "Only with `after`" }
+                  items:
+                    type: array
+                    description: "Only with `after`, like the two keys behind it"
+                    items:
+                      type: object
+                      required: ["no", kind, stem, options, explanation]
+                      properties:
+                        "no": { type: integer }
+                        kind: { type: string, enum: [single, multi] }
+                        stem: { type: string }
+                        options: { type: array, items: { type: object, required: [text, correct], properties: { text: { type: string }, correct: { type: boolean } } } }
+                        explanation: { type: string }
+                  last: { type: integer, description: "The highest number sent, the next `after`" }
+                  gone: { type: array, items: { type: integer }, description: "Numbers of questions that were dropped" }
+        "400": { $ref: "#/components/responses/AiError" }
         "401": { $ref: "#/components/responses/AiSignIn" }
+        "404": { $ref: "#/components/responses/AiError" }
   /api/ai/gen/cancel:
     post:
       tags: [ai]
       summary: "(v1.1) Cancel a queued or running job of the user"
-      x-access: AiUser
+      x-access: AiSigned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              additionalProperties: false
+              properties:
+                id: { type: integer, minimum: 1 }
+                keep: { type: boolean, default: false, description: "File import that is writing: save the finished questions as a partial bank" }
+                decline: { type: boolean, default: false, description: "(v3.8) Do not import: cancel only while the job waits for its confirmation, else 409 `ai.import.notWaiting` and the job goes on" }
       responses:
-        "200": { description: OK }
+        "200": { $ref: "#/components/responses/AiJobAnswer" }
+        "400": { $ref: "#/components/responses/AiError" }
         "401": { $ref: "#/components/responses/AiSignIn" }
+        "404": { $ref: "#/components/responses/AiError" }
+        "409":
+          description: "`ai.gen.tooLate` (over or already saving) or (v3.8) `ai.import.notWaiting`, both with `job`"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AiError" }
   /api/ai/gen/dismiss:
     post:
       tags: [ai]
       summary: "(v1.1) Hide a finished job's card"
-      x-access: AiUser
+      x-access: AiSigned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              additionalProperties: false
+              properties:
+                id: { type: integer, minimum: 1 }
       responses:
-        "200": { description: OK }
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Ok" }
+        "400": { $ref: "#/components/responses/AiError" }
         "401": { $ref: "#/components/responses/AiSignIn" }
+        "404": { $ref: "#/components/responses/AiError" }
+        "409": { $ref: "#/components/responses/AiError" }
   /api/ai/admin/gen:
     get:
       tags: [ai-admin]
       summary: "(v1.1) Recent generation and import jobs of every user (limit 1 to 200, default 50)"
       x-access: AiAdmin
+      parameters:
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
       responses:
-        "200": { description: OK }
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jobs]
+                properties:
+                  jobs:
+                    type: array
+                    items:
+                      allOf:
+                        - { $ref: "#/components/schemas/AiJob" }
+                        - type: object
+                          required: [userId, username, tokensIn, tokensOut]
+                          properties:
+                            userId: { type: integer }
+                            username: { type: string, nullable: true }
+                            tokensIn: { type: integer }
+                            tokensOut: { type: integer }
+        "400": { $ref: "#/components/responses/AiError" }
         "401": { $ref: "#/components/responses/AiSignIn" }
         "403": { $ref: "#/components/responses/AiForbidden" }
   /api/ai/admin/free:
@@ -2216,14 +2417,20 @@ paths:
         {code, status, message}, "ms"}` with `code` one of `timeout`, `unreachable`, `redirect`, `httpStatus`, `notJson`,
         `tooLarge`, `providerFail`, `noFields`, `keyProblem`, `rateLimited`, `notConfigured`, `refused`. `status` only for
         `httpStatus`; `message` only for `providerFail` (control characters removed, at most 120 characters, the key replaced by
-        `***`). 400 `ai.geo.badUrl` / `badHeader` / `badKey` / `keyRequired` / `badMapping` with `field`; 409 `ai.geo.busy`.
-        Counts towards the 30 lookups a minute, never towards AI request caps or usage. Event `ai.geo.test`.
+        `***`). (v3.8) `status` also for a `rateLimited` that the provider answered itself (429). 400 `ai.geo.badUrl` / `badHeader` / `badKey` / `keyRequired` / `badMapping` with `field`; 409 `ai.geo.busy`.
+        (v3.8) Test and save have 5 lookups a minute of their own; they never count towards AI request caps or usage. Event
+        `ai.geo.test`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AiGeoDraft" }
       responses:
         "200": { description: "The test result (ok true or false)" }
         "400": { description: "ai.geo.* validation error with `field`" }
         "401": { $ref: "#/components/responses/AiSignIn" }
         "403": { $ref: "#/components/responses/AiForbidden" }
-        "409": { description: "ai.geo.busy" }
+        "409": { description: "ai.geo.busy; saving a key also ai.geo.keyProblem (the service has no encryption key)" }
   /api/ai/admin/geo/save:
     post:
       tags: [ai-admin]
@@ -2232,12 +2439,17 @@ paths:
       description: |
         Same body and validation as /api/ai/admin/geo/test. 200 `{"ok": true, "settings", "place", "ms"}` after a pass, or
         `{"ok": false, "failure", "ms"}` with nothing stored. Event `ai.geo.save`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AiGeoDraft" }
       responses:
         "200": { description: "Saved (ok true) or not saved (ok false)" }
         "400": { description: "ai.geo.* validation error with `field`" }
         "401": { $ref: "#/components/responses/AiSignIn" }
         "403": { $ref: "#/components/responses/AiForbidden" }
-        "409": { description: "ai.geo.busy" }
+        "409": { description: "ai.geo.busy; saving a key also ai.geo.keyProblem (the service has no encryption key)" }
   /api/ai/admin/geo/enable:
     post:
       tags: [ai-admin]
@@ -2247,6 +2459,11 @@ paths:
         Body `{}`. Needs saved settings (409 `ai.geo.testFirst`) with a readable key (409 `ai.geo.keyProblem`); sets the backend
         source over the internal link: `{"source": "api"}`; 503 `ai.geo.linkDown` when the backend cannot be reached.
         Event `ai.geo.enable`.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false }
       responses:
         "200": { description: "`{source: api}`" }
         "401": { $ref: "#/components/responses/AiSignIn" }
@@ -2261,6 +2478,11 @@ paths:
       description: |
         Body `{}`. First sets the source to `cloudflare` (503 `ai.geo.linkDown`: nothing is deleted), then deletes the row.
         Answer `{"settings": null, "source": "cloudflare"}`. Event `ai.geo.delete`.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false }
       responses:
         "200": { description: OK }
         "401": { $ref: "#/components/responses/AiSignIn" }
@@ -2274,20 +2496,28 @@ paths:
         The body is the file itself, `Content-Type: application/octet-stream`; any other type is 415 `ai.badRequest`.
         The answer is the job with its preview. Nothing is saved before /api/ai/import/confirm. While the file is recognised the
         job's `read` is `{done, total}` (parts read of all parts; `{0, 0}` until counted). A failure `ai.import.tooMuchText`
-        carries `errorArg`, the most characters a questions file may have. Section 5.7 of api.md.
+        carries `errorArg`, the most characters a questions file may have. (v3.8) Questions longer than 3000 characters are left out
+        and listed in `tooLong`. Section 5.7 of api.md.
       x-access: AiUser
+      parameters:
+        - { name: X-Filename, in: header, required: true, description: "URL-encoded, 1 to 200 characters", schema: { type: string } }
+        - { name: X-Ui-Lang, in: header, required: false, description: "Helps with old text encodings", schema: { type: string, enum: [en, zh, ja] } }
       requestBody:
         required: true
         content:
           application/octet-stream:
             schema: { type: string, format: binary }
       responses:
-        "200": { description: "OK, the job with the preview" }
+        "202": { $ref: "#/components/responses/AiJobStarted" }
+        "400": { $ref: "#/components/responses/AiError" }
         "401": { $ref: "#/components/responses/AiSignIn" }
         "403": { $ref: "#/components/responses/AiForbidden" }
-        "413": { description: "The file is over the size limit of the AI settings" }
-        "415": { description: "ai.badRequest: Content-Type is not application/octet-stream" }
-        "429": { description: "The per-user request limits or the daily quota" }
+        "409": { $ref: "#/components/responses/AiError" }
+        "411": { description: "ai.badRequest: no Content-Length" }
+        "413": { description: "ai.import.tooLarge (`maxMb`): the file is over the size limit of the AI settings" }
+        "415": { description: "ai.badRequest: Content-Type is not application/octet-stream; ai.import.type, ai.import.legacy or ai.import.image (`ext`): this kind of file is not supported" }
+        "429": { $ref: "#/components/responses/AiGenQuota" }
+        "503": { $ref: "#/components/responses/AiBackendDown" }
   /api/ai/import/confirm:
     post:
       tags: [ai]
@@ -2299,6 +2529,7 @@ paths:
         when it was removed while the job waited). Declining or letting the preview expire costs nothing.
         (v3.4) Optional `categoryId` (administrators only): the new bank goes into that category; not a positive integer, or
         from a non-administrator → 400 `ai.badRequest` (the job keeps waiting).
+        (v3.8) A confirm that comes too late (409 `ai.import.notWaiting`) changes neither the name nor the category of the job.
       x-access: AiUser
       requestBody:
         required: true
@@ -2313,9 +2544,18 @@ paths:
                 name: { type: string }
                 categoryId: { type: integer, nullable: true, description: "(v3.4) Administrators only: the category of the new bank; missing or null = uncategorised" }
       responses:
-        "200": { description: OK }
+        "200": { $ref: "#/components/responses/AiJobStarted" }
+        "400": { $ref: "#/components/responses/AiError" }
         "401": { $ref: "#/components/responses/AiSignIn" }
-        "403": { description: "ai.gen.forbidden or ai.featureOff" }
+        "403": { $ref: "#/components/responses/AiForbidden" }
+        "404": { $ref: "#/components/responses/AiError" }
+        "409":
+          description: "`ai.import.notWaiting` (with `job`) or `ai.import.nameTaken`"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AiError" }
+        "429": { $ref: "#/components/responses/AiGenQuota" }
+        "503": { $ref: "#/components/responses/AiBackendDown" }
   /api/banks/sheets/delete:
     post:
       tags: [banks]
@@ -2325,12 +2565,42 @@ paths:
         left out = false). 404 `MSG_BANK_NOT_FOUND` for a missing,
         not manageable or unknown sheet; 400 `MSG_SHEETS_ALL` when every sheet is named; 400 `MSG_AI_BANK_SHEETS` for an
         AI bank. Answers like /api/banks/delete; (v3.5) `slim: true` leaves `bank` out here too.
+        (v3.8) Without `withRecords` the statistics stay too (before: always deleted for everyone). With it, the statistics and
+        record details of the deleted questions go (a bank manager: only their own), and records that keep other questions get
+        `total`, `correct` and `percent` worked out again.
       x-access: BankManager
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, sheets]
+              additionalProperties: false
+              properties:
+                id: { type: integer }
+                sheets: { type: array, minItems: 1, maxItems: 200, uniqueItems: true, items: { type: string } }
+                withRecords: { type: boolean, default: false }
+                slim: { type: boolean, default: false, description: "(v3.5) true = no `bank` in the answer" }
       responses:
-        "200": { description: OK }
-        "400": { description: "MSG_SHEETS_ALL or MSG_AI_BANK_SHEETS" }
-        "404": { description: "MSG_BANK_NOT_FOUND" }
+        "200":
+          description: The banks, the questions and the study records after the deletion, as the caller sees them
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [banks, progress]
+                properties:
+                  banks: { type: array, items: { $ref: "#/components/schemas/BankSummary" } }
+                  bank: { allOf: [{ $ref: "#/components/schemas/Bank" }], description: "Always there unless `slim` is true" }
+                  progress: { $ref: "#/components/schemas/Progress" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/BankNotFound" }
+        "415": { $ref: "#/components/responses/BadContentType" }
 
+  # ---------------------------------------------------------------- (v0.8) internal routes, NOT reachable through Nginx
   /internal/ai/auth:
     get:
       tags: [internal]
@@ -2344,7 +2614,7 @@ paths:
         exactly one plain `xexam_session` cookie; it is never refreshed. 204 with the identity statement in
         `X-Xexam-Identity`: `base64url(payload) + "." + base64url(HMAC-SHA-256(internal token, "xexam-identity-v1." +
         base64url(payload)))`, payload `{"v":1,"id","stamp","username","role","aiAllowed","sid","exp"}` (compact JSON, this
-        order; `exp` = now + 60). Nginx has no location for /internal/: from outside this path is 404.
+        order; `exp` = now + 60; (v3.8) /api/ai/import/upload accepts it up to 900 s after `exp`). Nginx has no location for /internal/: from outside this path is 404.
       parameters:
         - { name: X-Original-Host, in: header, required: false, schema: { type: string } }
         - { name: X-Original-Origin, in: header, required: false, schema: { type: string } }
@@ -2362,7 +2632,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/AiError" }
         "403":
-          description: "`X-Xexam-Deny: password` (`auth.password`) or `guard` (`auth.guard`, the guard's own message)"
+          description: "`X-Xexam-Deny: password` (`auth.password`), (v2.6) `name` (`auth.name`) or `guard` (`auth.guard`, the guard's own message)"
           content:
             application/json:
               schema: { $ref: "#/components/schemas/AiError" }
@@ -2446,7 +2716,7 @@ paths:
       security: [{ internalToken: [] }]
       description: |
         At most 50 lines; a message over 2000 characters is cut (ending with …); control characters are removed. One invalid
-        line refuses the whole batch (400). Body up to about 590 KiB (the other token routes: 64 KiB).
+        line refuses the whole batch (400). Body up to about 590 KiB (/internal/ai/activity about 745 KiB, /internal/ai/gen/create 10 MiB, the other token routes 64 KiB).
       requestBody:
         required: true
         content:
@@ -2484,7 +2754,7 @@ paths:
       description: |
         How the backend knows whether AI+ is available; the backend never calls ai-service. ai-service reports when it starts,
         at once after an administrator enables / disables the AI+ feature or pauses / resumes a user, every 25 s, 5 s after a
-        failed report, and once with `stopping: true` when it shuts down. The backend keeps only the last report, in memory:
+        failed report, (v3.8) at once when the connection to the backend breaks, and once with `stopping: true` when it shuts down. The backend keeps only the last report, in memory:
         ai-service is **connected** while that report is younger than 60 s and is not a stopping report, and AI+ is **available**
         while it is connected and `enabled`. All four keys are required, no others are allowed. A good report writes no log line.
         ai-service's own log shows the link: `AI link: connected to the main service` once per connection (at the first accepted
@@ -2560,8 +2830,8 @@ paths:
         string or null) or `{"id", "ok": false, "code": "<failure code>"}`. An unknown or expired id is ignored (still 200); a bad
         shape or an unknown code is 400 for the whole batch. The backend cleans the place (control characters removed, 64
         characters), caches it for 24 hours (a failure for 15 minutes; `rateLimited` and `notConfigured` are not cached) and,
-        only while the source is `api` and the eye is open, writes it to the sign-in row, the last-activity place and the activity
-        rows of that address that still have no place. A result after Clear records or after the eye closed changes nothing.
+        only while the source is `api` and the eye is open, writes it to every record of that address that still has no place (users,
+        devices and, v3.8, activity rows of any age). A result after Clear records or after the eye closed changes nothing.
       requestBody:
         required: true
         content:
@@ -2837,7 +3107,11 @@ paths:
               properties:
                 enabled: { type: boolean }
       responses:
-        "200": { description: "The users answer, with `signinInfo`" }
+        "200":
+          description: "The users answer, as GET /api/users"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserList" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -2859,7 +3133,11 @@ paths:
             schema:
               type: object
       responses:
-        "200": { description: "The users answer, with `signinInfo`" }
+        "200":
+          description: "The users answer, as GET /api/users"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserList" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -2884,7 +3162,11 @@ paths:
               properties:
                 source: { type: string, enum: [cloudflare] }
       responses:
-        "200": { description: "The users answer, with `geoSource`" }
+        "200":
+          description: "The users answer, as GET /api/users"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserList" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -2897,7 +3179,7 @@ paths:
         Entries newest first, keyset paging: `next` is passed as `before`, `newest` as `after`. `ip` and `location` are null while the
         sign-in info eye is closed (hidden, not deleted). `location.country` is a two-letter code, or the country name (up to 64
         characters) when the location lookup gives no code. Not logged and does not keep a session alive. `page.view` rows only with `group=visit` or
-        `action=page.view`.
+        `action=page.view`. `facets` only with `facets=1`. (v3.8) Refused sign-ins: at most the newest 100,000 are kept.
       parameters:
         - { name: before, in: query, schema: { type: integer } }
         - { name: after, in: query, schema: { type: integer } }
@@ -2908,7 +3190,19 @@ paths:
         - { name: result, in: query, schema: { type: string, enum: [ok, fail] } }
         - { name: facets, in: query, schema: { type: integer, enum: [0, 1] } }
       responses:
-        "200": { description: "`{entries: [{id, time, lastTime, count, actor, userId, username, role, deleted, action, object, detail, result, reason, ip, location, ua, source}], next, newest, facets, settings}`" }
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entries, next, newest, settings]
+                properties:
+                  entries: { type: array, items: { $ref: "#/components/schemas/ActivityEntry" } }
+                  next: { type: integer, nullable: true, description: "The `before` of the next page; null = no more" }
+                  newest: { type: integer, nullable: true, description: "The `after` of the next poll" }
+                  facets: { type: object, description: "Only with facets=1", properties: { users: { type: array, items: { type: object, properties: { id: { type: integer }, username: { type: string }, deleted: { type: boolean } } } } } }
+                  settings: { $ref: "#/components/schemas/ActivitySettings" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -2918,7 +3212,11 @@ paths:
       summary: "(v1.3) The activity log settings (administrators)"
       x-access: Admin
       responses:
-        "200": { description: "`{retentionDays: 90, userVisits: false, signinInfo: true}`" }
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ActivitySettings" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
     post:
@@ -2936,7 +3234,11 @@ paths:
                 retentionDays: { type: integer, minimum: 7, maximum: 3650 }
                 userVisits: { type: boolean }
       responses:
-        "200": { description: "The settings object" }
+        "200":
+          description: The settings after the change
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ActivitySettings" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -2959,7 +3261,11 @@ paths:
               properties:
                 page: { type: string, enum: [home, study, banks, users, logs, records, record, wrong, settings, profile, about, quiz, result, ai, aiSettings], description: "(v2.6) profile added" }
       responses:
-        "200": { description: "`{\"ok\": true}`" }
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Ok" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
   /api/ai/regenerate:
@@ -2968,7 +3274,7 @@ paths:
       summary: "(v1.3) Write a new version of an answer, as an event stream"
       x-access: AiUser
       description: |
-        The target is an assistant message of the shown branch whose parent is a chat question (409 `ai.notRetryable` otherwise; 409 `ai.branchMoved` when it is not on the shown branch). A failed answer with no text is reset in place (`start.retry`). One AI request. Events as for /api/ai/send; `start` also has `mode`, `parentId`, `versions`, `connection` (administrators) and `modelFallback`.
+        The target is an assistant message of the shown branch whose parent is a chat question (409 `ai.notRetryable` otherwise; 409 `ai.branchMoved` when it is not on the shown branch). A failed answer with no text is written again in place (`start.retry`), (v3.8) but only when it is the last message of the branch; otherwise a new version is made, which needs one more message row (409 `ai.messageLimit`). One AI request. Events as for /api/ai/send.
       requestBody:
         required: true
         content:
@@ -2976,11 +3282,12 @@ paths:
             schema:
               type: object
               required: [chatId, messageId]
+              additionalProperties: false
               properties:
                 chatId: { type: integer, minimum: 1 }
                 messageId: { type: integer, minimum: 1 }
                 lang: { type: string, enum: [en, zh, ja, zh-CN] }
-                model: { type: object, nullable: true, description: "ModelRef `{connectionId, model}`; administrators in free mode only" }
+                model: { nullable: true, allOf: [{ $ref: "#/components/schemas/AiModelRef" }], description: "(v1.3) Administrators in free mode only; null = the default model (403 `ai.notAllowed` from another user, 400 `ai.badModel` outside free mode)" }
                 effort:
                   type: string
                   nullable: true
@@ -2991,7 +3298,13 @@ paths:
         "400": { $ref: "#/components/responses/AiError" }
         "401": { $ref: "#/components/responses/AiSignIn" }
         "403": { $ref: "#/components/responses/AiForbidden" }
+        "404": { $ref: "#/components/responses/AiNotFound" }
         "409": { $ref: "#/components/responses/AiError" }
+        "413": { $ref: "#/components/responses/AiError" }
+        "415": { $ref: "#/components/responses/AiError" }
+        "429": { $ref: "#/components/responses/AiCallLimit" }
+        "502": { $ref: "#/components/responses/AiUnavailable" }
+        "503": { $ref: "#/components/responses/AiBackendDown" }
   /api/ai/edit:
     post:
       tags: [ai]
@@ -3006,12 +3319,13 @@ paths:
             schema:
               type: object
               required: [chatId, messageId, text]
+              additionalProperties: false
               properties:
                 chatId: { type: integer, minimum: 1 }
                 messageId: { type: integer, minimum: 1 }
                 text: { type: string }
                 lang: { type: string, enum: [en, zh, ja, zh-CN] }
-                model: { type: object, nullable: true, description: "ModelRef `{connectionId, model}`; administrators in free mode only" }
+                model: { nullable: true, allOf: [{ $ref: "#/components/schemas/AiModelRef" }], description: "(v1.3) Administrators in free mode only; null = the default model (403 `ai.notAllowed` from another user, 400 `ai.badModel` outside free mode)" }
                 effort:
                   type: string
                   nullable: true
@@ -3022,12 +3336,18 @@ paths:
         "400": { $ref: "#/components/responses/AiError" }
         "401": { $ref: "#/components/responses/AiSignIn" }
         "403": { $ref: "#/components/responses/AiForbidden" }
+        "404": { $ref: "#/components/responses/AiNotFound" }
         "409": { $ref: "#/components/responses/AiError" }
+        "413": { $ref: "#/components/responses/AiError" }
+        "415": { $ref: "#/components/responses/AiError" }
+        "429": { $ref: "#/components/responses/AiCallLimit" }
+        "502": { $ref: "#/components/responses/AiUnavailable" }
+        "503": { $ref: "#/components/responses/AiBackendDown" }
   /api/ai/branch:
     post:
       tags: [ai]
       summary: "(v1.3) Show the branch of another version"
-      x-access: AiUser
+      x-access: AiSigned
       description: |
         Moves the chat's leaf to the end of the line of that version. No AI call, no request count, `updated_at` unchanged; allowed in read-only mode; 409 `ai.busy` while an answer is being written. Answers the chat as GET /api/ai/chat does.
       requestBody:
@@ -3037,14 +3357,19 @@ paths:
             schema:
               type: object
               required: [chatId, messageId]
+              additionalProperties: false
               properties:
                 chatId: { type: integer, minimum: 1 }
                 messageId: { type: integer, minimum: 1 }
       responses:
-        "200": { description: "The chat with the path of the new branch" }
+        "200":
+          description: The chat with the path of the new branch
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AiChat" }
         "400": { $ref: "#/components/responses/AiError" }
         "401": { $ref: "#/components/responses/AiSignIn" }
-        "403": { $ref: "#/components/responses/AiForbidden" }
+        "404": { $ref: "#/components/responses/AiNotFound" }
         "409": { $ref: "#/components/responses/AiError" }
   /api/ai/chat/model:
     post:
@@ -3062,15 +3387,25 @@ paths:
             schema:
               type: object
               required: [chatId, model]
+              additionalProperties: false
               properties:
                 chatId: { type: integer, minimum: 1 }
-                model: { type: object, nullable: true, description: "ModelRef or null" }
+                model: { nullable: true, allOf: [{ $ref: "#/components/schemas/AiModelRef" }], description: "null = the default model" }
                 effort: { type: string, nullable: true, maxLength: 32, description: "(v2.1) Level of the chat; absent = keep, null = clear (follow the Chat row of AI settings), \"default\" (v2.2) = send no strength parameter" }
       responses:
-        "200": { description: "`{\"chat\": …}`" }
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [chat]
+                properties:
+                  chat: { $ref: "#/components/schemas/AiChatSummary" }
         "400": { $ref: "#/components/responses/AiError" }
         "401": { $ref: "#/components/responses/AiSignIn" }
         "403": { $ref: "#/components/responses/AiForbidden" }
+        "404": { $ref: "#/components/responses/AiNotFound" }
         "409": { $ref: "#/components/responses/AiError" }
   /api/ai/admin/connections/save:
     post:
@@ -3085,13 +3420,14 @@ paths:
           application/json:
             schema:
               type: object
-              required: [name, provider, baseUrl]
+              required: [name, provider]
+              additionalProperties: false
               properties:
-                id: { type: integer }
-                rev: { type: integer }
+                id: { type: integer, minimum: 1, description: "Together with `rev`: change this connection; without both: a new one" }
+                rev: { type: integer, minimum: 1 }
                 name: { type: string, minLength: 1, maxLength: 40 }
                 provider: { type: string, enum: [openai, anthropic, gateway] }
-                baseUrl: { type: string }
+                baseUrl: { type: string, nullable: true, description: "Absolute http(s) URL without user, query or #. Missing or empty: the saved one, or the provider's own address (a gateway needs one)" }
                 format: { type: string, enum: [openai, anthropic, responses], description: "responses = OpenAI Responses API (v1.8; gateway connections only, picked by hand, never inferred from the address; stored as format openai plus responses=1)" }
                 gatewayAuth: { type: string, enum: [bearer, x-api-key, cf-aig-authorization] }
                 apiKey: { type: string, nullable: true, description: "absent = keep, null = remove, string = set" }
@@ -3100,18 +3436,24 @@ paths:
                 confirmHost: { type: string, description: "The new host[:port], typed by the administrator; required for a key reuse" }
                 effortFamily: { type: string, enum: [anthropic, openai, google, responses], description: "(v2.1) Thinking-strength family of the connection. Absent or null: kept on a change, inferred on a create (provider or format anthropic = anthropic; format responses = responses; else google when more than half of the listed model ids contain gemini or gemma; else openai). Any other value: 400 `ai.badRequest`." }
       responses:
-        "200": { description: "OK; the answer carries the new `settings` object (GET /api/ai/admin/settings)" }
+        "200":
+          description: "Saved (`ok` true), or the test failed and nothing was saved (`ok` false)"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AiTestAnswer" }
         "400": { $ref: "#/components/responses/AiError" }
         "401": { $ref: "#/components/responses/AiSignIn" }
         "403": { $ref: "#/components/responses/AiForbidden" }
         "409": { $ref: "#/components/responses/AiError" }
+        "404": { $ref: "#/components/responses/AiNotFound" }
+        "422": { $ref: "#/components/responses/AiError" }
   /api/ai/admin/connections/test:
     post:
       tags: [ai-admin]
       summary: "(v1.3) Test a saved connection"
       x-access: AiAdmin
       description: |
-        The model list plus one call per in-use pool model; sets the connection `ok` or `broken` (configuration-type codes only). 90-second deadline; 409 `ai.busy` while another test of the same connection runs.
+        The model list plus one call per in-use pool model; sets the connection `ok` or `broken` (configuration-type codes only; in use, three calls in a row answered with HTTP 401 also mark it broken, v3.8 no longer with 403). 90-second deadline; 409 `ai.busy` while another test of the same connection runs.
       requestBody:
         required: true
         content:
@@ -3122,11 +3464,17 @@ paths:
               properties:
                 id: { type: integer }
       responses:
-        "200": { description: "OK; the answer carries the new `settings` object (GET /api/ai/admin/settings)" }
+        "200":
+          description: "The result of the test (`saved` is always false)"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AiTestAnswer" }
         "400": { $ref: "#/components/responses/AiError" }
         "401": { $ref: "#/components/responses/AiSignIn" }
         "403": { $ref: "#/components/responses/AiForbidden" }
         "409": { $ref: "#/components/responses/AiError" }
+        "404": { $ref: "#/components/responses/AiNotFound" }
+        "422": { $ref: "#/components/responses/AiError" }
   /api/ai/admin/connections/delete:
     post:
       tags: [ai-admin]
@@ -3141,16 +3489,22 @@ paths:
             schema:
               type: object
               required: [id]
+              additionalProperties: false
               properties:
-                id: { type: integer }
-                force: { type: boolean }
-                newDefault: { type: object, nullable: true }
+                id: { type: integer, minimum: 1 }
+                force: { type: boolean, default: false }
+                newDefault: { nullable: true, allOf: [{ $ref: "#/components/schemas/AiModelRef" }] }
       responses:
-        "200": { description: "OK; the answer carries the new `settings` object (GET /api/ai/admin/settings)" }
+        "200":
+          description: "Deleted"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AiSettingsAnswer" }
         "400": { $ref: "#/components/responses/AiError" }
         "401": { $ref: "#/components/responses/AiSignIn" }
         "403": { $ref: "#/components/responses/AiForbidden" }
         "409": { $ref: "#/components/responses/AiError" }
+        "404": { $ref: "#/components/responses/AiNotFound" }
   /api/ai/admin/connections/enabled:
     post:
       tags: [ai-admin]
@@ -3175,7 +3529,11 @@ paths:
                 id: { type: integer, minimum: 1 }
                 enabled: { type: boolean }
       responses:
-        "200": { description: "OK; the answer is `{settings}` (GET /api/ai/admin/settings; every connection has `enabled`)" }
+        "200":
+          description: "OK"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AiSettingsAnswer" }
         "400": { $ref: "#/components/responses/AiError" }
         "401": { $ref: "#/components/responses/AiSignIn" }
         "403": { $ref: "#/components/responses/AiForbidden" }
@@ -3194,10 +3552,15 @@ paths:
             schema:
               type: object
               required: [ids]
+              additionalProperties: false
               properties:
-                ids: { type: array, items: { type: integer } }
+                ids: { type: array, maxItems: 8, uniqueItems: true, items: { type: integer, minimum: 1 } }
       responses:
-        "200": { description: "OK; the answer carries the new `settings` object (GET /api/ai/admin/settings)" }
+        "200":
+          description: "OK"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AiSettingsAnswer" }
         "400": { $ref: "#/components/responses/AiError" }
         "401": { $ref: "#/components/responses/AiSignIn" }
         "403": { $ref: "#/components/responses/AiForbidden" }
@@ -3244,14 +3607,18 @@ paths:
                 slot: { type: string, enum: [default, chat, hint, explain, summary, assess, generate, import] }
                 level: { type: string, nullable: true, description: "A level of the slot connection's family, or null for Default (no strength parameter sent)" }
       responses:
-        "200": { description: "OK; the answer is `{settings}` (GET /api/ai/admin/settings)" }
+        "200":
+          description: "OK"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AiSettingsAnswer" }
         "400": { $ref: "#/components/responses/AiError" }
         "401": { $ref: "#/components/responses/AiSignIn" }
         "403": { $ref: "#/components/responses/AiForbidden" }
   /api/ai/admin/models/pick:
     post:
       tags: [ai-admin]
-      summary: "(v1.3) Assign a model to a slot (tested first unless it passed within 10 minutes)"
+      summary: "(v1.3) Assign a model to a slot (tested first unless it passed within 10 minutes and, v3.8, not before the last test of its connection)"
       x-access: AiAdmin
       description: |
         `{slot, connectionId, model, manual}` or `{slot, clear: true}` (the default slot cannot be cleared: 400). (v1.9) `slot` is one of the seven names (v2.6: eight, with `assess`; `study` is a 400); a connection that is off is a 409 `ai.connectionOff` (also for the default pick of `/api/ai/admin/enable`). A failed test changes no slot and answers `{"ok": false, "code", …}`. Never switches AI+ off.
@@ -3262,6 +3629,7 @@ paths:
             schema:
               type: object
               required: [slot]
+              additionalProperties: false
               properties:
                 slot: { type: string, enum: [default, chat, hint, explain, summary, assess, generate, import] }
                 connectionId: { type: integer }
@@ -3269,11 +3637,16 @@ paths:
                 manual: { type: boolean }
                 clear: { type: boolean }
       responses:
-        "200": { description: "OK; the answer carries the new `settings` object (GET /api/ai/admin/settings)" }
+        "200":
+          description: "Assigned (`ok` true), or the test failed and no slot was changed (`ok` false)"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AiPickAnswer" }
         "400": { $ref: "#/components/responses/AiError" }
         "401": { $ref: "#/components/responses/AiSignIn" }
         "403": { $ref: "#/components/responses/AiForbidden" }
         "409": { $ref: "#/components/responses/AiError" }
+        "422": { $ref: "#/components/responses/AiError" }
   /api/ai/admin/models/test:
     post:
       tags: [ai-admin]
@@ -3288,15 +3661,22 @@ paths:
             schema:
               type: object
               required: [connectionId, model]
+              additionalProperties: false
               properties:
                 connectionId: { type: integer }
                 model: { type: string }
       responses:
-        "200": { description: "OK; the answer carries the new `settings` object (GET /api/ai/admin/settings)" }
+        "200":
+          description: "The result of the test"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AiTestAnswer" }
         "400": { $ref: "#/components/responses/AiError" }
         "401": { $ref: "#/components/responses/AiSignIn" }
         "403": { $ref: "#/components/responses/AiForbidden" }
         "409": { $ref: "#/components/responses/AiError" }
+        "404": { $ref: "#/components/responses/AiNotFound" }
+        "422": { $ref: "#/components/responses/AiError" }
   /api/ai/admin/models/remove:
     post:
       tags: [ai-admin]
@@ -3311,14 +3691,20 @@ paths:
             schema:
               type: object
               required: [poolId]
+              additionalProperties: false
               properties:
                 poolId: { type: integer }
       responses:
-        "200": { description: "OK; the answer carries the new `settings` object (GET /api/ai/admin/settings)" }
+        "200":
+          description: "Removed"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AiSettingsAnswer" }
         "400": { $ref: "#/components/responses/AiError" }
         "401": { $ref: "#/components/responses/AiSignIn" }
         "403": { $ref: "#/components/responses/AiForbidden" }
         "409": { $ref: "#/components/responses/AiError" }
+        "404": { $ref: "#/components/responses/AiNotFound" }
   /api/ai/admin/feature-switches:
     post:
       tags: [ai-admin]
@@ -3335,6 +3721,7 @@ paths:
           application/json:
             schema:
               type: object
+              additionalProperties: false
               properties:
                 chat: { type: boolean }
                 hint: { type: boolean }
@@ -3344,7 +3731,11 @@ paths:
                 generate: { type: boolean }
                 import: { type: boolean }
       responses:
-        "200": { description: "OK; the answer carries the new `settings` object (GET /api/ai/admin/settings)" }
+        "200":
+          description: "The settings after the change"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AiSettings" }
         "400": { $ref: "#/components/responses/AiError" }
         "401": { $ref: "#/components/responses/AiSignIn" }
         "403": { $ref: "#/components/responses/AiForbidden" }
@@ -3355,6 +3746,7 @@ paths:
       x-internal: true
       summary: "(v1.3) The AI service sends the events of its administrator actions"
       x-access: InternalToken
+      security: [{ internalToken: [] }]
       description: |
         Up to 50 events `{id (32 hex), at, userId, stamp, username, action (^ai\\.[A-Za-z0-9.]{1,60}$), object, detail, result, reason, ip, ua}`.
         The whole batch is refused with 400 on the first bad event. Idempotent by `id`. The backend cleans and cuts the strings, stores
@@ -3379,12 +3771,13 @@ paths:
       x-internal: true
       summary: "(v1.3) The whole source of a generation, paged, in all three languages"
       x-access: InternalToken
+      security: [{ internalToken: [] }]
       description: |
         Same source selection and checks as /internal/ai/gen/source, without `lang`; read only. Every active single or multiple-choice
         question of the source (all wrong questions for `source: wrong`), in source order, never sampled: `{id, sheet, kind, stem, options,
         answer, explanation, diff}` with `stem`, `explanation` and each option as an object with the keys `en`, `zh`, `ja` (an absent
         language is an absent key; caps per language: stem 600, option 150, explanation 400) and `answer` = zero-based positions of the
-        correct options. Paged by `after` (offset) and `limit` (1 to 200, default 200); `next` is null on the last page; `banks`,
+        correct options; (v3.8) `pictures` `{n, alt?}` when the question itself has pictures (`alt` at most 200 characters). Paged by `after` (offset) and `limit` (1 to 200, default 200); `next` is null on the last page; `banks`,
         `strata` and `previous` only on the first page; about 4 MB per page; more than 20 000 questions: `reason` `tooMany`. Other
         refusals: `session`, `notFound`, `tooFew`, `notAllowed`, `aiSource`.
       requestBody:
@@ -3461,6 +3854,7 @@ paths:
         the user `id` that is not waiting for a password change or a username, and the user needs the AI+ feature
         (administrators always have it). Refusals are HTTP 200 `{"ok": false, "reason"}`: `session`, `notAllowed`, or `few`
         (fewer than 3 saved records). Counts and averages only are sent; never sheet lists, banks, question ids or texts, or user names.
+        (v3.8) `allTime.notebookOpen` counts only active questions of banks the user can see.
       requestBody:
         required: true
         content:
@@ -3483,7 +3877,7 @@ paths:
                     required: [ok, uiLang, today, latestAt, basis]
                     properties:
                       ok: { type: boolean, enum: [true] }
-                      uiLang: { type: string, enum: [en, zh-CN, ja] }
+                      uiLang: { type: string, enum: [en, zh, ja] }
                       today: { type: string, description: "YYYY-MM-DD" }
                       latestAt: { type: string, description: "YYYY-MM-DD HH:MM" }
                       basis:
@@ -4103,15 +4497,38 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/CodedError" }
   /api/study/saved:
-    post:
+    get:
       tags: [push]
-      summary: "(v3.1) Report an unfinished practice or exam (the marker behind the reminders)"
+      summary: "(v3.8) The unfinished practices and exams of the account (at most 5, the last saved first)"
       x-access: SignedIn
       description: |
-        At most once a minute per session and when the page is hidden. `timeLeft` is the seconds left of a timed exam at this save
-        (the clock runs only while the exam is open); null otherwise. A new session replaces the browser's older marker; every save
-        restarts the reminder schedule. Not written for a disabled account. Not logged. The marker disappears with the successful
-        POST /api/attempt of that session.
+        Does not count as activity. `have` is the key of the session the page holds: `ended` then says whether and how it ended.
+      parameters:
+        - { name: have, in: query, required: false, description: "At most once; not a key: 400", schema: { type: string, pattern: "^[0-9a-f]{32}$" } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SavedList" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ForbiddenGet" }
+    post:
+      tags: [push]
+      summary: "(v3.1, v3.8) Save an unfinished practice or exam for every device of the account"
+      x-access: SignedIn
+      description: |
+        (v3.8) `base` is the revision the copy is based on (0 = new) and comes with exactly one of `state` (the whole session) and
+        `patch` (what changed). A write based on an older revision is merged: it only adds what it mentions, a checked practice
+        question keeps its answer, the longer `elapsed` counts, and one without any question entry changes nothing. At most 5
+        unfinished sessions per account (a sixth ends the oldest); a stored state of at most 900,000 bytes. Every accepted write
+        makes this device the last writer and restarts its reminders. Not written for a disabled account. Never logged.
+
+        Without `base` (a page of v3.7 or older) only a marker for the reminders is kept, and the answer is `{"ok": true}`.
+
+        The session ends with the successful POST /api/attempt of its key, or with the discard route. An ended session is
+        remembered for 60 days, an unfinished one kept for 90 days after its last save. Section "Unfinished sessions" of api.md.
       requestBody:
         required: true
         content:
@@ -4119,18 +4536,19 @@ paths:
             schema: { $ref: "#/components/schemas/SavedReport" }
       responses:
         "200":
-          description: OK
+          description: Stored, or the reason why nothing was stored (`ok` false)
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/Ok" }
+              schema: { $ref: "#/components/schemas/SavedAnswer" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "413": { $ref: "#/components/responses/TooLarge" }
         "415": { $ref: "#/components/responses/BadContentType" }
   /api/study/saved/discard:
     post:
       tags: [push]
-      summary: "(v3.1) Drop the marker of an unfinished session (no marker is not an error; not logged)"
+      summary: "(v3.1, v3.8) Give an unfinished session up, on every device (an unknown key is not an error; not logged)"
       x-access: SignedIn
       requestBody:
         required: true
@@ -4143,10 +4561,15 @@ paths:
                 key: { type: string, pattern: "^[0-9a-f]{32}$" }
       responses:
         "200":
-          description: OK
+          description: The session ended as `discarded` (a finished one stays finished)
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/Ok" }
+              schema:
+                type: object
+                required: [ok, stamp]
+                properties:
+                  ok: { type: boolean, example: true }
+                  stamp: { type: string, description: "(v3.8) The new value of `saved` in GET /api/auth/state" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -4256,8 +4679,8 @@ paths:
       security: [{ internalToken: [] }]
       description: |
         Body `{"results": [{"id", "tries", "outcome", "status", "retryAfter"}]}` (1 to 20). `outcome` is `sent`, `gone` (404 / 410:
-        the subscription is deleted), `auth` (401 / 403), `retry` (5xx, timeout, 429; tried again, 5 tries at most), `deferred`
-        (not sent because the push service was rate limiting) or `rejected` (failed). `status` 0..999 or null (0 = network error),
+        the subscription is deleted), `auth` (401 / 403), `retry` (5xx, 429, no complete answer; tried again, 5 tries at most),
+        `deferred` (not sent: the push service was rate limiting or (v3.8) no connection to it came about; no try is counted) or `rejected` (failed). `status` 0..999 or null (0 = network error),
         `retryAfter` 1..3600 or null. Accepted only for a job that is still leased with the same `tries`; late or duplicate
         results are ignored. The heartbeat is unchanged: the backend learns that a courier exists from the polls.
       requestBody:
@@ -4297,8 +4720,8 @@ components:
       name: xexam_session
       description: |
         (v0.6) The session cookie set by `POST /api/auth/login` (43 base64url characters; the database stores only its SHA-256).
-        Sessions last 30 days and slide: at most once an hour a request refreshes the session and re-sends the cookie, but only
-        when the request carries an `Origin` header or `XEXAM_COOKIE_SECURE=1`. (v0.8) The auth step of the AI routes accepts
+        How long a session lasts depends on its rule (v1.3, SessionRule). The cookie of a `remember` session is sent again at most
+        once an hour, and only when the request carries an `Origin` header or `XEXAM_COOKIE_SECURE=1`. (v0.8) The auth step of the AI routes accepts
         exactly one plain `xexam_session` cookie and never refreshes the session.
     internalToken:
       type: apiKey
@@ -4346,7 +4769,7 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
     Unauthorized:
-      description: "(v0.6) No valid session (no cookie, an unknown or expired session, or a disabled account): `请先登录。`"
+      description: "(v0.6) No valid session (no cookie, an unknown session, or a disabled account): `请先登录。`; (v1.3) a session that has run out, told once: `登录已过期，请重新登录。` with `code` `auth.expired`"
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -4372,7 +4795,7 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
     TooLarge:
-      description: "The JSON body is larger than 1,000,000 bytes: `too large`"
+      description: "The JSON body is too large (Nginx: 64 KiB, or 1 MiB for /api/attempt and /api/study/saved; the backend: 1,000,000 bytes): `too large`"
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -4404,6 +4827,34 @@ components:
               - { $ref: "#/components/schemas/ServiceOffError" }
 
     # ---------------------------------------------------------------- (v0.8) AI routes
+    AiJobStarted:
+      description: "(v1.1) The job and the caller's generation status after the request"
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [job, gen]
+            properties:
+              job: { $ref: "#/components/schemas/AiJob" }
+              gen: { $ref: "#/components/schemas/AiGenStatus" }
+    AiJobAnswer:
+      description: "(v1.1) The job after the request"
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [job]
+            properties:
+              job: { $ref: "#/components/schemas/AiJob" }
+    AiGenQuota:
+      description: "(v1.1) `ai.gen.quota`: the daily number of AI banks is used up (`used`, `limit`, `resetAt`, `retryAfter`), or `ai.budget`"
+      headers:
+        Retry-After:
+          description: "With ai.gen.quota: seconds until 0:00, server time zone"
+          schema: { type: integer, minimum: 1 }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/AiError" }
     AiSignIn:
       description: "(v0.8) Refused by the auth step (answered by Nginx): no valid session, `auth.signin`"
       content:
@@ -4438,7 +4889,7 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/AiError" }
     AiCallLimit:
-      description: "(v1.0) Either Nginx's own rate limit (not JSON, see ProxyLimit) or the per-user request cap: JSON `ai.callLimit` with `cap`, `limit`, `retryAt` and `retryAfter`, and the header `Retry-After` (section 5.6 of api.md)"
+      description: "(v1.0) Either Nginx's own rate limit (not JSON, see ProxyLimit), (v1.3) `ai.budget` (the token budget of the day), or the per-user request cap: JSON `ai.callLimit` with `cap`, `limit`, `retryAt` and `retryAfter`, and the header `Retry-After` (section 5.6 of api.md)"
       headers:
         Retry-After:
           description: "Seconds until the cap frees (the same number as retryAfter)"
@@ -4496,7 +4947,7 @@ components:
         text/event-stream:
           schema: { type: string }
     ProxyLimit:
-      description: "Nginx's own rate limit (not JSON): 30 requests/s per address (burst 120); send, retry, study/ask, summary/ask and assess/ask also 20/min per session (burst 10)"
+      description: "Nginx's own rate limit (not JSON): 30 requests/s per address (burst 120); send, retry, regenerate, edit, study/ask, summary/ask and assess/ask also 20/min per session (burst 10)"
       content:
         text/html:
           schema: { type: string }
@@ -4504,7 +4955,7 @@ components:
   schemas:
     ServiceOffError:
       type: object
-      description: "(v0.8, round 2) The only error of the backend's own routes that carries a `code`: an AI+ switch while AI+ is not available"
+      description: "(v0.8, round 2) An AI+ switch while AI+ is not available"
       required: [error, code]
       properties:
         error: { type: string, example: "请先在 AI 设置里开启 AI+ 功能。" }
@@ -4555,7 +5006,7 @@ components:
         user: { $ref: "#/components/schemas/SessionUser" }
     AuthState:
       type: object
-      description: "(v0.6) Signed out: `user` and `defaultAdmin`. Signed in: `user`, `library`, (v3.1) `categories` and (v0.8, round 2) `aiAvailable`; administrators also `aiService`."
+      description: "(v0.6) Signed out: `user` and `defaultAdmin`. Signed in: the other keys, in the order user, library, categories, saved, study, prefs, aiAvailable, session, logVisits, push, version; administrators also `aiService`, last."
       required: [user]
       properties:
         user: { nullable: true, allOf: [{ $ref: "#/components/schemas/SessionUser" }] }
@@ -4579,6 +5030,12 @@ components:
             (v3.1) Signed in only, right after `library`: an opaque stamp of the bank categories and of the places of the banks
             the user may see in them. It changes when categories are created, renamed, deleted or reordered, when banks are
             moved, and when the set of visible banks changes. `library` is not affected by category edits.
+        saved: { type: string, description: "(v3.8) Signed in only: an opaque stamp of the user's unfinished sessions (GET /api/study/saved); empty = none" }
+        study: { type: string, pattern: "^[0-9a-f]{32}$", description: "(v3.8) Signed in only: an opaque stamp of the user's records and statistics" }
+        prefs: { type: string, pattern: "^[0-9a-f]{32}$", description: "(v3.8) Signed in only: an opaque stamp of the user's stored settings" }
+        session: { $ref: "#/components/schemas/SessionRule" }
+        logVisits: { type: boolean, description: "(v1.3) Signed in only: whether the page reports page visits" }
+        version: { type: string, example: "3.8", description: "(v3.8) Signed in only: the running version, as in GET /api/info" }
         aiAvailable:
           type: boolean
           description: |
@@ -4587,14 +5044,22 @@ components:
         push:
           type: object
           description: |
-            (v3.1) Signed in only, right after `logVisits` (key order: user, library, categories, aiAvailable, session, logVisits, push,
-            then `aiService` for administrators). The notification switches: `enabled` is the system setting `push.enabled`;
+            (v3.1) Signed in only, right after `logVisits`. The notification switches: `enabled` is the system setting `push.enabled`;
             `required` is `push.required` for plain users and always false for administrators.
           required: [enabled, required]
           properties:
             enabled: { type: boolean }
             required: { type: boolean }
         aiService: { $ref: "#/components/schemas/AiServiceState" }
+    SessionRule:
+      type: object
+      description: "(v1.3) How long this session lasts. Key order as listed."
+      required: [rule, idleSecs, hardEndsAt, hardEndsIn]
+      properties:
+        rule: { type: string, enum: [admin, remember, browser] }
+        idleSecs: { type: integer, example: 86400, description: "Seconds without activity after which it ends" }
+        hardEndsAt: { type: string, nullable: true, example: "2026-11-21 07:20:00", description: "The end that activity does not move, in the server's time zone (administrators only)" }
+        hardEndsIn: { type: integer, nullable: true, minimum: 0, example: 604800, description: "(v3.8) Whole seconds until then; null when there is no such end" }
     AiServiceState:
       type: object
       description: "(v0.8, round 2) What the backend knows about ai-service, from its last report. In `GET /api/auth/state` for administrators only. Key order as listed."
@@ -4641,7 +5106,7 @@ components:
     User:
       type: object
       description: "(v0.6) One account in GET /api/users. Key order as listed."
-      required: [id, username, displayName, role, disabled, createdAt, lastLoginAt, mustChangePassword, records, banks, newBanks, canManageBanks, canDownloadBanks, ai, ownedBanks, lock, aiSuspended, devices]
+      required: [id, username, displayName, role, disabled, createdAt, lastLoginAt, mustChangePassword, records, banks, newBanks, canManageBanks, canDownloadBanks, ai, ownedBanks, lastActiveAt, online, lastLoginIp, lastLoginLocation, lastActiveIp, lastActiveLocation, lastActiveUa, lock, aiSuspended, devices]
       properties:
         id: { type: integer }
         username: { type: string, description: "The login" }
@@ -4658,14 +5123,24 @@ components:
         canDownloadBanks: { type: boolean, description: "(v1.6) The stored download banks permission (default false; kept across role changes; administrators may always download)" }
         ai: { type: boolean, description: "(v0.8) The stored AI+ feature switch of the user (administrators may always use AI while it is on); kept while AI+ is not available" }
         ownedBanks: { type: array, items: { type: integer }, description: "(v0.7) Ids of the banks this user owns (imported as new banks), ascending" }
+        lastActiveAt: { type: string, nullable: true, description: "(v1.3) YYYY-MM-DD HH:MM:SS in the server's time zone" }
+        online: { type: boolean, description: "(v3.8) One of the user's sessions was active in the last 300 seconds" }
+        lastLoginIp: { type: string, nullable: true, description: "(v1.3) null while `signinInfo` is false, like the other address and place keys" }
+        lastLoginLocation: { nullable: true, allOf: [{ $ref: "#/components/schemas/GeoLocation" }] }
+        lastActiveIp: { type: string, nullable: true, description: "(v1.4)" }
+        lastActiveLocation: { nullable: true, allOf: [{ $ref: "#/components/schemas/GeoLocation" }] }
+        lastActiveUa: { type: string, nullable: true, description: "(v1.4) User-Agent of the last activity, at most 256 characters; also while `signinInfo` is false" }
         lock: { nullable: true, allOf: [{ $ref: "#/components/schemas/UserLock" }], description: "null while the account is in the first round and not locked" }
         aiSuspended: { type: boolean, description: "(v0.8, round 2) An administrator paused the user's AI+ feature in AI settings (from ai-service's last report: false while the backend has none; always false for administrators; the JSON keeps the older word)" }
         devices: { type: integer, description: "(v3.1) The number of device rows of the user (the last key)" }
     UserList:
       type: object
-      required: [users, aiAvailable]
+      required: [users, signinInfo, aiAvailable, geoSource, aiServiceUp]
       properties:
         users: { type: array, items: { $ref: "#/components/schemas/User" } }
+        signinInfo: { type: boolean, description: "(v1.3) Whether sign-in addresses and places are recorded and shown" }
+        geoSource: { type: string, enum: [cloudflare, api], description: "(v1.4) Where places come from" }
+        aiServiceUp: { type: boolean, description: "(v1.4) ai-service is connected, whether or not AI+ is on" }
         aiAvailable: { type: boolean, description: "(v0.8, round 2) The same value as in GET /api/auth/state; every answer that returns the list has it" }
     UserCreate:
       type: object
@@ -4925,6 +5400,8 @@ components:
           required: [recordId]
           properties:
             notCounted: { type: array, items: { type: string }, description: "Ids of the results that were not counted (the question is gone or not visible to the user); present only when there are any" }
+            duplicate: { type: boolean, enum: [true], description: "(v1.3) A repeat of a save: nothing was written" }
+            differs: { type: boolean, enum: [true], description: "(v3.8) Only with `duplicate`: the stored record holds other answers; it counts" }
             recordId: { type: integer, description: "(v0.9) The id of the record that was just saved (the `id` in GET /api/records)" }
     BankSheet:
       type: object
@@ -4946,7 +5423,7 @@ components:
         updatedAt: { type: string }
         total: { type: integer, description: Active questions }
         inactive: { type: integer, description: Deactivated questions }
-        sheets: { type: array, items: { $ref: "#/components/schemas/BankSheet" }, description: "In the bank's question order, including sheets with only deactivated questions" }
+        sheets: { type: array, items: { $ref: "#/components/schemas/BankSheet" }, description: "In the order of the first active question of each sheet; sheets with only deactivated questions come last (v3.8)" }
         studied: { type: integer, description: "Questions of this bank (active or not) that have statistics: of every user for an administrator, (v0.7) of the caller for everyone else" }
         records: { type: integer, description: "Study records whose bank snapshot contains this bank: of every user for an administrator, (v0.7) of the caller for everyone else" }
         ownerId: { type: integer, nullable: true, description: "(v0.7) The user who imported the bank as a new bank. Administrators get it for every bank; anyone else only for their own banks (null otherwise)" }
@@ -4954,6 +5431,20 @@ components:
         manageable: { type: boolean, description: "(v0.7) Whether the caller may update and delete this bank" }
         categoryId: { type: integer, nullable: true, description: "(v3.1) The category of the bank; null = uncategorised" }
         sort: { type: integer, minimum: 0, description: "(v3.1) Position in its group (1..n once placed; 0 = not placed yet). A group is ordered by ((sort = 0), sort, id). Moving a bank never changes updatedAt" }
+        ai:
+          type: object
+          description: "(v1.1) Only on an AI-generated bank, always last"
+          required: [source, from, author, made, goal, at]
+          properties:
+            source: { type: string, enum: [bank, scope, wrong, file] }
+            from: { type: array, items: { type: string }, description: "Names of the source banks the caller can see" }
+            file: { type: string, nullable: true, description: "source file only: the file name" }
+            mode: { type: string, nullable: true, enum: [questions, material, null], description: "source file only" }
+            skipped: { type: array, items: { type: integer }, description: "mode questions only: numbers of the questions left out" }
+            author: { type: string, nullable: true }
+            made: { type: integer }
+            goal: { type: integer }
+            at: { type: string }
     BankList:
       type: object
       required: [banks, categories]
@@ -4984,6 +5475,9 @@ components:
         answered: { type: integer, nullable: true, description: "Detail rows with an answer; null when the record has no detail" }
         detail: { type: boolean, description: "Whether per-question detail exists (exams saved before v0.5 have none)" }
         kind: { type: string, enum: [exam, practice], description: "(v0.7) Records from before v0.7 are exams" }
+        limit: { type: integer, description: "(v1.1) Timed exams only: the time limit in seconds" }
+        ended: { type: string, enum: [submit, timeUp], description: "(v1.1) Exams saved since v1.1 only" }
+        unanswered: { type: integer, description: "(v1.1) With `ended`: the questions left without an answer" }
     RecordDetailHead:
       description: "(v0.9) The `record` of GET /api/record: a RecordSummary followed by the session it was saved from"
       allOf:
@@ -5020,11 +5514,12 @@ components:
           items: { nullable: true, oneOf: [{ type: string }, { type: integer }] }
           example: [0, 1, null]
         correct: { type: boolean }
+        unanswered: { type: boolean, enum: [true], description: "(v1.1) Only on a question left unanswered in an exam" }
         question: { nullable: true, allOf: [{ $ref: "#/components/schemas/RecordQuestion" }], description: "null when the question no longer exists or (v0.7) belongs to a bank the user may not see" }
     Settings:
       type: object
       description: "(v0.5) Key order as listed."
-      required: [theme, uiLang, autoAdvance, questionLang, answerFx, push, tz]
+      required: [theme, uiLang, autoAdvance, questionLang, answerFx, push, tz, uiLangSet]
       properties:
         theme: { type: string, enum: [system, light, dark], default: system }
         uiLang: { type: string, enum: [en, zh, ja], default: en }
@@ -5033,6 +5528,7 @@ components:
         answerFx: { type: boolean, default: true, description: "(v3.0) Practice only: confetti for a right answer and claw marks for a wrong one when an answer is checked" }
         push: { type: boolean, default: true, description: "(v3.1) Notifications for this account on every device. A missing row means on. Not reset by POST /api/settings/reset" }
         tz: { type: string, default: auto, description: "(v3.1) `auto` (the zone the device reported) or an IANA zone name (1-64 characters of A-Z a-z 0-9 _ + - /, known to the server); the time zone of the notification sending hours. Not reset by POST /api/settings/reset" }
+        uiLangSet: { type: boolean, description: "(v3.8) Not a setting: whether the user has a stored interface language" }
     SettingsPatch:
       type: object
       description: "(v0.5) Any subset of Settings; unknown keys are ignored"
@@ -5159,14 +5655,109 @@ components:
         keyId: { type: string, pattern: "^[0-9a-f]{16}$", description: "The keyId of GET /api/push/config" }
     SavedReport:
       type: object
-      required: [key, kind, answered, total, startedAt, timeLeft]
+      description: "(v3.8) With `base` exactly one of `state` and `patch`; without `base` the report of v3.7"
+      required: [key, kind, answered, total, startedAt]
       properties:
         key: { type: string, pattern: "^[0-9a-f]{32}$" }
         kind: { type: string, enum: [exam, practice] }
         answered: { type: integer, minimum: 0 }
         total: { type: integer, minimum: 1, maximum: 100000 }
-        startedAt: { type: integer, description: "Unix seconds, the browser's clock" }
+        startedAt: { type: integer, minimum: 1, description: "Unix seconds, the browser's clock" }
         timeLeft: { type: integer, nullable: true, minimum: 0, maximum: 36000, description: "Timed exam only: seconds left at this save; 0 = time is up (no reminders)" }
+        base: { type: integer, minimum: 0, description: "(v3.8) The `rev` this copy is based on; 0 = the server has never seen the session" }
+        state: { $ref: "#/components/schemas/SavedState" }
+        patch: { $ref: "#/components/schemas/SavedPatch" }
+        replaces: { type: array, nullable: true, maxItems: 20, items: { type: string, pattern: "^[0-9a-f]{32}$" }, description: "(v3.8) Sessions the user gave up for this one: they end as discarded" }
+    SavedState:
+      type: object
+      description: "(v3.8) One unfinished session. Unknown members, and entries for questions that are not in `ids`, are left out"
+      required: [ids]
+      properties:
+        v: { type: integer, enum: [1] }
+        ids: { type: array, minItems: 1, maxItems: 20000, items: { type: string, minLength: 1, maxLength: 64 }, description: "The questions in order" }
+        answers: { type: object, additionalProperties: { $ref: "#/components/schemas/SavedChoice" }, description: "By question id" }
+        flags: { type: array, items: { type: string } }
+        idx: { type: integer, minimum: 0, description: "The question shown" }
+        elapsed: { type: integer, minimum: 0, description: "Seconds" }
+        mode: { type: string }
+        sheets: { type: array, items: { type: string } }
+        kind: { type: string, enum: [exam, practice] }
+        checked: { type: array, items: { type: string }, description: "Practice only: the questions already checked" }
+        key: { type: string, pattern: "^[0-9a-f]{32}$" }
+        startedAt: { type: integer }
+        lang: { type: string, enum: [en, zh, ja] }
+        strikes: { type: object, additionalProperties: { type: array, items: { type: string } }, description: "Crossed-out options by question id" }
+        limit: { type: integer, minimum: 60, maximum: 36000, description: "Timed exam only, like the two after it" }
+        warned: { type: boolean }
+        timeUp: { type: boolean }
+    SavedChoice:
+      type: array
+      maxItems: 64
+      description: "(v3.8) An answer: option letters, or one choice number (null = open) per item"
+      items: { nullable: true, oneOf: [{ type: string, maxLength: 64 }, { type: integer, minimum: 0 }] }
+    SavedPatch:
+      type: object
+      description: "(v3.8) What changed since the last confirmed write; every member is optional"
+      properties:
+        idx: { type: integer, minimum: 0 }
+        elapsed: { type: integer, minimum: 0 }
+        lang: { type: string, enum: [en, zh, ja] }
+        warned: { type: boolean }
+        timeUp: { type: boolean }
+        q:
+          type: object
+          description: "One entry per changed question, by question id"
+          additionalProperties:
+            type: object
+            properties:
+              a: { nullable: true, allOf: [{ $ref: "#/components/schemas/SavedChoice" }], description: "The answer; null removes it" }
+              f: { type: boolean, description: "The flag" }
+              c: { type: boolean, description: "true = checked; false is ignored" }
+              s: { type: array, nullable: true, items: { type: string }, description: "The crossed-out options; null or [] = none" }
+    SavedAnswer:
+      type: object
+      description: "(v3.8) Key order: ok, rev, state / ended, recordId / need, stamp. Only `ok` for a body without `base`"
+      required: [ok]
+      properties:
+        ok: { type: boolean }
+        rev: { type: integer, description: "The revision the session has now" }
+        state: { allOf: [{ $ref: "#/components/schemas/SavedState" }], description: "The merged state, when another device wrote since `base`" }
+        ended: { type: string, enum: [finished, discarded], description: "`ok` false: this session has ended" }
+        recordId: { type: integer, description: "With `ended` finished, while the record exists" }
+        need: { type: string, enum: [state], description: "`ok` false: send the whole `state`" }
+        stamp: { type: string, description: "The value of `saved` in GET /api/auth/state after this write" }
+    SavedList:
+      type: object
+      description: "(v3.8) Key order as listed."
+      required: [stamp, sessions]
+      properties:
+        stamp: { type: string, description: "The value of `saved` in GET /api/auth/state; empty = no unfinished session" }
+        sessions:
+          type: array
+          maxItems: 5
+          items:
+            type: object
+            required: [key, kind, rev, savedAt, answered, total, timeLeft, here, ua, app, state]
+            properties:
+              key: { type: string, pattern: "^[0-9a-f]{32}$" }
+              kind: { type: string, enum: [exam, practice] }
+              rev: { type: integer }
+              savedAt: { type: integer, description: Unix seconds }
+              answered: { type: integer }
+              total: { type: integer }
+              timeLeft: { type: integer, nullable: true }
+              here: { type: boolean, description: "The asking device wrote last" }
+              ua: { type: string, nullable: true, description: "User-Agent of the device that wrote last" }
+              app: { type: boolean, description: "That device runs the installed app" }
+              state: { $ref: "#/components/schemas/SavedState" }
+        ended:
+          type: object
+          description: "Only with `have`, and only when that session has ended"
+          required: [key, how]
+          properties:
+            key: { type: string }
+            how: { type: string, enum: [finished, discarded] }
+            recordId: { type: integer, description: "The record of a finished session, while it exists" }
     BankCategory:
       type: object
       description: "(v3.1) One category (one level). Key order as listed."
@@ -5258,7 +5849,7 @@ components:
       properties:
         results:
           type: array
-          maxItems: 2000
+          maxItems: 10000
           items:
             type: object
             required: [id, correct]
@@ -5270,13 +5861,47 @@ components:
                 maxItems: 64
                 description: "(v0.5) Optional: the answer given (strings of at most 8 characters, integers 0..999, nulls); anything else is stored as no answer"
                 items: { nullable: true, oneOf: [{ type: string, maxLength: 8 }, { type: integer, minimum: 0, maximum: 999 }] }
-        sheets: { type: array, maxItems: 50, items: { type: string } }
+        sheets: { type: array, maxItems: 1000, items: { type: string } }
         mode: { type: string, enum: [all, weak, retry], default: all }
         seconds: { type: integer, minimum: 0, maximum: 604800, default: 0 }
         kind: { type: string, enum: [exam, practice], default: exam, description: "(v0.7) An exam or a practice session; missing or null means exam" }
         key: { type: string, pattern: "^[0-9a-f]{32}$", description: "(v0.9) The session key; anything else (also null, a wrong length, upper case, a non-string) is stored as NULL and does not refuse the request" }
         startedAt: { type: integer, minimum: 1, maximum: 4102444800, description: "(v0.9) When the session started, unix seconds; anything else (also null, a fraction, a string) is stored as NULL and does not refuse the request" }
+        limit: { type: integer, minimum: 60, maximum: 36000, description: "(v1.1) Timed exams only: the time limit in seconds; anything else counts as no limit" }
+        end: { type: string, enum: [submit, timeUp], default: submit, description: "(v1.1) Exams: how it ended (timeUp only with a valid `limit`)" }
+        ago: { type: integer, minimum: 0, maximum: 2592000, default: 0, description: "(v3.8) Whole seconds since the session was finished, for a result that is sent late; anything else counts as 0" }
 
+    ActivitySettings:
+      type: object
+      description: "(v1.3) Key order as listed."
+      required: [retentionDays, userVisits, signinInfo]
+      properties:
+        retentionDays: { type: integer, minimum: 7, maximum: 3650, example: 90 }
+        userVisits: { type: boolean, description: "Whether the page visits of plain users are recorded" }
+        signinInfo: { type: boolean, description: "Read only here: the sign-in info eye (POST /api/users/signin-info)" }
+    ActivityEntry:
+      type: object
+      description: "(v1.3) Key order as listed."
+      required: [id, time, lastTime, count, actor, userId, username, role, deleted, action, object, detail, result, reason, ip, location, ua, source]
+      properties:
+        id: { type: integer }
+        time: { type: string }
+        lastTime: { type: string, description: "The last of the merged events" }
+        count: { type: integer }
+        actor: { type: string, description: "user, system or anon" }
+        userId: { type: integer, nullable: true }
+        username: { type: string, nullable: true }
+        role: { type: string, nullable: true }
+        deleted: { type: boolean, description: "The user no longer exists" }
+        action: { type: string, example: bank.import }
+        object: { type: string, nullable: true }
+        detail: { nullable: true, description: "A small JSON value that depends on the action" }
+        result: { type: string, enum: [ok, fail] }
+        reason: { type: string, nullable: true }
+        ip: { type: string, nullable: true }
+        location: { nullable: true, allOf: [{ $ref: "#/components/schemas/GeoLocation" }] }
+        ua: { type: string, nullable: true }
+        source: { type: string, enum: [backend, ai] }
     LogLine:
       type: object
       description: "(v0.7) One log line. Key order as listed."
@@ -5310,11 +5935,10 @@ components:
           description: |
             auth.signin, auth.password, auth.guard (the auth step); ai.unavailable, ai.backendDown, ai.serverBusy, ai.internal,
             ai.disabled, ai.suspended, ai.notAllowed, ai.adminOnly, ai.adminAlways, ai.serviceOff (the backend's), ai.notFound, ai.busy, ai.tooLong, ai.messageLimit, ai.chatLimit,
-            ai.notRetryable, ai.hintLeak (stream only), ai.noWrong, ai.noUsable, ai.noDetail, ai.badRequest, ai.memoryLimit, ai.memoryTooLong, ai.notVerified, ai.keyProblem, ai.badUrl, ai.badKey,
-            ai.headerClash, ai.keyMissing, ai.keyReenter, ai.modelMissing, ai.badRetention, ai.limitRange, ai.limitOrder, ai.connectionOff (409, v1.9), ai.gen.providerDaily (a job error, v1.9), ai.callLimit (429, v1.0), ai.interrupted (stored
-            only), ai.up.auth, ai.up.quota, ai.up.notFound, ai.up.rateLimit, ai.up.overloaded, ai.up.server, ai.up.badRequest,
+            ai.notRetryable, ai.branchMoved, ai.badModel, ai.featureOff (`feature`), ai.budget, ai.hintLeak (stream only), ai.noWrong, ai.noUsable, ai.noDetail, ai.badRequest, ai.memoryLimit, ai.memoryTooLong, ai.notVerified, ai.keyProblem, ai.badUrl, ai.badKey,
+            ai.headerClash, ai.keyMissing, ai.keyReuseConfirm, ai.modelMissing, ai.badName, ai.nameTaken, ai.conflict, ai.connectionLimit, ai.connectionInUse and ai.modelInUse (`usedBy`), ai.defaultNeeded, ai.assessFew, ai.assessDaily, ai.assess.unusable (stream only), ai.badRetention, ai.limitRange, ai.limitOrder, ai.connectionOff (409, v1.9), ai.genCount, ai.gen.*, ai.import.* and ai.geo.* (sections 5.7 and 5.9 of api.md), ai.callLimit (429, v1.0), ai.interrupted (stream, stored), ai.up.auth, ai.up.quota, ai.up.notFound, ai.up.rateLimit, ai.up.overloaded, ai.up.server, ai.up.badRequest,
             ai.up.timeout, ai.up.connect, ai.up.protocol, ai.up.refused, ai.up.tooLong (stream only). (v3.5) A hint, analysis
-            or summary that ends without any text is ai.up.protocol, or ai.up.tooLong when the length limit was used up first.
+            or summary (v3.8: also an AI Chat answer without reasoning) that ends without any text is ai.up.protocol, or ai.up.tooLong when the length limit was used up first.
         field: { type: string, description: "apiKey or gatewayKey; for ai.limitRange and ai.limitOrder the limit's key" }
         limit: { type: integer, description: "The limit in effect (ai.tooLong 16000, ai.messageLimit, ai.chatLimit, ai.memoryLimit, ai.memoryTooLong; ai.callLimit: the value of the cap)" }
         cap: { type: string, enum: [minute, hour, day], description: "(v1.0) ai.callLimit only: the cap that frees last" }
@@ -5327,7 +5951,7 @@ components:
             - { $ref: "#/components/schemas/AiRunningInfo" }
     AiStatus:
       type: object
-      required: [enabled, allowed, suspended, hasData, running, retentionDays, memoryLimit, memoryMaxTokens, maxMessageChars, messageChars, memoryTokens, keyProblem, configured, freeMode]
+      required: [enabled, allowed, suspended, hasData, running, retentionDays, memoryLimit, memoryMaxTokens, maxMessageChars, messageChars, memoryTokens, keyProblem, configured, freeMode, why]
       properties:
         enabled: { type: boolean, description: "AI+ is available: the AI+ feature is on (enabled, tested with the current settings, keys readable) and the backend accepted ai-service's report less than 60 s ago" }
         allowed: { type: boolean, description: "You may chat now: enabled and (administrator or AI+) and not paused" }
@@ -5378,7 +6002,12 @@ components:
                 cap: { type: string, enum: [minute, hour, day] }
                 limit: { type: integer }
                 retryAt: { type: integer }
+            exempt: { type: boolean, description: "(v1.3) Present and true for an administrator without caps (`callsAdminsExempt`)" }
             chatExempt: { type: boolean, description: "(v3.6) Present and true while your free mode is on: the caps do not apply to your AI Chat, only to the other features" }
+        why: { type: string, nullable: true, enum: ["off", link, null], description: "(v1.1) Why `enabled` is false: off = AI+ is off or has no usable model, link = the main service is not reachable" }
+        features: { allOf: [{ $ref: "#/components/schemas/AiFeatures" }], description: "(v1.1) What you may use; only for a user with AI+" }
+        chatDefault: { type: object, nullable: true, description: "(v1.3) Administrators only: `{connectionId, connectionName, model}` of AI Chat", properties: { connectionId: { type: integer }, connectionName: { type: string }, model: { type: string } } }
+        gen: { allOf: [{ $ref: "#/components/schemas/AiGenStatus" }], description: "(v1.1) Only for a user with AI+" }
     AiChatSummary:
       type: object
       required: [id, title, createdAt, updatedAt, messageCount, running]
@@ -5389,8 +6018,11 @@ components:
         updatedAt: { type: integer, description: "Unix seconds of the last message; retention counts from here" }
         messageCount: { type: integer }
         running: { type: boolean, description: "An answer is being written in this chat" }
-        kind: { type: string, enum: [chat, practice, exam, summary], description: "(v0.9) AI Chat, or the study chat of a practice session, an exam session or a record summary. A study chat's title is only the time (YYYY-MM-DD HH:MM, or the record's `at` for a summary); the screens add a suffix by kind" }
+        kind: { type: string, enum: [chat, practice, exam, summary, assess], description: "(v0.9) AI Chat, or the study chat of a practice session, an exam session, a record summary or (v2.6) a study assessment. A study chat's title is only the time (YYYY-MM-DD HH:MM, or the record's `at` for a summary); the screens add a suffix by kind" }
         recordId: { type: integer, nullable: true, description: "(v0.9) The main-app record a study chat belongs to (display only, never used to look a chat up); null for AI Chat" }
+        leafId: { type: integer, nullable: true, description: "(v1.3) The last message of the shown branch, null for an empty chat; (v3.8) also in GET /api/ai/chats (not in /api/ai/admin/user)" }
+        pick: { nullable: true, allOf: [{ $ref: "#/components/schemas/AiModelRef" }], description: "(v1.3) Administrators only, in the answers with one chat: the stored model pick" }
+        pickEffort: { type: string, nullable: true, description: "(v2.1) Like `pick`: the stored thinking-strength level (null = none); only used when its family matches the connection the call goes to" }
     AiMessage:
       type: object
       required: [id, role, content, status, error, truncated, createdAt, reasoning, reasoningMs, reasoningTruncated, free, kind, questionId, questionNo, source, lang, recordId, sample]
@@ -5400,32 +6032,28 @@ components:
         content: { type: string }
         status: { type: string, enum: [streaming, done, stopped, error] }
         error: { type: string, nullable: true, description: "An ai.* code when status is error" }
-        truncated: { type: boolean, description: "The model stopped at its length limit" }
+        truncated: { type: boolean, description: "The answer is incomplete (AiStreamDone)" }
         model: { type: string, nullable: true, description: "(v1.3) Administrators only: the key is absent for everyone else (the same holds for `connection`). (v3.6) A normal user in free mode gets `model`, for every answer of the chat, and never `connection`" }
         createdAt: { type: integer, description: Unix seconds }
         reasoning: { type: string, nullable: true, description: "(v1.3) The model's reasoning of an AI Chat answer (plain text, trimmed, at most 32 KiB, the head kept; never HTML). null for user messages, study answers and answers written before v1.3. While an answer is written: the part flushed so far. Never sent back to the model" }
         reasoningMs: { type: integer, nullable: true, description: "(v1.3) Milliseconds from the first reasoning to the first answer text (or the end); null without reasoning and while it still runs" }
         reasoningTruncated: { type: boolean, description: "(v1.3) The reasoning was cut at the 32 KiB cap" }
         free: { type: boolean, description: "(v0.8, round 2) The mode this message was written (or, for an answer, generated) in: true = free mode. Every message records its mode; the chat itself has none" }
-        kind: { type: string, enum: [chat, hint, explain, summary], description: "(v0.9) 'chat' for AI Chat; both messages of a study pair carry the kind of the pair" }
+        kind: { type: string, enum: [chat, hint, explain, summary, assess], description: "(v0.9) 'chat' for AI Chat; both messages of a study pair carry the kind of the pair" }
         questionId: { type: string, nullable: true, description: "(v0.9) Hints and analyses; null otherwise" }
         questionNo: { type: integer, nullable: true, description: "(v0.9) The question number the user saw" }
         source: { type: string, enum: [practice, result], nullable: true, description: "(v0.9) Where a hint or analysis was asked" }
         lang: { type: string, enum: [en, zh-CN, ja], nullable: true, description: "(v0.9) The reply language of a study answer" }
         recordId: { type: integer, nullable: true, description: "(v0.9) The chat's record, only for source result and kind summary" }
         sample: { allOf: [{ $ref: "#/components/schemas/AiStudySample" }], nullable: true, description: "(v0.9) Summaries only; null otherwise" }
+        parentId: { type: integer, nullable: true, description: "(v1.3) The message this one follows; null = the first" }
+        versions: { type: array, items: { type: integer }, description: "(v1.3) The ids of all versions, only when there are 2 or more" }
+        connection: { type: string, nullable: true, description: "(v1.3) Administrators only: the connection that wrote the answer" }
     AiChat:
       type: object
       required: [chat, messages]
       properties:
-        chat:
-          allOf:
-            - { $ref: "#/components/schemas/AiChatSummary" }
-            - type: object
-              description: "Administrators also get `pick` and `pickEffort`"
-              properties:
-                pick: { type: object, nullable: true, description: "Stored model pick `{connectionId, model}`" }
-                pickEffort: { type: string, nullable: true, description: "(v2.1) Stored thinking-strength level of the chat (null = none); only used when its family matches the connection the call goes to" }
+        chat: { $ref: "#/components/schemas/AiChatSummary" }
         messages: { type: array, items: { $ref: "#/components/schemas/AiMessage" } }
     AiMemory:
       type: object
@@ -5456,92 +6084,241 @@ components:
         set: { type: boolean }
         hint: { type: string, description: "\"…\" + the last 4 characters; \"\" when not set or shorter than 12 characters" }
         unreadable: { type: boolean, description: "Saved but cannot be decrypted (another encryption key)" }
+    AiModelRef:
+      type: object
+      description: "(v1.3) A model of a connection"
+      required: [connectionId, model]
+      additionalProperties: false
+      properties:
+        connectionId: { type: integer, minimum: 1 }
+        model: { type: string, maxLength: 200 }
     AiSettings:
       type: object
-      required: [provider, baseUrl, format, gatewayAuth, model, manualModel, enabled, verified, verifiedAt, retentionDays, keys, keyProblem, updatedAt, updatedBy, defaults]
+      description: "The shape since v1.3. Key order as listed. A slot is default, chat, hint, explain, summary, assess (v2.6), generate or import."
+      required: [enabled, effective, state, pauseReason, keyProblem, retentionDays, updatedAt, updatedBy, defaults, maxConnections, connections, pool, slots, effortLevels, featureSwitches]
       properties:
-        provider: { type: string, enum: [openai, anthropic, gateway] }
-        baseUrl: { type: string, example: "https://api.openai.com/v1" }
-        format: { type: string, enum: [openai, anthropic, responses], description: "The wire format in effect (the provider's own, or the gateway's choice; responses = OpenAI Responses API, v1.8)" }
-        gatewayAuth: { type: string, enum: [bearer, x-api-key, cf-aig-authorization] }
-        model: { type: string, description: "\"\" = none" }
-        manualModel: { type: boolean, description: "Typed by hand (not from the list)" }
-        enabled: { type: boolean, description: "AI is on (effective)" }
-        verified: { type: boolean, description: "A test passed with the current settings" }
-        verifiedAt: { type: integer, nullable: true }
+        enabled: { type: boolean, description: "The AI+ feature switch" }
+        effective: { type: boolean, description: "The switch is on, the keys are readable and a slot has a usable model" }
+        state: { type: string, enum: [setup, "off", "on", paused] }
+        pauseReason: { type: string, nullable: true, enum: [keyProblem, noRoute, null] }
+        keyProblem: { type: string, nullable: true, enum: [mismatch, invalidEnv, invalidFile, null] }
         retentionDays: { type: integer, minimum: 1, maximum: 3650 }
-        keys:
-          type: object
-          required: [apiKey, gatewayKey]
-          properties:
-            apiKey: { $ref: "#/components/schemas/AiKeyInfo" }
-            gatewayKey: { $ref: "#/components/schemas/AiKeyInfo" }
-        keyProblem: { type: string, nullable: true, enum: [mismatch, invalidEnv, invalidFile] }
         updatedAt: { type: integer }
-        updatedBy: { type: string, description: "Username of the administrator who saved last" }
+        updatedBy: { type: string, description: "Username of the administrator who saved last; empty until the first save" }
         defaults:
           type: object
+          required: [openai, anthropic]
           properties:
             openai: { type: string, example: "https://api.openai.com/v1" }
             anthropic: { type: string, example: "https://api.anthropic.com" }
+        maxConnections: { type: integer, example: 8 }
         connections:
           type: array
           items:
             type: object
+            required: [id, rev, name, provider, baseUrl, host, format, gatewayAuth, keys, enabled, effortFamily, status, errorCode, testedAt, listsModels, insecureHttp, usedBy]
             properties:
               id: { type: integer }
-              enabled: { type: boolean }
+              rev: { type: integer, description: "Send it back with a change; an old one is 409 ai.conflict" }
+              name: { type: string }
+              provider: { type: string, enum: [openai, anthropic, gateway] }
+              baseUrl: { type: string }
+              host: { type: string }
+              format: { type: string, enum: [openai, anthropic, responses], description: "The wire format in effect (responses = OpenAI Responses API, v1.8)" }
+              gatewayAuth: { type: string, enum: [bearer, x-api-key, cf-aig-authorization] }
+              keys:
+                type: object
+                required: [apiKey, gatewayKey]
+                properties:
+                  apiKey: { $ref: "#/components/schemas/AiKeyInfo" }
+                  gatewayKey: { $ref: "#/components/schemas/AiKeyInfo" }
+              enabled: { type: boolean, description: "(v1.9)" }
               effortFamily: { type: string, enum: [anthropic, openai, google, responses], description: "(v2.1) Thinking-strength family of the connection" }
+              status: { type: string, enum: [ok, broken] }
+              errorCode: { type: string, nullable: true, description: "An ai.up.* code" }
+              testedAt: { type: integer, nullable: true }
+              listsModels: { type: boolean }
+              insecureHttp: { type: boolean }
+              usedBy: { type: array, items: { type: string }, description: "Slots whose own model is one of this connection" }
+        pool:
+          type: array
+          description: "The tested models"
+          items:
+            type: object
+            required: [id, connectionId, connectionName, model, manual, status, errorCode, testedAt, latencyMs, context, usedBy]
+            properties:
+              id: { type: integer }
+              connectionId: { type: integer }
+              connectionName: { type: string }
+              model: { type: string }
+              manual: { type: boolean, description: "Typed by hand (not from the list)" }
+              status: { type: string, enum: [ok, untested, failed] }
+              errorCode: { type: string, nullable: true }
+              testedAt: { type: integer, nullable: true }
+              latencyMs: { type: integer, nullable: true }
+              context: { type: integer, nullable: true, description: "Context window in tokens, when the provider names it" }
+              usedBy: { type: array, items: { type: string } }
         slots:
           type: object
-          description: "Per slot name (default, chat, hint, explain, summary, (v2.6) assess, generate, import)"
+          description: "Per slot name"
           additionalProperties:
             type: object
+            required: [modelId, using, effort, effortEffective, effortFamily]
             properties:
-              modelId: { type: integer, nullable: true }
-              effort: { type: object, nullable: true, description: "Stored choice `{family, level}` (null = Default: nothing is sent)" }
+              modelId: { type: integer, nullable: true, description: "The slot's own model (a pool id); null = follows the default slot" }
               using: { type: object, nullable: true, description: "`{modelId, fallback}` of the model the slot resolves to; null when it resolves to none" }
+              effort: { type: object, nullable: true, description: "Stored choice `{family, level}` (null = Default: nothing is sent)" }
               effortEffective: { type: object, nullable: true, description: "(v2.1, changed in v2.2) What is sent now, `{family, level}`: the stored level when its family matches the slot connection's family; null when nothing is sent (Default, a stored level of another family, or no connection)" }
-              effortFamily: { type: string, enum: [anthropic, openai, google, responses], description: "(v2.2) Family of the connection the slot targets, also when that connection is switched off" }
+              effortFamily: { type: string, nullable: true, enum: [anthropic, openai, google, responses, null], description: "(v2.2) Family of the connection the slot targets, also when that connection is switched off" }
         effortLevels: { type: object, description: "Level list per family (anthropic, openai, google, responses)" }
+        featureSwitches: { $ref: "#/components/schemas/AiFeatures" }
+    AiFeatures:
+      type: object
+      description: "(v1.1; `assess` since v2.6) One boolean per feature"
+      required: [chat, hint, explain, summary, assess, generate, import]
+      properties:
+        chat: { type: boolean }
+        hint: { type: boolean }
+        explain: { type: boolean }
+        summary: { type: boolean }
+        assess: { type: boolean }
+        generate: { type: boolean }
+        import: { type: boolean }
+    AiSettingsAnswer:
+      type: object
+      required: [settings]
+      properties:
+        settings: { $ref: "#/components/schemas/AiSettings" }
+    AiTestAnswer:
+      type: object
+      description: "(v1.3) A test of a connection or a model. `listed` and `modelCount` only for a connection that passed; `failedModel` only when a test failed or for models/test"
+      required: [ok, saved, tests, settings]
+      properties:
+        ok: { type: boolean }
+        saved: { type: boolean }
+        connectionId: { type: integer, description: "Missing when a new connection failed its test" }
+        code: { type: string, nullable: true, description: "An ai.up.* code when `ok` is false" }
+        httpStatus: { type: integer, nullable: true, description: "The provider's HTTP status, when there was one" }
+        failedModel: { type: string, nullable: true }
+        latencyMs: { type: integer }
+        listed: { type: boolean, description: "The provider lists its models" }
+        modelCount: { type: integer }
+        tests:
+          type: array
+          items:
+            type: object
+            required: [model, ok, latencyMs]
+            properties:
+              model: { type: string }
+              ok: { type: boolean }
+              latencyMs: { type: integer }
+              code: { type: string }
+        settings: { $ref: "#/components/schemas/AiSettings" }
+    AiPickAnswer:
+      type: object
+      required: [ok, code, httpStatus, latencyMs, settings]
+      properties:
+        ok: { type: boolean }
+        code: { type: string, nullable: true }
+        httpStatus: { type: integer, nullable: true }
+        latencyMs: { type: integer, nullable: true }
+        settings: { $ref: "#/components/schemas/AiSettings" }
     AiSettingsUpdate:
       type: object
       additionalProperties: false
-      description: "Every key optional (absent = keep). Unknown keys: 400 ai.badRequest."
+      description: "(v1.3) Unknown keys: 400 ai.badRequest."
       properties:
-        provider: { type: string, enum: [openai, anthropic, gateway] }
-        baseUrl: { type: string, maxLength: 300, description: "Absolute http(s) URL without user, query or #; a trailing / is removed; for the Anthropic format also one trailing /v1" }
-        format: { type: string, enum: [openai, anthropic, responses], description: "responses = OpenAI Responses API (v1.8; gateway connections only, picked by hand, never inferred from the address; stored as format openai plus responses=1)" }
-        gatewayAuth: { type: string, enum: [bearer, x-api-key, cf-aig-authorization] }
-        apiKey: { type: string, nullable: true, description: "A string replaces the key (1–400 printable ASCII, no spaces); null removes it" }
-        gatewayKey: { type: string, nullable: true, description: As apiKey }
-        model: { type: string, maxLength: 200, pattern: "^[A-Za-z0-9._:/@+-]*$", description: "\"\" clears the model" }
-        manualModel: { type: boolean }
         retentionDays: { type: integer, minimum: 1, maximum: 3650 }
-    AiVerify:
+    AiGeoDraft:
       type: object
-      required: [ok, code, httpStatus, latencyMs, model, verifiedAt, enabled, switchedOff]
+      description: "(v1.4) The draft of the external location lookup; the rules are in section 5.9 of api.md"
+      required: [preset, urlTemplate, keyHeaderName, keyHeaderValue, mapping]
+      additionalProperties: false
       properties:
-        ok: { type: boolean }
-        code: { type: string, nullable: true, description: "An ai.up.* code when ok is false" }
-        httpStatus: { type: integer, nullable: true, description: "The provider's HTTP status, when there was one" }
-        latencyMs: { type: integer }
-        model: { type: string }
-        verifiedAt: { type: integer, nullable: true }
-        enabled: { type: boolean, description: "AI is on after the test" }
-        switchedOff: { type: boolean, description: "The test failed for a settings reason and switched AI off" }
+        preset: { type: string, enum: [ipinfo, ipapi, ipapico, ipwhois, ipsb, custom] }
+        urlTemplate: { type: string, minLength: 1, maxLength: 500 }
+        keyHeaderName: { type: string, maxLength: 64 }
+        keyHeaderValue: { type: string }
+        key: { type: string, nullable: true, description: "absent = keep the saved key, null = no key, string = this key" }
+        mapping:
+          type: object
+          required: [country, countryCode, region, city, okPath, okValue, errorPath, messagePath]
+          additionalProperties: false
+          properties:
+            country: { type: string }
+            countryCode: { type: string }
+            region: { type: string }
+            city: { type: string }
+            okPath: { type: string }
+            okValue: { type: string }
+            errorPath: { type: string }
+            messagePath: { type: string }
+    AiJob:
+      type: object
+      description: "(v1.1) A generation or a file import. Key order as listed; a key that does not apply is null. Section 5.7 of api.md."
+      required: [id, state, phase, source, name, from, fromCount, file, mode, read, confirmBy, errorArg, skipped, total, taken, approx, found, tooLong, aiAnswers, unreadable, pages, waiting, made, goal, calls, createdAt, startedAt, finishedAt, bankId, error, stop]
+      properties:
+        id: { type: integer }
+        state: { type: string, enum: [queued, running, done, failed, cancelled] }
+        phase: { type: string, nullable: true, enum: [reading, confirm, planning, writing, saving, null] }
+        source: { type: string, enum: [bank, scope, wrong, file] }
+        name: { type: string }
+        from: { type: array, maxItems: 10, items: { type: object, properties: { id: { type: integer }, name: { type: string } } } }
+        fromCount: { type: integer }
+        file: { type: object, nullable: true, properties: { name: { type: string }, type: { type: string }, size: { type: integer } } }
+        mode: { type: string, nullable: true, enum: [questions, material, null] }
+        read: { type: object, nullable: true, properties: { done: { type: integer }, total: { type: integer } } }
+        confirmBy: { type: integer, nullable: true, description: "Unix seconds, while the import waits for its confirmation" }
+        errorArg: { nullable: true, description: "A number the message of `error` names" }
+        skipped: { type: array, nullable: true, items: { type: integer }, description: "A finished import: the questions that were left out" }
+        total: { type: integer, nullable: true, description: "Questions found in the file" }
+        taken: { type: integer, nullable: true, description: "Questions the import takes (the first ones)" }
+        approx: { type: boolean, nullable: true, description: "`total` is an estimate" }
+        found: { type: integer, nullable: true, description: "The same as `total`" }
+        tooLong: { type: array, nullable: true, items: { type: integer }, description: "(v3.8) Numbers (from 1) of the questions left out because their source text is too long" }
+        aiAnswers: { type: integer, nullable: true, description: "(v3.8) Questions whose answer the file does not state, so the AI decides it" }
+        unreadable: { type: integer, nullable: true, description: "(v3.8) PDF pages that could not be read" }
+        pages: { type: integer, nullable: true, description: "(v3.8) All pages of the PDF, only together with `unreadable`" }
+        waiting: { type: boolean, description: "(v1.9) Waiting for the provider's quota" }
+        made: { type: integer }
+        goal: { type: integer }
+        calls: { type: integer }
+        createdAt: { type: integer }
+        startedAt: { type: integer, nullable: true }
+        finishedAt: { type: integer, nullable: true }
+        bankId: { type: integer, nullable: true }
+        error: { type: string, nullable: true, description: "The code of a failed job; ai.import.expired on a cancelled one" }
+        stop: { type: string, nullable: true, description: "(v3.8) A finished generation that was ended early: the code of what ended it (ai.gen.providerDaily, ai.gen.timeout, ai.up.*)" }
+    AiGenStatus:
+      type: object
+      description: "(v1.1) The caller's generation quota, settings and jobs"
+      required: [perDay, used, left, unlimited, resetAt, minSource, minWrong, bank, wrong, job, unseen, import]
+      properties:
+        perDay: { type: integer, nullable: true }
+        used: { type: integer }
+        left: { type: integer, nullable: true }
+        unlimited: { type: boolean }
+        resetAt: { type: integer }
+        minSource: { type: integer }
+        minWrong: { type: integer }
+        bank: { type: object, properties: { single: { type: integer }, multi: { type: integer } } }
+        wrong: { type: object, properties: { single: { type: integer }, multi: { type: integer } } }
+        job: { nullable: true, allOf: [{ $ref: "#/components/schemas/AiJob" }], description: "The active job" }
+        unseen: { type: array, items: { $ref: "#/components/schemas/AiJob" }, description: "Finished jobs whose card was not dismissed" }
+        import: { type: object, properties: { maxMb: { type: integer }, maxQuestions: { type: integer }, types: { type: array, items: { type: string } } } }
     AiUsageSums:
       type: object
-      required: [calls, tokensIn, tokensOut, errors, tokensCached]
+      required: [calls, tokensIn, tokensOut, errors, tokensCached, tokensCacheWrite]
       properties:
         calls: { type: integer }
-        tokensIn: { type: integer, description: "Tokens a provider did not report count 0" }
+        tokensIn: { type: integer, description: "Tokens that are not known count 0. (v3.8) A call that was stopped or broke off, or whose answer is incomplete, counts with an estimate for the missing figures" }
         tokensOut: { type: integer }
         errors: { type: integer }
         tokensCached: { type: integer, description: "(v0.8, round 2) The part of tokensIn the provider served from its prompt cache (prompt caching; Anthropic `cache_read_input_tokens`, OpenAI `prompt_tokens_details.cached_tokens`). A provider that reports nothing counts 0. Shown as the Cached column (缓存命中) of the Usage tab" }
+        tokensCacheWrite: { type: integer, description: "(v1.1) Tokens written to the provider's prompt cache" }
     AiUsage:
       type: object
-      required: [days, period, from, to, unit, totals, byUser, byModel, byPeriod, byPurpose]
+      required: [days, period, from, to, unit, totals, byUser, byModel, byPeriod, byPurpose, byConnection, shared, budget]
       properties:
         days: { type: integer, enum: [7, 30, 90, 365], nullable: true, description: "null for period 12h and today" }
         period: { type: string, enum: [7d, 30d, 90d, 365d, 12h, today] }
@@ -5574,6 +6351,8 @@ components:
                 required: [model]
                 properties:
                   model: { type: string }
+                  connectionId: { type: integer, nullable: true, description: "(v1.3)" }
+                  connection: { type: string, nullable: true, description: "(v1.3)" }
                   other: { type: boolean, description: "(v1.1) true for the one row with the empty model name" }
               - { $ref: "#/components/schemas/AiUsageSums" }
         byPeriod:
@@ -5598,9 +6377,35 @@ components:
                 properties:
                   purpose: { type: string, enum: [chat, hint, explain, summary, assess, generate, import, other] }
               - { $ref: "#/components/schemas/AiUsageSums" }
+        byConnection:
+          type: array
+          description: "(v1.3)"
+          items:
+            allOf:
+              - type: object
+                required: [connectionId, connection]
+                properties:
+                  connectionId: { type: integer, nullable: true }
+                  connection: { type: string, nullable: true }
+              - { $ref: "#/components/schemas/AiUsageSums" }
+        shared:
+          type: object
+          description: "(v1.3) The shared hints and analyses: how many are stored, how often they were served, and today"
+          required: [rows, hits, hitsToday]
+          properties:
+            rows: { type: integer }
+            hits: { type: integer }
+            hitsToday: { type: integer }
+        budget:
+          type: object
+          description: "(v1.3) The daily token budget (`limit` 0 = off) and the tokens of today"
+          required: [limit, usedToday]
+          properties:
+            limit: { type: integer }
+            usedToday: { type: integer }
     AiAdminUserRow:
       type: object
-      required: [id, username, role, ai, aiAllowed, disabled, exists, suspended, chats, messages, memories, lastUsedAt, tokensIn, tokensOut]
+      required: [id, username, role, ai, aiAllowed, disabled, exists, suspended, chats, messages, memories, lastUsedAt, tokensIn, tokensOut, features, freeMode]
       properties:
         id: { type: integer }
         username: { type: string }
@@ -5616,6 +6421,7 @@ components:
         lastUsedAt: { type: integer, nullable: true, description: "The last AI call of the user; since v3.5 bank generation and file import included" }
         tokensIn: { type: integer, description: "All time, every AI call of the user; since v3.5 bank generation and file import included" }
         tokensOut: { type: integer, description: "All time, like tokensIn" }
+        features: { allOf: [{ $ref: "#/components/schemas/AiFeatures" }], description: "(v1.1) The per-user permissions (all true for administrators)" }
         freeMode: { type: boolean, description: "The user's AI Chat is in free mode (v3.6: in every row; before, only in the rows of administrators)" }
         calls:
           type: object
@@ -5638,22 +6444,23 @@ components:
         globalRunning: { type: integer, minimum: 1, maximum: 64, default: 16 }
         chatsPerUser: { type: integer, minimum: 10, maximum: 100000, default: 1000 }
         messagesPerChat: { type: integer, minimum: 20, maximum: 5000, default: 400 }
-        genPerDay: { type: integer, default: 3, description: "(v1.1) Generations per user per day" }
+        genPerDay: { type: integer, minimum: 0, maximum: 100, default: 3, description: "(v1.1) Generations per user per day" }
         genAdminsExempt: { type: integer, minimum: 0, maximum: 1, default: 1, description: "(v1.1) 1 = administrators are not limited by genPerDay" }
-        genMinSource: { type: integer, default: 30, description: "(v1.1) Questions a bank source needs (single and multiple choice)" }
-        genMinWrong: { type: integer, default: 10, description: "(v1.1) Wrong answers needed for a wrong-answer generation" }
-        genBankSingle: { type: integer, default: 14, description: "(v1.1) Single-choice questions per generated bank" }
-        genBankMulti: { type: integer, default: 6, description: "(v1.1) Multiple-choice questions per generated bank" }
-        genWrongSingle: { type: integer, default: 14, description: "(v1.1) Single-choice questions from wrong answers" }
-        genWrongMulti: { type: integer, default: 6, description: "(v1.1) Multiple-choice questions from wrong answers" }
+        genMinSource: { type: integer, minimum: 5, maximum: 2000, default: 30, description: "(v1.1) Questions a bank source needs (single and multiple choice)" }
+        genMinWrong: { type: integer, minimum: 1, maximum: 500, default: 10, description: "(v1.1) Wrong answers needed for a wrong-answer generation" }
+        genBankSingle: { type: integer, minimum: 0, maximum: 100, default: 14, description: "(v1.1) Single-choice questions per generated bank" }
+        genBankMulti: { type: integer, minimum: 0, maximum: 100, default: 6, description: "(v1.1) Multiple-choice questions per generated bank" }
+        genWrongSingle: { type: integer, minimum: 0, maximum: 100, default: 14, description: "(v1.1) Single-choice questions from wrong answers" }
+        genWrongMulti: { type: integer, minimum: 0, maximum: 100, default: 6, description: "(v1.1) Multiple-choice questions from wrong answers" }
         genCallTokens: { type: integer, minimum: 1000, maximum: 250000, default: 20000, description: "(v1.1) Tokens per AI call" }
         genMaxCalls: { type: integer, minimum: 8, maximum: 40, default: 15, description: "(v1.1) Most AI calls per generation job, for everyone" }
         importMaxCalls: { type: integer, minimum: 8, maximum: 40, default: 25, description: "(v1.1) Most AI calls per file-import job, for everyone" }
         recognizeMaxCalls: { type: integer, minimum: 8, maximum: 40, default: 20, description: "(v1.1) Most AI calls the recognition step of one imported file may make, for everyone" }
-        genRunning: { type: integer, default: 2, description: "(v1.1) Generation and import jobs running at once, server-wide" }
-        importMaxMb: { type: integer, default: 20, description: "(v1.1) Largest file of an AI import, in MiB" }
+        genUnlimited: { type: integer, minimum: 0, maximum: 1, default: 1, description: "(v1.1) 1 = no ceiling on the AI calls of a generation (`genMaxCalls` does not apply)" }
+        importUnlimited: { type: integer, minimum: 0, maximum: 1, default: 1, description: "(v1.1) 1 = no ceiling on the AI calls of a file import (`importMaxCalls` and `recognizeMaxCalls` do not apply)" }
+        genRunning: { type: integer, minimum: 1, maximum: 8, default: 2, description: "(v1.1) Generation and import jobs running at once, server-wide" }
+        importMaxMb: { type: integer, minimum: 1, maximum: 20, default: 20, description: "(v1.1) Largest file of an AI import, in MiB" }
         importMaxQuestions: { type: integer, default: 100, minimum: 1, maximum: 300, description: "(v1.1) Most questions one import may take from a file" }
-
         memoriesPerUser: { type: integer, minimum: 1, maximum: 1000, default: 30 }
         memoryTokens: { type: integer, minimum: 50, maximum: 250000, default: 200, description: "Estimated tokens per memory" }
         callsPerMinute: { type: integer, minimum: 1, maximum: 100, default: 5, description: "(v1.0) Calls per rolling 60 s" }
@@ -5696,16 +6503,31 @@ components:
         assistantMessageId: { type: integer }
         model: { type: string, description: "(v1.3) Administrators only: absent for everyone else, like `connection` and `modelFallback`. (v3.6) A normal user in free mode gets it in AI Chat (not on the study routes)" }
         newChat: { type: boolean }
-        retry: { type: boolean }
+        retry: { type: boolean, description: "A failed empty answer is written again in place" }
         free: { type: boolean, description: "(v0.8, round 2) The mode this answer is written in: the user's free mode when the question was sent (a retry: when it was retried). A chat has no mode. Always false on the study routes" }
-        chatKind: { type: string, enum: [chat, practice, exam, summary], description: "(v0.9) The kind of the chat; 'chat' for a new AI Chat chat" }
-        kind: { type: string, enum: [hint, explain, summary], description: "(v0.9) Study routes only: the kind of the answer. The keys from here on are only on the study routes (/api/ai/study/ask, /api/ai/summary/ask)" }
+        chatKind: { type: string, enum: [chat, practice, exam, summary, assess], description: "(v0.9) The kind of the chat; 'chat' for a new AI Chat chat" }
+        mode: { type: string, enum: [send, regenerate, edit], description: "(v1.3) AI Chat only, like the keys up to `modelFallback`" }
+        parentId: { type: integer, description: "(v1.3) The question of this answer" }
+        userParentId: { type: integer, nullable: true, description: "(v1.3) The message before the question" }
+        versions: { type: array, items: { type: integer }, description: "(v1.3) All versions of the answer, when there are 2 or more" }
+        userVersions: { type: array, items: { type: integer }, description: "(v1.3) After an edit: all versions of the question" }
+        connection: { type: string, description: "(v1.3) Administrators only" }
+        modelFallback: { type: boolean, enum: [true], description: "(v1.3) Administrators only: the stored model pick is gone, the default model answers" }
+        kind: { type: string, enum: [hint, explain, summary, assess], description: "(v0.9) Study routes only: the kind of the answer. The keys from here on are only on the study routes (the three `ask` routes)" }
         questionId: { type: string, nullable: true, description: "(v0.9) Study routes only; null for a summary" }
         questionNo: { type: integer, nullable: true, description: "(v0.9) Study routes only; null for a summary" }
         source: { type: string, enum: [practice, result], nullable: true, description: "(v0.9) Study routes only; null for a summary" }
         recordId: { type: integer, nullable: true, description: "(v0.9) Study routes only: the record when source is result, and for a summary; null for a practice answer" }
         sample: { allOf: [{ $ref: "#/components/schemas/AiStudySample" }], nullable: true, description: "(v0.9) Study routes only: set for a summary, null otherwise" }
         lang: { type: string, enum: [en, zh-CN, ja], description: "(v0.9) Study routes only: the reply language" }
+        shared: { type: boolean, description: "(v1.3) /api/ai/study/ask only: true = a stored shared answer, no model call" }
+        answerKey: { $ref: "#/components/schemas/AiAnswerKey" }
+        basis: { type: object, description: "(v2.5) /api/ai/assess/ask only", properties: { days: { type: integer }, records: { type: integer }, answered: { type: integer }, latestAt: { type: string } } }
+    AiAnswerKey:
+      type: array
+      description: "(v3.8) Analyses only: the answer key the text is written for, letters or (hotspot) one choice index per item. Missing for hints and for texts from before v3.8"
+      items: { oneOf: [{ type: string }, { type: integer }] }
+      example: [B]
     AiStreamThinking:
       type: object
       description: "(v0.8, round 2) data of the event thinking: always `{}`. Sent at most once, only before the first delta, when the model starts to send its reasoning (which is never logged; its text, if any, follows in `reasoning` events, AI Chat only)"
@@ -5735,11 +6557,11 @@ components:
       properties:
         status: { type: string, enum: [done] }
         tokensIn: { type: integer, nullable: true }
-        tokensOut: { type: integer, nullable: true }
-        truncated: { type: boolean }
+        tokensOut: { type: integer, nullable: true, description: "(v3.8) An incomplete answer without figures of the provider has estimates" }
+        truncated: { type: boolean, description: "The answer is incomplete: the length limit was reached or (v3.8) the context window was full, or an OpenAI-format stream ended without a finish reason or [DONE]" }
     AiStreamStopped:
       type: object
-      description: "data of the event stopped (Stop, or ai-service shutting down)"
+      description: "data of the event stopped (Stop; v3.8: an ai-service that shuts down sends the event error with ai.interrupted instead)"
       required: [status]
       properties:
         status: { type: string, enum: [stopped] }
@@ -5757,7 +6579,7 @@ components:
       description: "(v0.9) The three counts of a summary"
       required: [used, usable, wrong]
       properties:
-        used: { type: integer, description: "Wrong answers sent to the model (at most 70)" }
+        used: { type: integer, description: "Wrong answers sent to the model (at most `summaryMaxItems`, default 40)" }
         usable: { type: integer, description: "Wrong answers whose question still exists and is visible to the user" }
         wrong: { type: integer, description: "Wrong answers in the record" }
     AiRunningInfo:
@@ -5767,8 +6589,8 @@ components:
       properties:
         chatId: { type: integer }
         messageId: { type: integer }
-        chatKind: { type: string, enum: [chat, practice, exam, summary] }
-        kind: { type: string, enum: [chat, hint, explain, summary] }
+        chatKind: { type: string, enum: [chat, practice, exam, summary, assess] }
+        kind: { type: string, enum: [chat, hint, explain, summary, assess] }
         questionId: { type: string, nullable: true }
         questionNo: { type: integer, nullable: true }
         source: { type: string, enum: [practice, result], nullable: true }
@@ -5791,6 +6613,7 @@ components:
         model: { type: string, nullable: true, description: "(v1.3) Administrators only: absent for everyone else" }
         createdAt: { type: integer, description: Unix seconds }
         finishedAt: { type: integer, nullable: true, description: "Unix seconds; null while it is being written" }
+        answerKey: { $ref: "#/components/schemas/AiAnswerKey" }
     AiSummaryAnswer:
       type: object
       description: "(v0.9) A saved summary"

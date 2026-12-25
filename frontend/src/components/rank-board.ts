@@ -5,13 +5,12 @@
 // full line under the board. Same board, strokes and font as the most-missed board (components/chalk-board.ts).
 import type { RankEntry, RankMe } from '../api/dashboard.ts';
 import { BOARD_H_PHONE, BOARD_H_WIDE, BOARD_WIDE_FROM } from '../domain/dash.ts';
-import { RANK_MAX, RANK_PAD, rankLayout } from '../domain/rank-layout.ts';
+import { RANK_MAX, RANK_PAD, rankLayout, type RankLayout, type RankLayoutInput } from '../domain/rank-layout.ts';
 import { circlePoly, hachure, rng, sketchCircle, sketchCurve, sketchLine } from '../domain/sketch.ts';
 import { t } from '../i18n/index.ts';
 import { h } from '../utils/dom.ts';
 import { onClearUserData } from '../state/store.ts';
 import { fitBoard, sizeBoard, strokes, svg } from './chalk-board.ts';
-
 
 /** One point of the chart: a ranked user (the viewer's own row too) */
 export interface RankPoint {
@@ -36,7 +35,21 @@ export function rankPoints(top: readonly RankEntry[], me: RankMe): RankPoint[] {
 const PAD = RANK_PAD;
 
 let picked: { hover: string | null; pinned: string | null } = { hover: null, pinned: null };
-onClearUserData(() => { picked = { hover: null, pinned: null }; });
+/** The last layouts by width, height and what stands on the board: Home is drawn several times per visit with the same numbers, and the
+ *  search for the label places is the dear part. Read only */
+const layouts = new Map<string, RankLayout>();
+export function layoutOf(input: readonly RankLayoutInput[], w: number, hh: number): RankLayout {
+  const key = JSON.stringify([w, hh, input]);
+  let lay = layouts.get(key);
+  if (!lay) {
+    lay = rankLayout(input, w, hh);
+    // two: a board is drawn at the guessed and at its real width
+    if (layouts.size >= 2) layouts.delete(layouts.keys().next().value!);
+    layouts.set(key, lay);
+  }
+  return lay;
+}
+onClearUserData(() => { picked = { hover: null, pinned: null }; layouts.clear(); });
 
 /** The name with the "You" mark on the viewer's own row */
 const nameOf = (p: RankPoint): string => (p.self && p.key !== 'me' ? t('dash.rank.nameYou', { name: p.name }) : p.name);
@@ -138,7 +151,7 @@ export function rankBoard(all: readonly RankPoint[]): HTMLElement {
       ...strokes(sketchLine(yEnd, { x: yEnd.x + 5, y: yEnd.y + 8 }, rng(16), box), 'dash-chalk-axis'));
     // x by rank, the height by the correct answers; the line passes through every dot. A crowded board shows the rank number
     // at a dot whose name does not fit (the viewer's number keeps the "you" mark, except where only the bare number has room)
-    const lay = rankLayout(points.map((p) => ({
+    const lay = layoutOf(points.map((p) => ({
       value: p.correct, tag: p.self ? t('dash.rank.nameYou', { name: String(p.rank) }) : String(p.rank),
       name: `${p.rank}  ${nameOf(p)}`, sub: t('dash.rank.correctN', { n: p.correct }), self: p.self,
     })), w, hh);

@@ -1,8 +1,9 @@
 // Application state: one typed module-level object. Page-local UI state (filters, open panels, a pending upload preview)
 // lives in module-level variables of the page file itself; only state shared between pages lives here.
 import type {
-  AiService, AttemptKind, AttemptRequest, AuthUser, Bank, BankCategory, BanksResponse, BankSummary, HistoryEntry, Info, Mode, Progress, Question, RecordDetail, RecordSummary, Settings,
+  AiService, AttemptKind, AttemptRequest, AuthUser, Bank, BankCategory, BanksResponse, BankSummary, HistoryEntry, Info, Mode, Progress, Question, RecordDetail, RecordSummary, SavedRow, Settings,
 } from '../types/api.ts';
+import type { Away } from './saved-sync.ts';
 import type { UnsavedState } from './unsaved.ts';
 import { poolOf, type Answer } from '../domain/grading.ts';
 import type { Lang } from '../domain/language.ts';
@@ -50,8 +51,10 @@ export interface Session {
   timeUp: boolean;
   /** v2.6: the language the questions are wanted in during this session (starts from the default setting; the quiz switch changes only this) */
   lang: Lang;
-  /** v3.4: the user's crossed-out options per question (never an answer, never sent) */
+  /** v3.4: the user's crossed-out options per question (never an answer) */
   strikes: Strikes;
+  /** v3.8: the clock stands still at `base` (the session goes on elsewhere or has ended there, the page is covered) */
+  stopped?: boolean;
 }
 
 export interface ResultRow {
@@ -81,7 +84,17 @@ export interface ResultState {
   /** v1.1: how the exam ended; null for a practice */
   ended: 'submit' | 'timeUp' | null;
   /** v1.3 (A1): set while the result is not saved (the request kept for the banner's retry); gone once it is saved and the "saved" line has shown */
-  unsaved?: { body: AttemptRequest; state: UnsavedState };
+  unsaved?: {
+    body: AttemptRequest;
+    state: UnsavedState;
+    /** v3.8: when it was finished (ms) */
+    finishedAt: number;
+    /** v3.8: it is kept in unsent-results.ts and sent by itself (else the answers are still the saved, unfinished copy) */
+    auto: boolean;
+    /** v3.8: the time ran out while the server gave no answer: as in unsent-results.ts */
+    ask?: boolean;
+    rev?: number;
+  };
 }
 
 export interface SetupConfig {
@@ -125,6 +138,10 @@ export interface AppState {
   recordCache: Map<number, RecordDetail>;
   cfg: SetupConfig;
   session: Session | null;
+  /** v3.8: the open quiz goes on on another device / in another window, or has ended there: the quiz page is covered */
+  away: Away | null;
+  /** v3.8: the unfinished sessions of the account as the server last listed them (this browser's own copy is in localStorage) */
+  unfinished: SavedRow[];
   result: ResultState | null;
   rvFilter: 'wrong' | 'open' | 'all';
   timer: number | null;
@@ -155,6 +172,8 @@ export const S: AppState = {
   recordCache: new Map(),
   cfg: { mode: 'all', selected: null, known: [], count: null, shuffle: false },
   session: null,
+  away: null,
+  unfinished: [],
   result: null,
   rvFilter: 'wrong',
   timer: null,
@@ -190,6 +209,18 @@ export function syncSelection(): void {
     for (const k of [...c.selected]) if (!keys.includes(k)) c.selected.delete(k);
   }
   c.known = keys;
+}
+
+/**
+ * v3.8: ticks exactly the usable sheets of one bank for Exam & practice (mode "all questions"); false when the bank is not in the
+ * list. Only for a button that names the bank: banks are never ticked by themselves.
+ */
+export function selectBank(id: number): boolean {
+  const bank = S.banks.find((b) => b.id === id);
+  if (!bank) return false;
+  S.cfg.selected = new Set(bank.sheets.filter((s) => s.usable > 0).map((s) => sheetKey(bank.id, s.name)));
+  S.cfg.mode = 'all';
+  return true;
 }
 
 export function setBankData(bank: Bank, banks: BankSummary[], categories?: BankCategory[]): void {
@@ -268,6 +299,8 @@ export function clearUserData(): void {
   S.recordCache.clear();
   S.cfg = { mode: 'all', selected: null, known: [], count: null, shuffle: false };
   S.session = null;
+  S.away = null;
+  S.unfinished = [];
   S.result = null;
   S.rvFilter = 'wrong';
   S.aiService = null;

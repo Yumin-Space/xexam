@@ -7,8 +7,9 @@
 use crate::config::Config;
 use serde::Deserialize;
 use std::path::PathBuf;
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
+use tokio::sync::Notify;
 use zeroize::Zeroizing;
 
 /// File name of the token in the link directory.
@@ -269,6 +270,8 @@ pub struct Link {
     state: Mutex<LinkState>,
     /// A whole ordinary call (the long poll of the location worker adds its wait to it)
     backend_total: Duration,
+    /// Given once when the main service stops answering (see [`Link::lost_signal`])
+    lost: Arc<Notify>,
 }
 
 /// The shortest internal token accepted (the same as the main backend's).
@@ -344,6 +347,7 @@ impl Link {
             token: RwLock::new(None),
             state: Mutex::new(LinkState::default()),
             backend_total: cfg.timeouts.backend_total,
+            lost: Arc::new(Notify::new()),
         };
         link.load();
         Ok(link)
@@ -472,11 +476,28 @@ impl Link {
         self.state().connected
     }
 
-    fn note_failed(&self) {
+    /// The signal given when a call finds the main service gone after it was connected. The heartbeat task waits for it:
+    /// the main service keeps the last state report in memory only, so after its restart AI+ would count as unavailable
+    /// until the next regular report.
+    pub fn lost_signal(&self) -> Arc<Notify> {
+        self.lost.clone()
+    }
+
+    /// A call failed; `true` when the link was connected until now.
+    fn note_failed(&self) -> bool {
         let mut st = self.state();
-        if st.connected {
-            st.connected = false;
+        let was = std::mem::replace(&mut st.connected, false);
+        if was {
             tracing::info!("AI link: lost the main service");
+        }
+        was
+    }
+
+    /// The main service could not be reached, or the connection broke: a restart, most likely. An error status or an
+    /// unreadable answer is not that (one failing route would ask for a report again and again).
+    fn note_unreachable(&self) {
+        if self.note_failed() {
+            self.lost.notify_one();
         }
     }
 
@@ -546,7 +567,7 @@ impl Link {
         let mut resp = match sent {
             Ok(r) => r,
             Err(_) => {
-                self.note_failed();
+                self.note_unreachable();
                 return Err(LinkError::Failed);
             }
         };
@@ -577,7 +598,7 @@ impl Link {
                 }
                 Ok(None) => break,
                 Err(_) => {
-                    self.note_failed();
+                    self.note_unreachable();
                     return Err(LinkError::Failed);
                 }
             }

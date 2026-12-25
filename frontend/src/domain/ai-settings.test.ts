@@ -10,11 +10,12 @@ import test from 'node:test';
 import {
   jobTime, aiServiceOf, AI_TABS, AS_KEYS, barPercent, BANK_KEYS, blankForm, CALLS_KEYS, CAP_KEYS, CHAT_KEYS, compBad, compTotal, CONTENT_KEYS,
   confirmHostOf, connLabel, connPayload, connResult, DEFAULT_LIMITS, defaultUnusable, defaultUrl, fieldOfError, fieldsOf, filterModels,
-  firstChoice, focusAfterClear, formOf, formProblem, genCallLive, hashOfTab, headerClash, hostOf, httpWarning, inferFormat, isDirty,
+  firstChoice, focusAfterClear, formOf, formProblem, genCallLive, genCallsShort, hashOfTab, headerClash, hostOf, httpWarning, inferFormat, isDirty,
   isRotation, keyAfter, keyLine, LENGTH_KEYS, limitIssue, limitProblem, LIMIT_KEYS, LIMIT_RANGES, limitsFormOf, limitsUpdate,
   modelGroups, modelKind, movesKeys, nameProblem, newDefaultChoices, orderModels, originOf, parseRefKey, perCall, rangeOf, refKey,
   refOf, retentionOf, reusableFrom, serviceCause, SERVER_KEYS, SHARE_KEYS, shownCode, slotModel, slotNote, slotUsing, SLOTS,
-  FORMATS, connGroups, connOn, hashOfSafety, PACE_KEYS, paceEffective, SAFETY_SUBS, slotFeature, slotOn, subOfHash, subOfKey, SUB_KEYS, statusCards, suggestName, SUMMARY_KEYS, ASSESS_KEYS, SVC_WAIT_MS, tabOfHash, testHint, urlAfterSwitch, blockTag, callsFigures, todayCell, convTotals,
+  FORMATS, connGroups, connOn, hashOfSafety, PACE_KEYS, paceEffective, SAFETY_SUBS, slotFeature, slotOn, subOfHash, subOfKey, SUB_KEYS, statusCards, suggestName, SUMMARY_KEYS, ASSESS_KEYS, SVC_WAIT_MS, tabOfHash, urlAfterSwitch, blockTag, callsExempt, callsFigures, todayCell, convTotals,
+  emptyListNote, inSentence, listSummary, mergeConnForm, mergeLimitsForm, validChoice,
 } from './ai-settings.ts';
 import type { AiConnection, AiModelList, AiPoolModel, AiService, AiSettings } from '../types/api.ts';
 
@@ -74,13 +75,7 @@ test('a user who is not an administrator sees setup problems as "not set up corr
   for (const code of ['ai.up.timeout', 'ai.up.rateLimit', 'ai.busy', 'ai.disabled']) assert.equal(shownCode(code, false), code);
 });
 
-test('test hints and the field of a refused save', () => {
-  assert.equal(testHint('ai.up.auth'), 'auth');
-  assert.equal(testHint('ai.up.notFound'), 'model');
-  assert.equal(testHint('ai.up.badRequest'), 'model');
-  assert.equal(testHint('ai.up.connect'), 'connect');
-  assert.equal(testHint('ai.up.timeout'), 'slow');
-  assert.equal(testHint(null), null);
+test('the field of a refused save', () => {
   assert.equal(fieldOfError({ code: 'ai.badKey', field: 'gatewayKey' }), 'gatewayKey');
   assert.equal(fieldOfError({ code: 'ai.headerClash', field: 'apiKey' }), 'apiKey');
   assert.equal(fieldOfError({ code: 'ai.badUrl' }), 'baseUrl');
@@ -216,6 +211,41 @@ test('the calls line, the block tag and the today cell of an AI+ user', () => {
   assert.equal(todayCell(undefined, 100), '–');
 });
 
+test('an administrator without a limit has the counts alone; with the box off, and for everyone else, "used / limit"', () => {
+  const calls = { used: { minute: 2, hour: 7, day: 37 }, blocked: null };
+  assert.equal(callsExempt('admin', undefined), true, 'the default: administrators are exempt');
+  assert.equal(callsExempt('admin', { callsAdminsExempt: 0 }), false);
+  assert.equal(callsExempt('user', { callsAdminsExempt: 1 }), false);
+  assert.equal(callsExempt(undefined, undefined), false);
+  assert.deepEqual(callsFigures(calls, undefined, true), { minute: '2', hour: '7', day: '37' });
+  assert.equal(callsFigures(calls, undefined, false)?.day, '37 / 100');
+  assert.equal(todayCell(3, 100, true), '3');
+  assert.equal(todayCell(undefined, 100, true), '–');
+});
+
+test('each tab checks and saves its own limits: a wrong value on the other tab neither blocks nor goes along', () => {
+  const form = { ...limitsFormOf({}), callsPerHour: '2', genMinSource: '40' };
+  assert.equal(limitIssue(form, undefined, BANK_KEYS), null, 'hour below minute is a matter of the safety tab');
+  assert.deepEqual(limitIssue(form, undefined, AS_KEYS), { key: 'callsPerHour', kind: 'order' });
+  assert.deepEqual(limitsUpdate({}, form, BANK_KEYS), { genMinSource: 40 });
+  const bad = { ...limitsFormOf({}), genMinSource: '1', genBankSingle: '0', genBankMulti: '0', chatsPerUser: '777' };
+  assert.equal(limitIssue(bad, undefined, AS_KEYS), null);
+  assert.deepEqual(limitIssue(bad, undefined, BANK_KEYS), { key: 'genMinSource', kind: 'range' });
+  assert.deepEqual(limitsUpdate({}, bad, AS_KEYS), { chatsPerUser: 777 });
+});
+
+test('limits read again: a typed field keeps its text, the others follow the service, saved ones are reset', () => {
+  const before = { chatsPerUser: 1000, messagesPerChat: 400 };
+  const form = { ...limitsFormOf(before), chatsPerUser: '777', genMinSource: 'x' };
+  const now = { chatsPerUser: 900, messagesPerChat: 500 };
+  const m = mergeLimitsForm(form, before, now);
+  assert.deepEqual([m.chatsPerUser, m.messagesPerChat, m.genMinSource], ['777', '500', 'x']);
+  const after = mergeLimitsForm(form, before, { ...before, chatsPerUser: 777 }, AS_KEYS);
+  assert.deepEqual([after.chatsPerUser, after.genMinSource], ['777', 'x'], 'the other tab keeps what is typed');
+  assert.equal(mergeLimitsForm(form, before, now, ['chatsPerUser']).chatsPerUser, '900');
+  assert.deepEqual(mergeLimitsForm(null, null, now), limitsFormOf(now), 'the first read');
+});
+
 test('the conversation figures that go with the usage', () => {
   assert.deepEqual(convTotals([]), { chats: 0, messages: 0, memories: 0 });
   assert.deepEqual(convTotals([{ chats: 2, messages: 10, memories: 1 }, { chats: 3, messages: 5, memories: 0 }]), { chats: 5, messages: 15, memories: 1 });
@@ -248,6 +278,13 @@ test('v1.1: perCall vectors are the Rust ones; the live line of the length field
   assert.deepEqual(genCallLive('1000', LIMIT_RANGES), { q: 1 });
   assert.equal(genCallLive('999', LIMIT_RANGES), null);
   assert.equal(genCallLive('abc', LIMIT_RANGES), null);
+  // too few calls for the questions of the larger mode: how many are needed
+  const f = { ...limitsFormOf(DEFAULT_LIMITS), genUnlimited: '0', genBankSingle: '60', genBankMulti: '20', genMaxCalls: '15' };
+  assert.equal(genCallsShort(f, LIMIT_RANGES), 16);
+  assert.equal(genCallsShort({ ...f, genMaxCalls: '16' }, LIMIT_RANGES), null, 'enough');
+  assert.equal(genCallsShort({ ...f, genUnlimited: '1' }, LIMIT_RANGES), null, 'no limit');
+  assert.equal(genCallsShort({ ...f, genMaxCalls: '' }, LIMIT_RANGES), null, 'still typing');
+  assert.equal(genCallsShort({ ...f, genCallTokens: '2400' }, LIMIT_RANGES), 80, 'one question per call');
 });
 
 
@@ -494,6 +531,62 @@ test('the merged model list: one group per connection, listed models (chat first
   // a failed pool row is not ticked
   const failed = v13({ pool: [pool(4, 1, 'demo-chat-small', { status: 'failed' })] });
   assert.equal(modelGroups(null, failed, '')[0]?.models[0]?.inPool, false);
+});
+
+test('why a picker is empty and the lines under the rows: loading, no match, a list that could not be read, no list', () => {
+  const s = v13({ connections: [conn(), conn({ id: 2, name: 'second' }), conn({ id: 3, name: 'third' })], pool: [] });
+  const row = (id: number, over: Partial<AiModelList['connections'][number]>): AiModelList['connections'][number] =>
+    ({ id, name: 'x', provider: 'openai', status: 'ok', listed: true, error: null, models: [], ...over });
+  const g = modelGroups({ connections: [
+    row(1, { models: [{ id: 'demo-chat-small', context: null, poolId: null, status: null }] }),
+    row(2, { listed: false, error: 'ai.up.timeout' }),
+    row(3, { enabled: false, listed: false }),
+  ] }, s, '');
+  assert.deepEqual(g.map((x) => [x.listed, x.error]), [[true, null], [false, 'ai.up.timeout'], [null, null]], 'a row read while the connection was off: not asked yet');
+  const [one, two, three] = g as [(typeof g)[0], (typeof g)[0], (typeof g)[0]];
+  assert.equal(emptyListNote([two], true, false), 'loading');
+  assert.deepEqual(emptyListNote([two], false, false), { error: 'ai.up.timeout' });
+  assert.deepEqual(emptyListNote([two], false, true), { error: 'ai.up.timeout' }, 'nothing to match in: the reason says more');
+  assert.equal(emptyListNote([one], false, true), 'noMatch');
+  assert.equal(emptyListNote([three], false, false), null);
+  assert.equal(emptyListNote([{ ...two, status: 'broken' }], false, false), null, 'the header already says it');
+  assert.deepEqual(listSummary(g), { n: 1, failed: [{ name: 'second', error: 'ai.up.timeout' }], noList: false });
+  assert.deepEqual(listSummary([{ ...two, error: null }]), { n: 0, failed: [], noList: true });
+  assert.deepEqual(listSummary([two]), { n: 0, failed: [{ name: 'second', error: 'ai.up.timeout' }], noList: false }, 'a failure is not "does not list its models"');
+  assert.deepEqual(listSummary([{ ...two, status: 'broken' }]), { n: 0, failed: [], noList: false });
+  assert.deepEqual(listSummary([]), { n: 0, failed: [], noList: false });
+});
+
+test('a reason inside a sentence loses its own full stop', () => {
+  assert.deepEqual(['Try again shortly.', '\u8bf7\u7a0d\u540e\u518d\u8bd5\u3002', 'HTTP 502'].map(inSentence), ['Try again shortly', '\u8bf7\u7a0d\u540e\u518d\u8bd5', 'HTTP 502']);
+});
+
+test('the first choice is dropped when its connection is gone, off, or broken with another one at hand', () => {
+  const s = v13({ connections: [conn(), conn({ id: 2, name: 'second' })], pool: [pool(5, 2, 'demo-chat-large')] });
+  assert.equal(validChoice('1|demo-chat-small', s, null), '1|demo-chat-small');
+  assert.equal(validChoice('9|demo-chat-small', s, null), '', 'deleted');
+  assert.equal(validChoice('', s, null), '');
+  assert.equal(validChoice('1|demo-chat-small', { ...s, connections: [conn({ enabled: false }), conn({ id: 2 })] }, null), '', 'switched off');
+  assert.equal(validChoice('1|demo-chat-small', { ...s, connections: [conn({ status: 'broken' }), conn({ id: 2 })] }, null), '', 'broken, another model can be used');
+  assert.equal(validChoice('1|demo-chat-small', { connections: [conn({ status: 'broken' })], pool: [] }, null), '1|demo-chat-small', 'broken but the only one: it can be tested');
+  // Picked by hand: a broken connection can be tested again, one that is gone or off still cannot
+  const broken = { ...s, connections: [conn({ status: 'broken' }), conn({ id: 2 })] };
+  assert.equal(validChoice('1|demo-chat-small', broken, null, true), '1|demo-chat-small', 'picked by hand');
+  assert.equal(validChoice('9|demo-chat-small', broken, null, true), '', 'picked by hand, then deleted');
+  assert.equal(validChoice('1|demo-chat-small', { ...s, connections: [conn({ enabled: false }), conn({ id: 2 })] }, null, true), '', 'picked by hand, then switched off');
+});
+
+test('the open form after a change elsewhere: untouched fields follow, typed ones and the keys stay', () => {
+  const base = conn({ rev: 3 });
+  const now = conn({ rev: 4, name: 'renamed', baseUrl: 'https://new.example.com/v1' });
+  const typed = { ...formOf(base), name: 'mine', keys: { apiKey: 'sk-demo-0000-2222', gatewayKey: '' } };
+  const m = mergeConnForm(typed, base, now);
+  assert.deepEqual([m.name, m.baseUrl, m.keys.apiKey], ['mine', 'https://new.example.com/v1', 'sk-demo-0000-2222']);
+  assert.equal(connPayload(now, m).rev, 4);
+  assert.equal(connPayload(base, typed).rev, 3, 'a save sends the rev the form was opened with, so the service sees the conflict');
+  assert.equal(mergeConnForm({ ...formOf(base), baseUrl: 'https://mine.example.com/v1' }, base, now).baseUrl, 'https://mine.example.com/v1');
+  assert.equal(mergeConnForm(formOf(base), base, conn({ provider: 'gateway', format: 'anthropic' })).provider, 'gateway');
+  assert.equal(isDirty(now, mergeConnForm(formOf(base), base, now)), false);
 });
 
 test('the model preselected for the first switch-on, the new-default choices and the key donors', () => {

@@ -3,20 +3,26 @@
 // prompt) and tells the pages when it changes (`onPushChange`). The pure rules (what state a device is in, which guide step
 // shows) live in domain/push-env.ts.
 import { goHash } from './app-back.ts';
+import { checkAppUpdate } from './app-update.ts';
 import { sayHello } from '../api/devices.ts';
 import { ApiError } from '../api/client.ts';
 import { fetchPushConfig, sendPushTest, subscribePush } from '../api/push.ts';
-import { detectEnv, devicePushState, pushGate, type DevicePushState, type GuideInputs, type PushEnv, type PushGate } from '../domain/push-env.ts';
+import {
+  cannotSubscribe, detectEnv, devicePushState, pushGate, pushNeedsDraw, type DevicePushState, type GuideInputs, type PushDrawn, type PushEnv, type PushGate,
+} from '../domain/push-env.ts';
+import { LocalError } from '../i18n/errors.ts';
 import type { Device, PushConfig, PushPermission, PushSwitches, PushTestResponse } from '../types/api.ts';
 import { isAppMode } from '../utils/app-mode.ts';
 import { PHONE_MQ, TOUCH_MQ, installedNow, matches } from '../utils/media.ts';
-import { noteDiscarded } from './saved-marker.ts';
+import { noteDiscarded } from './saved-sync.ts';
 import { loadSaved, storedSessionKey } from './session-storage.ts';
 import { guideTestKey, paths, pushChoiceKey, pushConfirmKey, storageOwner } from './storage-keys.ts';
 import { S } from './store.ts';
 
 export interface PushView { env: PushEnv; permission: PushPermission; subscribed: boolean; accountOn: boolean;
-  courier: boolean | null; serverKey: boolean; device: Device | null; installPrompt: boolean; busy: boolean; installed: boolean }
+  courier: boolean | null; serverKey: boolean; device: Device | null; installPrompt: boolean; busy: boolean; installed: boolean;
+  /** v3.8: notifications are allowed, but the last try to subscribe this device failed for good (no push service) */
+  cannotSubscribe: boolean }
 
 /** The browser's install prompt event (not in the DOM typings) */
 interface InstallPromptEvent extends Event {
@@ -37,6 +43,8 @@ let device: Device | null = null;
 let browserSub = false;
 /** The server holds this device's subscription (the answers of hello / subscribe say so) */
 let serverSub = false;
+/** The last try to subscribe failed although notifications are allowed: this device cannot do it (never holds anybody back) */
+let subscribeFailed = false;
 let busy = false;
 let deferred: InstallPromptEvent | null = null;
 /** The first hello and subscription check of this sign-in are done: pages may judge the device now */
@@ -112,6 +120,7 @@ function gateInputs(isReady: boolean): Parameters<typeof pushGate>[0] | null {
   return {
     env: v.env, admin: S.user.role === 'admin', enabled: sys.enabled, required: sys.required, permission: v.permission,
     subscribed: v.subscribed, accountOn: v.accountOn, serverKey: v.serverKey, chosen: choiceMade(), ready: isReady,
+    cannotSubscribe: v.cannotSubscribe,
   };
 }
 
@@ -132,11 +141,40 @@ export function pushGatePending(): boolean {
   return g != null && pushGate(g) !== 'none';
 }
 
-/** The gate was drawn instead of the page at the last render (so a push change redraws even the quiz route) */
-let gateShown = false;
-export const gateIsShown = (): boolean => gateShown;
-export function noteGateShown(v: boolean): void {
-  gateShown = v;
+/** What the last render showed of all this (main.ts notes it at every drawing) */
+let drawn: PushDrawn = { gate: 'none', key: '' };
+/** The gate was drawn instead of the page at the last render */
+export const gateIsShown = (): boolean => drawn.gate === 'choice' || drawn.gate === 'required';
+
+function drawnNow(): PushDrawn {
+  const gate = pushGateNow();
+  const { inFlow: _, ...guide } = guideInputs(false);
+  return {
+    gate: gate === 'none' && pushGatePending() ? 'pending' : gate,
+    key: JSON.stringify([guide, ready, pushRequired(), cfg?.courier ?? null, busy, subscribeFailed, device?.id ?? null, device?.push ?? null]),
+  };
+}
+
+export function notePushDrawn(): void {
+  drawn = drawnNow();
+}
+
+/**
+ * Draws the page again (`draw`) when something of the notification state that it shows has changed, once for the changes of one
+ * task. `ready`: a page of the app is up (not the sign-in pages, not loading). `atOnce`: the gate comes or goes, or the person is in
+ * Settings, where these things are switched; anything else is only news.
+ */
+export function drawOnPushChange(ready: () => boolean, draw: (atOnce: boolean) => void): void {
+  let queued = false;
+  onPushChange(() => {
+    if (queued) return;
+    queued = true;
+    queueMicrotask(() => {
+      queued = false;
+      const now = drawnNow();
+      if (ready() && pushNeedsDraw(drawn, now, S.route.name, S.navOpen)) draw(drawn.gate !== 'none' || now.gate !== 'none' || S.route.name === 'settings');
+    });
+  });
 }
 
 function emit(): void {
@@ -227,6 +265,7 @@ export function pushView(): PushView {
     installPrompt: deferred != null,
     busy,
     installed: readGuide().installed,
+    cannotSubscribe: subscribeFailed,
   };
 }
 
@@ -264,6 +303,8 @@ export function registerServiceWorker(): void {
     // v3.3 installed app: a notification tap closes open dialogs (also when it lands on the same page)
     if (isAppMode()) document.querySelectorAll<HTMLDialogElement>('dialog[open]').forEach((dl) => dl.close('cancel'));
     goHash(d.url.startsWith('/#/') ? d.url.slice(1) : '#/');
+    // v3.8: the notification about a new version: the page it opens is the new app, not the one that is still running
+    if (d.url === '/#/about') void checkAppUpdate('needed');
   });
 }
 
@@ -346,16 +387,50 @@ function writeConfirmed(endpoint: string): void {
 
 const DAY_S = 86400;
 
+/** How long the browser may take to subscribe: on a filtered network the push service never answers */
+const SUBSCRIBE_MS = 10_000;
+
+const errorName = (e: unknown): string => String((e as { name?: unknown } | null)?.name ?? '');
+
+/** The browser's subscription, or an error after SUBSCRIBE_MS. A subscription that comes later is still sent to the server. */
+function subscribeBrowser(reg: ServiceWorkerRegistration, key: Uint8Array): Promise<PushSubscription> {
+  const gen = generation;
+  return new Promise((resolve, reject) => {
+    let late = false;
+    const timer = window.setTimeout(() => {
+      late = true;
+      reject(new Error('no answer from the push service'));
+    }, SUBSCRIBE_MS);
+    reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key as BufferSource }).then((sub) => {
+      window.clearTimeout(timer);
+      if (!late) resolve(sub);
+      else if (gen === generation) void ensureSubscription(true).catch(() => {});
+    }, (e: unknown) => {
+      window.clearTimeout(timer);
+      reject(e as Error);
+    });
+  });
+}
+
+/** This device cannot do it (see `cannotSubscribe`): remembered for this page load, and told in words */
+function noteSubscribeFailed(): LocalError {
+  subscribeFailed = true;
+  emit();
+  return new LocalError('guide.notify.noService');
+}
+
 /**
  * Makes sure the browser holds a subscription for the server's current key and the server knows it. Needs the permission.
- * `force` confirms to the server even when it was confirmed recently. Throws on failure (callers decide what to show).
+ * `force` confirms to the server even when it was confirmed recently; `tap`: the person asked for it just now. Throws on failure
+ * (callers decide what to show).
  */
-async function ensureSubscription(force: boolean, retry = true): Promise<void> {
+async function ensureSubscription(force: boolean, tap = false, retry = true): Promise<void> {
   const gen = generation;
   const config = await getConfig(false);
   if (!config?.publicKey) throw new Error('no push key');
   const reg = await registration();
-  if (!reg) throw new Error('no service worker');
+  if (gen !== generation) return;
+  if (!reg) throw noteSubscribeFailed();
   const key = b64urlToBytes(config.publicKey);
   let sub = await reg.pushManager.getSubscription();
   let fresh = false;
@@ -365,7 +440,12 @@ async function ensureSubscription(force: boolean, retry = true): Promise<void> {
     sub = null;
   }
   if (!sub) {
-    sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key as BufferSource });
+    try {
+      sub = await subscribeBrowser(reg, key);
+    } catch (e) {
+      if (gen === generation && permission() === 'granted' && cannotSubscribe(errorName(e), tap)) throw noteSubscribeFailed();
+      throw e;
+    }
     fresh = true;
   }
   if (gen !== generation) return;
@@ -373,6 +453,7 @@ async function ensureSubscription(force: boolean, retry = true): Promise<void> {
   // At most one confirmation a day per user, unless the subscription is new or the caller insists
   const c = readConfirmed();
   if (!force && !fresh && serverSub && c && c.e === sub.endpoint && Date.now() / 1000 - c.t < DAY_S) {
+    subscribeFailed = false;
     emit();
     return;
   }
@@ -386,6 +467,7 @@ async function ensureSubscription(force: boolean, retry = true): Promise<void> {
     if (gen !== generation) return;
     device = r.device;
     serverSub = r.device.push || serverSub;
+    subscribeFailed = false;
     writeConfirmed(sub.endpoint);
     emit();
   } catch (e) {
@@ -393,8 +475,10 @@ async function ensureSubscription(force: boolean, retry = true): Promise<void> {
     if (e instanceof ApiError && e.code === 'push.staleKey' && retry) {
       cfg = null;
       await getConfig(true);
-      return ensureSubscription(true, false);
+      return ensureSubscription(true, tap, false);
     }
+    // The server will never take the address this browser gave: no other try can change that
+    if (gen === generation && e instanceof ApiError && (e.code === 'push.badEndpoint' || e.code === 'push.badKeys')) throw noteSubscribeFailed();
     throw e;
   }
 }
@@ -414,6 +498,7 @@ async function refreshLocal(): Promise<void> {
   }
   if (gen !== generation) return;
   const changed = has !== browserSub || perm !== seenPerm;
+  if (perm !== seenPerm) subscribeFailed = false;
   browserSub = has;
   seenPerm = perm;
   // The user changed the permission in the browser's settings: the server hears about it
@@ -476,10 +561,13 @@ function installWatchers(): void {
   });
 }
 
-/** The saved session that the question bank no longer holds is invisible in the UI: its reminders must stop */
+/**
+ * The saved session that the question bank no longer holds is invisible in the UI: its reminders must stop. v3.8: this ends it on
+ * every device, so never when the banks themselves are missing (an error, no bank at all for the moment)
+ */
 function noteOrphanSaved(): void {
   const key = storedSessionKey();
-  if (key && S.bank && !loadSaved(S.bank)) noteDiscarded(key);
+  if (key && S.bank && !S.bank.error && S.bank.questions.length > 0 && !loadSaved(S.bank)) noteDiscarded(key);
 }
 
 export async function initDevice(): Promise<void> {
@@ -544,7 +632,7 @@ export function enablePush(): Promise<DevicePushState> {
         await hello();
         return stateNow(env);
       }
-      await ensureSubscription(true);
+      await ensureSubscription(true, true);
       return stateNow(env);
     } finally {
       if (gen === generation) {
@@ -608,6 +696,9 @@ export function reopenGuide(): void {
   reopened = true;
   emit();
 }
+
+/** The guide was opened from Settings (then it stands at the top of Home; by itself it comes after the tiles) */
+export const guideReopened = (): boolean => reopened;
 
 export function skipInstall(): void {
   writeGuide({ skippedInstall: true });
@@ -685,6 +776,7 @@ export function resetPushState(): void {
   device = null;
   browserSub = false;
   serverSub = false;
+  subscribeFailed = false;
   busy = false;
   ready = false;
   inFlow = false;

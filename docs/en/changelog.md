@@ -6,6 +6,83 @@ The changes in each version of Xexam, newest first. The **About Xexam** page of 
 
 <!-- Every update adds one entry at the very top of all three changelogs (docs/en, docs/ja and docs/zh-CN): ### vX.Y — date, with the version equal to CODE_VERSION in VERSION and the same headings in all three (CI checks this). The About page shows the entries and the GitHub Release notes come from the English one, so keep to simple Markdown: paragraphs, "- " bullets, nested "  - " bullets, **bold** and `code`. Links are relative to this folder. -->
 
+### v3.8 — 2026-12-25
+
+**An unfinished exam or practice now belongs to your account: start on the phone, go on at the computer, and once it is finished it is gone everywhere. There are also many improvements to exams and practice, the import, the AI features, administration and speed. Main schema 15, AI schema 12, each after a backup copy; upgrade the three images together ("v3.7 → v3.8" in [migration.md](migration.md)).**
+
+- **All your devices**
+  - Every device where you are signed in shows the same **Continue** card on Home and on **Exam & practice**, with the question bank, how far you are and the device you used last. Finished or discarded on one device, it disappears on the others.
+  - When you come back to a device, its open exam or practice shows the newest state. If it is open on two devices, the one you do not use says **In progress on another device**, its clock stands still, and **Continue here** takes over.
+  - A timed exam is never ended by a device that you are not using.
+  - An exam or practice finished without a connection is finished: the result is kept on the device and sent by itself, with the time you finished. If it was already submitted elsewhere, the result saved first counts.
+  - Study records, the wrong-answer notebook and settings changed on one device show on the others without a reload.
+  - When Xexam was updated, open pages say so in a line with a reload button (for updates after v3.8).
+- **Exams, practice and results**
+  - After **Check answer**, **Next** is the coloured button, the options keep their height, and on a phone the page moves up when the verdict would be hidden.
+  - Keyboard: `Enter` checks the answer and goes on, `1`–`8` choose an answer like `A`–`H`. Enter never submits an exam or finishes a practice.
+  - On a computer the button bar stays at the bottom of the window, and the answer sheet fits the window and follows the current question. The chosen filter stays while you go from question to question.
+  - The choices of hotspot questions look like choices again: a round mark, blue when picked.
+  - The finish dialog lists open and marked questions on separate lines and takes you to the first one.
+  - The time of a practice or an exam without a limit stands still while the page is not on the screen.
+  - **Retake exam** keeps the time limit.
+  - Results with hundreds of questions open at once; the round button that jumps to a question now also works on result pages and computers.
+  - On phones the steps after a result are buttons with their names instead of icons.
+  - An exam or practice may have up to 10,000 questions; before, only the first 2,000 results were saved.
+- **Home and starting**
+  - On phones Home shows the unfinished exam and the tiles first and the setup guide after them. An open Home shows new numbers when you come back to it.
+  - **Same as last time** ticks the sheets of your last exam or practice again.
+  - On phones **Count**, **Shuffle** and **Time limit** share one line, so more of the bank list is visible.
+  - The number of questions you typed is kept, and typing is no longer interrupted by a refresh.
+  - Tick boxes have a new look, with a dash when only a part is selected.
+- **Question banks and import**
+  - On a computer the bank list is at the left and importing at the right. On phones the toolbar for ticked banks appears at the bottom of the screen.
+  - An Excel upload shows its progress and can be stopped, and **Start an exam** after an import opens with the new bank ticked.
+  - Excel files with only English, or with English and Chinese, can be imported.
+  - Answers written with the option's text or as a simple sentence, and lists or dialogues inside a question, are read correctly. Second explanations and remarks under the answer are kept.
+  - The preview also lists questions whose Chinese or Japanese text does not line up with the English one.
+  - If somebody changed the bank after your preview and more questions would be retired than it said, nothing is imported.
+  - Deleting single sheets without their study records no longer empties the wrong-answer notebook. The dialogs say whose records are deleted.
+  - Sheets are listed in the order of the workbook, and the Word download shows an explanation in another language when its own is missing.
+- **AI**
+  - **AI import** follows the answers of the file in many more layouts (answer keys at the end, tables, ticks in Word), reads more PDF and Word files, leaves out only the questions that are too long, and says before the import which answers the AI had to decide.
+  - **AI questions**: a job that ends early gives a bank when at least half of the questions are ready. Explanations point at the wrong option far less often, and fewer good questions are refused.
+  - **AI hint** is hidden much less often without need, and hints that do give the answer away are found in more forms.
+  - **Regenerate** keeps the old answer on the screen until the new one arrives, and a note says when the answer of a question was changed after its analysis was written.
+  - A short loss of the connection no longer makes the AI buttons disappear, and the text already written stays.
+  - **AI Chat**: tables, quotes and nested lists; every chat keeps its half-written message; messages from another device appear when you come back; long answers run smoothly on phones.
+  - An answer that breaks off or comes back empty says why and can be tried again.
+  - **AI usage** and the daily token budget also count answers that were stopped or broke off, with estimated numbers.
+- **Administration**
+  - **AI settings**: on a computer every feature is one line; several features can be set one after another without waiting; each tab saves only its own values; a change made on another device is not overwritten.
+  - **System log**: the activity details are in the interface language, the lists are easier to read on phones, and keeping fewer days asks first.
+  - **User management**: **Active now** is right in every time zone, and a refused **Add user** form marks the field.
+  - **Notifications**: no reminder while you are answering, one notification for several new banks, and a phone that cannot reach its push service is no longer locked out when notifications are required.
+- **Easier to use everywhere**
+  - Buttons react to a press, messages appear above an open dialog, dialog buttons on phones have the full width, and in a dialog on a computer Enter confirms; when something would be deleted or left unfinished, the way back is selected instead.
+  - While the app loads, a start screen in your theme replaces the empty page.
+  - Better for the keyboard, for screen readers and with the contrast themes of Windows.
+- **Speed and database**
+  - The first start, and the first one after an update, is faster: only the texts of your language are downloaded, and the administrator pages only when they are needed (442 KB of script down to about 286 KB, compressed).
+  - Pages stay quick while somebody imports a workbook or downloads a bank.
+  - Confirming an import is much quicker with a large library, and long lists, chats and the AI cards no longer redraw all the time.
+  - **A backup while Xexam runs**: `docker compose exec backend xexam-backend backup` writes a complete copy of the main database (section 5 of [database.md](database.md)). Copying the three database files of a running server one after the other can give a damaged copy.
+  - Unused room in the main database is given back to the disk at the start when it is large.
+- **Security**
+  - Nginx takes at most 64 KB for an ordinary request, and more only for saving an exam, for the AI and for uploads.
+  - After you change your password you can sign in on your other devices at once, also when somebody had been guessing it.
+  - Refused sign-ins are kept for 90 days as before, and now at most 100,000 of them.
+- **What works differently now**
+  - **Practice**: a question that you never checked still counts as not answered in the score, but no longer goes into the wrong-answer notebook, the statistics or **Most missed**. What is already there stays.
+  - **Excel import**: a question whose answer can be read in two ways is skipped and listed with the reason, instead of being guessed. When you update a bank, such a question is retired until the cell is corrected, and a question that was misread before comes in as a new one without history.
+  - **Interface language**: signing in from a new browser no longer changes the language of your account. Only a new account takes over the language of the sign-in page, once.
+  - **Study records** are listed by the time of finishing.
+- **Upgrading**
+  - Pull and start the three images together. The main database moves from schema 14 to 15, the AI database from 11 to 12, each after a copy in `backups`. With a big database the first start can take minutes. `docker-compose.yml` and `.env` stay as they are.
+  - Reload Xexam once on every device that still has it open. When two browsers each hold an old unfinished exam, both appear; discard the one you do not need.
+  - Going back to v3.7: the main database needs no restore, the AI database one step ([migration.md](migration.md)).
+  - `XEXAM_PARSE_TIMEOUT_SECS` counts up to 80.
+- **API**: `GET /api/study/saved` is new and `POST /api/study/saved` takes the whole session; `POST /api/attempt` takes at most 10,000 results (more: 400) and an optional `ago`; `GET /api/records` is sorted by the time of finishing; `POST /api/import/confirm` answers 409 `banks.previewStale` when the bank changed after the preview. All changes are in [api.md](api.md).
+
 ### v3.7 — 2026-12-24
 
 **Questions and explanations can have pictures. Put them into the Excel workbook and import it. The main database moves to schema 14 after a backup copy, the AI database stays at schema 11; upgrade the three images together. If you run your own reverse proxy in front of Xexam, let it accept uploads of 80 MB ("v3.6 → v3.7" in [migration.md](migration.md)).**

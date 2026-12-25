@@ -35,11 +35,8 @@ export const isNotAsked = (v: Pick<EntryView, 'text' | 'phase' | 'note'> | null)
 
 // ---------------------------------------------------------------- the press (AI 提示 / AI 解析 / a card's AI 解析)
 
-/**
- * `open` = `runner.open` (memory, else the saved answer, else one new ask); `ask` = `runner.regenerate` (the entry is
- * known to be empty: ask once); `none` = never a request.
- */
-export type RunAction = 'open' | 'ask' | 'none';
+/** `open` = `runner.open` (memory, else the saved answer, else one new ask); `peek` = `runner.peek` (never an ask) */
+export type RunAction = 'open' | 'peek';
 
 export interface PressPlan {
   /** The panel takes this answer (another kind, question or card), `cur` is replaced */
@@ -53,18 +50,15 @@ export interface PressPlan {
 
 /**
  * What pressing an opener does (2.3, 2.4). Another answer (kind, question or card) → switch, expand, show it (`open`).
- * The answer the panel already shows (the pressed one) → it asks only when the entry is empty (`notAsked`), exactly like the
- * first press; otherwise it never asks again and never collapses: a collapsed panel expands, then it scrolls into view.
- * A filled entry shown again after a chevron expand is read through `open` (memory first; a GET at most), never an ask.
- * `loading` = its saved answer is still being looked up (a question change peeks): the press counts, `open` asks when nothing
- * is saved.
+ * The answer the panel already shows (the pressed one) → a finished one is never asked again and never collapses: a collapsed
+ * panel expands, then it scrolls into view. `open` runs when there is something left to get, exactly like a first press:
+ * nothing was asked yet (`notAsked`; another device may have asked meanwhile, so the saved answer is read first), its saved
+ * answer is still being looked up (`loading`), or the last request failed (`failed`: the press tries again).
  */
-export function pressPlan(state: PanelState, req: PanelTarget, notAsked: boolean, loading = false): PressPlan {
+export function pressPlan(state: PanelState, req: PanelTarget, e: { notAsked: boolean; loading?: boolean; failed?: boolean }): PressPlan {
   const same = state.pair != null && state.pair === req.pair && state.dock === req.dock;
-  if (!same) return { switchTo: true, expand: true, action: 'open', scroll: true };
-  if (notAsked) return { switchTo: false, expand: true, action: 'ask', scroll: true };
-  // The panel already shows it (nothing is being looked up) and it is expanded: scroll only, no request at all
-  return { switchTo: false, expand: true, action: state.collapsed || loading ? 'open' : 'none', scroll: true };
+  const open = !same || state.collapsed || e.notAsked || e.loading === true || e.failed === true;
+  return { switchTo: !same, expand: true, action: open ? 'open' : 'peek', scroll: true };
 }
 
 // ---------------------------------------------------------------- the chevron / the head tap
@@ -103,13 +97,17 @@ export interface QuestionChangePlan {
 
 /**
  * Practice page after Previous / Next / a tile / the arrow keys (2.3): the panel stays as it is and follows the same kind on
- * the new question. `next` = the opener found by `data-focus` after the redraw (null = it is gone → forget). A different kind
- * cannot happen by construction; if it does the panel forgets rather than ask for something else.
+ * the new question. `next` = the opener found by `data-focus` after the redraw (null = it is gone → forget). `usable` false =
+ * that opener is greyed (its feature was switched off): the answer on screen stays readable, but nothing follows to another
+ * question. A different kind cannot happen by construction; if it does the panel forgets rather than ask for something else.
  */
-export function questionChangePlan(cur: { pair: string; kind: string } | null, next: { pair: string; kind: string } | null): QuestionChangePlan {
+export function questionChangePlan(
+  cur: { pair: string; kind: string } | null, next: { pair: string; kind: string; usable?: boolean } | null,
+): QuestionChangePlan {
   if (!cur) return { change: 'keep', peek: false };
   if (!next || next.kind !== cur.kind) return { change: 'forget', peek: false };
   if (next.pair === cur.pair) return { change: 'keep', peek: false };
+  if (next.usable === false) return { change: 'forget', peek: false };
   return { change: 'follow', peek: true };
 }
 

@@ -21,8 +21,10 @@ test('the finish buttons say "Saving" over their hidden label, in all three plac
 });
 
 test('landscape phones: the reason for a grey Start button has its own line', () => {
-  const land = css('home').split('@media (orientation: landscape) and (max-height: 500px) {')[1] ?? '';
-  assert.match(land, /\.home-scope:is\(\.home-scope-warn, \.home-scope-line\) \{ flex: 1 0 100%; order: -1; white-space: normal; \}/);
+  const [base = '', land = ''] = css('home').split('@media (orientation: landscape) and (max-height: 500px) {');
+  // v3.8: a line of its own at every size; sideways it may also wrap (the plain scope text is cut there)
+  assert.match(base, /\n\.home-scoperow:has\(> :is\(\.home-scope-warn, \.home-scope-line\)\) \{ flex: 1 0 100%; order: -1; \}/);
+  assert.match(land, /\.home-scope:is\(\.home-scope-warn, \.home-scope-line\) \{ white-space: normal; \}/);
   assert.match(src('pages/study.ts'), /classList\.toggle\('home-scope-line', n === 0\)/);
 });
 

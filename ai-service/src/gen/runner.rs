@@ -52,6 +52,19 @@ struct Entry {
     confirm: std::sync::Arc<tokio::sync::Notify>,
     /// A model call of this job was sent (its row is written when it ends): a cancel then keeps the quota unit
     sent: std::sync::atomic::AtomicBool,
+    /// The job itself ends its other calls (see [`Halt`])
+    halt: watch::Sender<Halt>,
+}
+
+/// What the calls of a job that run together do when one of them ended the job.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Halt {
+    #[default]
+    Off,
+    /// No new call; those already sent may still answer
+    NoNew,
+    /// The calls in flight stop too and write their `stopped` rows
+    Now,
 }
 
 /// The jobs of this process (queued, waiting for a place, running): their cancel signals.
@@ -85,6 +98,7 @@ impl Jobs {
         user: i64,
     ) -> (watch::Receiver<Option<StopWhy>>, Registration) {
         let (tx, rx) = watch::channel(None);
+        let (halt, _) = watch::channel(Halt::Off);
         self.lock().insert(
             task,
             Entry {
@@ -92,6 +106,7 @@ impl Jobs {
                 tx,
                 confirm: std::sync::Arc::new(tokio::sync::Notify::new()),
                 sent: std::sync::atomic::AtomicBool::new(false),
+                halt,
             },
         );
         (
@@ -115,6 +130,23 @@ impl Jobs {
         self.lock()
             .get(&task)
             .is_some_and(|e| e.sent.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// Ends the other calls of a job that is over (or lifts that again).
+    pub fn halt(&self, task: i64, how: Halt) {
+        if let Some(e) = self.lock().get(&task) {
+            e.halt.send_replace(how);
+        }
+    }
+
+    fn halt_signal(&self, task: i64) -> Option<watch::Receiver<Halt>> {
+        self.lock().get(&task).map(|e| e.halt.subscribe())
+    }
+
+    fn halted(&self, task: i64) -> bool {
+        self.lock()
+            .get(&task)
+            .is_some_and(|e| *e.halt.borrow() != Halt::Off)
     }
 
     /// The confirm signal of a registered import.
@@ -195,6 +227,16 @@ async fn really_stopped(rx: &mut watch::Receiver<Option<StopWhy>>) {
     {
         std::future::pending::<()>().await;
     }
+}
+
+/// Resolves when the job stops its calls in flight (never for a job that is not registered).
+async fn halted_now(rx: Option<watch::Receiver<Halt>>) {
+    if let Some(mut rx) = rx {
+        if rx.wait_for(|v| *v == Halt::Now).await.is_ok() {
+            return;
+        }
+    }
+    std::future::pending::<()>().await;
 }
 
 /// Resolves when the process starts shutting down.
@@ -347,7 +389,7 @@ pub struct RetryHint {
 }
 
 impl Ctx {
-    /// Cancel, shutdown and the deadline, in this order.
+    /// Cancel, shutdown, the deadline and the end of the job by another of its calls, in this order.
     pub fn check(&self) -> Result<(), Stop> {
         if let Some(why) = *self.cancel.borrow() {
             return Err(Stop::Cancelled(why));
@@ -357,6 +399,9 @@ impl Ctx {
         }
         if Instant::now() >= self.deadline {
             return Err(Stop::Fail(self.timeout_code));
+        }
+        if self.app.0.jobs.halted(self.task) {
+            return Err(Stop::Fail("ai.gen.stopped"));
         }
         Ok(())
     }
@@ -508,9 +553,9 @@ impl Ctx {
             };
             match r {
                 CallResult::Answer { ref row, .. } => {
-                    settle(Some(
-                        row.tokens_in.unwrap_or(0) + row.tokens_out.unwrap_or(0),
-                    ));
+                    if let Some(n) = paced_tokens(row.tokens_in, row.tokens_out, est) {
+                        settle(Some(n));
+                    }
                     return Ok(r);
                 }
                 CallResult::Error {
@@ -673,6 +718,10 @@ impl Ctx {
         let whole = spec.whole && route.format == crate::settings::Format::OpenAi;
         let planned = app.token_plan(route, &target, &spec, want);
         drop(target);
+        // what arrives and the estimated input: a call that fails or is stopped half-way is paid for all the same
+        let est_in = provider::estimate_input(system, &turns)
+            + prefix.map_or(0, crate::limits::estimate_tokens);
+        let mut got = provider::Collected::default();
         let provider_name = route.provider.as_str();
         let model = route.model.clone();
         let started = std::time::Instant::now();
@@ -710,24 +759,30 @@ impl Ctx {
         let mut cancel = self.cancel.clone();
         let mut shutdown = app.0.shutdown.clone();
         let deadline = self.deadline;
+        let halt = app.0.jobs.halt_signal(self.task);
         let outcome = tokio::select! {
-            r = provider::collect_chat(&app.0.client, plan, t, Duration::from_secs(CALL_TOTAL_SECS)) => Ok(r),
+            r = provider::collect_chat_into(&app.0.client, plan, t, Duration::from_secs(CALL_TOTAL_SECS), &mut got) => Ok(r),
             _ = cancelled(&mut cancel) => Err(None),
             _ = shut(&mut shutdown) => Err(Some(Stop::Shutdown)),
             _ = tokio::time::sleep_until(deadline) => Err(Some(Stop::Fail(self.timeout_code))),
+            _ = halted_now(halt) => Err(Some(Stop::Fail("ai.gen.stopped"))),
+        };
+        // the row of a call with the figures known so far
+        let row_with = |status: &'static str, (tokens_in, tokens_out)| GenCallRow {
+            tokens_in,
+            tokens_out,
+            tokens_cached: got.tokens_cached,
+            tokens_cache_write: got.tokens_cache_write,
+            first_byte_ms: got.first_byte_ms,
+            ..base_row(status)
         };
         match outcome {
-            Ok(Ok(c)) => {
-                let mut row = base_row("ok");
-                row.tokens_in = c.tokens_in;
-                row.tokens_out = c.tokens_out;
-                row.tokens_cached = c.tokens_cached;
-                row.tokens_cache_write = c.tokens_cache_write;
-                row.first_byte_ms = c.first_byte_ms;
-                row.truncated = c.truncated;
+            Ok(Ok(())) => {
+                let mut row = row_with("ok", got.finished(est_in));
+                row.truncated = got.truncated;
                 Ok(CallResult::Answer {
-                    text: c.text,
-                    truncated: c.truncated,
+                    truncated: got.truncated,
+                    text: got.text,
                     row,
                 })
             }
@@ -740,7 +795,7 @@ impl Ctx {
                 app.0
                     .failures
                     .note(&self.who.username, e.code.code(), e.http);
-                let mut row = base_row("error");
+                let mut row = row_with("error", got.broken_off(Some(&e), est_in));
                 row.error_code = Some(e.code.short().to_string());
                 let hint = RetryHint {
                     wait_ms: e.retry_ms,
@@ -753,7 +808,7 @@ impl Ctx {
                 })
             }
             Err(stop) => {
-                let row = base_row("stopped");
+                let row = row_with("stopped", got.broken_off(None, est_in));
                 let alive = self.write_call(&row, None, None);
                 match stop {
                     Some(s) => Err(s),
@@ -764,6 +819,16 @@ impl Ctx {
                 }
             }
         }
+    }
+}
+
+/// What an answered call counts in the pacing window: its real tokens. With one figure missing at least the estimate;
+/// `None` = the provider reports no figures at all, the estimate stays.
+fn paced_tokens(tokens_in: Option<i64>, tokens_out: Option<i64>, est: i64) -> Option<i64> {
+    match (tokens_in, tokens_out) {
+        (Some(i), Some(o)) => Some(i + o),
+        (None, None) => None,
+        (i, o) => i.or(o).map(|n| n.max(est)),
     }
 }
 
@@ -904,35 +969,42 @@ pub fn log_failed_slots(task: i64, call: usize, report: &crate::gen::run::BatchR
 
 // —— ending a job ————————————————————————————————————————————————————————————————————————————————————————————————————
 
+/// The value of a database write on a job row; a failed one is logged and changes nothing. A row it leaves active is
+/// settled by [`watch_leftovers`].
+pub fn written<T: Default>(task: i64, r: rusqlite::Result<T>) -> T {
+    r.unwrap_or_else(|e| {
+        tracing::warn!("could not update AI bank job {task}: {e}");
+        T::default()
+    })
+}
+
 /// Ends a job as failed (not charged). Returns `false` when it was no longer active.
 pub fn fail_job(app: &AppState, task: i64, code: &str, error_arg: Option<Value>) -> bool {
     let now = unix_now();
-    app.0
-        .store
-        .write(|tx| -> rusqlite::Result<bool> {
-            if let Some(arg) = error_arg {
-                if let Some(row) = jobs::get(tx, task)? {
-                    let mut p = row.payload.clone();
-                    if let Some(o) = p.as_object_mut() {
-                        o.insert("errorArg".into(), arg);
-                    }
-                    jobs::update_payload(tx, task, &p, None, now)?;
+    let r = app.0.store.write(|tx| -> rusqlite::Result<bool> {
+        if let Some(arg) = error_arg {
+            if let Some(row) = jobs::get(tx, task)? {
+                let mut p = row.payload.clone();
+                if let Some(o) = p.as_object_mut() {
+                    o.insert("errorArg".into(), arg);
                 }
+                jobs::update_payload(tx, task, &p, None, now)?;
             }
-            Ok(jobs::finish(
-                tx,
-                task,
-                &End {
-                    state: "failed",
-                    error: Some(code),
-                    charged: false,
-                    result: None,
-                    seen: false,
-                },
-                now,
-            )? > 0)
-        })
-        .unwrap_or(false)
+        }
+        Ok(jobs::finish(
+            tx,
+            task,
+            &End {
+                state: "failed",
+                error: Some(code),
+                charged: false,
+                result: None,
+                seen: false,
+            },
+            now,
+        )? > 0)
+    });
+    written(task, r)
 }
 
 /// Waits until the user's job place frees (FIFO), or the job is stopped meanwhile.
@@ -1172,18 +1244,14 @@ async fn run_generation(app: AppState, job: GenJob, mut cancel: watch::Receiver<
     };
     // 2. running; no row changed = cancelled or purged meanwhile
     let now = unix_now();
-    let changed = app
-        .0
-        .store
-        .write(|tx| -> rusqlite::Result<usize> {
-            let n = jobs::mark_running(tx, job.task, now, true)?;
-            if n > 0 {
-                jobs::set_phase(tx, job.task, "planning", now)?;
-            }
-            Ok(n)
-        })
-        .unwrap_or(0);
-    if changed == 0 {
+    let changed = app.0.store.write(|tx| -> rusqlite::Result<usize> {
+        let n = jobs::mark_running(tx, job.task, now, true)?;
+        if n > 0 {
+            jobs::set_phase(tx, job.task, "planning", now)?;
+        }
+        Ok(n)
+    });
+    if written(job.task, changed) == 0 {
         return;
     }
     tracing::info!(
@@ -1257,94 +1325,99 @@ async fn run_generation(app: AppState, job: GenJob, mut cancel: watch::Receiver<
         calls,
         run.reason_counts()
     );
-    match driven {
-        Err(Stop::Cancelled(_)) | Err(Stop::Shutdown) => {}
-        Err(Stop::Fail(code)) => gen_failed(&app, &job, code, calls, &run_detail(&run)),
+    // what is saved, and the code of a stop that came before every question was written
+    let stop: Option<&'static str> = match driven {
+        Err(Stop::Cancelled(_)) | Err(Stop::Shutdown) => return,
+        // the provider's daily quota or the time limit: half of the questions are a bank worth keeping
+        Err(Stop::Fail(code @ ("ai.gen.providerDaily" | "ai.gen.timeout")))
+            if run.partial_ready() =>
+        {
+            (run.made() < run.goal()).then_some(code)
+        }
+        Err(Stop::Fail(code)) => {
+            return gen_failed(&app, &job, code, calls, &run_detail(&run));
+        }
         Ok(()) => match run.outcome() {
-            Outcome::Failed(FailCode::Quality) => {
-                gen_failed(&app, &job, "ai.gen.quality", calls, &run_detail(&run))
+            Outcome::Failed(why) => {
+                let code = match &why {
+                    FailCode::Quality => "ai.gen.quality",
+                    FailCode::Provider(code) => static_up_code(code),
+                };
+                return gen_failed(&app, &job, code, calls, &run_detail(&run));
             }
-            Outcome::Failed(FailCode::Provider(code)) => {
-                gen_failed(&app, &job, static_up_code(&code), calls, &run_detail(&run))
-            }
-            Outcome::Full | Outcome::Partial { .. } => {
-                // a partial run (some stuck slots were left out) saves what is valid: `made` questions
-                let made = run.made();
-                // saving: the compare-and-set on the phase decides against a cancel that came first
-                let now = unix_now();
-                let set = app
-                    .0
-                    .store
-                    .write(|tx| jobs::set_phase(tx, job.task, "saving", now))
-                    .unwrap_or(0);
-                if set == 0 {
-                    return;
-                }
-                let questions = run.questions();
-                let payload = assemble::payload(
-                    &job.key,
-                    job.who.id,
-                    &job.who.stamp,
-                    &job.name,
-                    &job.source,
-                    &job.from_ids,
-                    made,
-                    &job.at,
-                    &questions,
-                    job.category,
-                );
-                match create_bank(&app, &ctx.cancel, &payload).await {
-                    Ok(reply) => {
-                        let result =
-                            json!({"bankId": reply.bank_id, "name": reply.name, "made": made});
-                        let now = unix_now();
-                        let n = app
-                            .0
-                            .store
-                            .write(|tx| -> rusqlite::Result<usize> {
-                                tx.execute(
-                                    "UPDATE tasks SET made = ?2 WHERE id = ?1",
-                                    rusqlite::params![job.task, made as i64],
-                                )?;
-                                jobs::finish(
-                                    tx,
-                                    job.task,
-                                    &End {
-                                        state: "done",
-                                        error: None,
-                                        charged: true,
-                                        result: Some(&result),
-                                        seen: false,
-                                    },
-                                    now,
-                                )
-                            })
-                            .unwrap_or(0);
-                        if n > 0 {
-                            app.0.activity(
-                                crate::activity::Event::new(
-                                    Some(&job.who),
-                                    "ai.gen.create",
-                                    &job.client,
-                                )
-                                .object(reply.name.clone())
-                                .detail(json!({"questions": made})),
-                            );
-                            tracing::info!(
-                                "user {:?} finished an AI bank generation ({} questions, {} model calls)",
-                                job.who.username,
-                                made,
-                                calls
-                            );
-                        }
-                    }
-                    Err(CreateStop::Shutdown) => {}
-                    Err(CreateStop::Fail(code)) => {
-                        gen_failed(&app, &job, code, calls, &run_detail(&run))
-                    }
-                }
-            }
+            Outcome::Full | Outcome::Partial { .. } => run.stop_code().map(static_up_code),
         },
+    };
+    // a partial run (stuck slots left out, or an early stop) saves what is valid: `made` questions
+    let made = run.made();
+    if let Some(code) = stop {
+        tracing::warn!(
+            "AI bank generation of user {:?} ended early ({code}); saving its {made} questions",
+            job.who.username
+        );
+    }
+    // saving: the compare-and-set on the phase decides against a cancel that came first
+    let now = unix_now();
+    let set = app
+        .0
+        .store
+        .write(|tx| jobs::set_phase(tx, job.task, "saving", now));
+    if written(job.task, set) == 0 {
+        return;
+    }
+    let questions = run.questions();
+    let payload = assemble::payload(
+        &job.key,
+        job.who.id,
+        &job.who.stamp,
+        &job.name,
+        &job.source,
+        &job.from_ids,
+        made,
+        &job.at,
+        &questions,
+        job.category,
+    );
+    let reply = match create_bank(&app, &ctx.cancel, &payload).await {
+        Ok(reply) => reply,
+        Err(CreateStop::Shutdown) => return,
+        Err(CreateStop::Fail(code)) => {
+            return gen_failed(&app, &job, code, calls, &run_detail(&run));
+        }
+    };
+    let mut result = json!({"bankId": reply.bank_id, "name": reply.name, "made": made});
+    if let Some(code) = stop {
+        result["stop"] = json!(code);
+    }
+    let now = unix_now();
+    let done = app.0.store.write(|tx| -> rusqlite::Result<usize> {
+        tx.execute(
+            "UPDATE tasks SET made = ?2 WHERE id = ?1",
+            rusqlite::params![job.task, made as i64],
+        )?;
+        jobs::finish(
+            tx,
+            job.task,
+            &End {
+                state: "done",
+                error: None,
+                charged: true,
+                result: Some(&result),
+                seen: false,
+            },
+            now,
+        )
+    });
+    if written(job.task, done) > 0 {
+        app.0.activity(
+            crate::activity::Event::new(Some(&job.who), "ai.gen.create", &job.client)
+                .object(reply.name.clone())
+                .detail(json!({"questions": made})),
+        );
+        tracing::info!(
+            "user {:?} finished an AI bank generation ({made} questions, {calls} model calls)",
+            job.who.username
+        );
     }
 }
 
@@ -1438,8 +1511,21 @@ async fn drive_generation(ctx: &Ctx, job: &GenJob, run: &mut Run) -> Result<(), 
             }
         }))
         .buffer_unordered(WIDTH);
+        let mut failed: Option<Stop> = None;
         while let Some((c, r)) = results.next().await {
-            out[c] = r?;
+            match r {
+                Ok(p) => out[c] = p,
+                Err(e) => {
+                    // the job is over: the other plan calls stop and write their rows
+                    if failed.is_none() {
+                        app.0.jobs.halt(job.task, Halt::Now);
+                    }
+                    failed.get_or_insert(e);
+                }
+            }
+        }
+        if let Some(e) = failed {
+            return Err(e);
         }
         out
     };
@@ -1448,9 +1534,8 @@ async fn drive_generation(ctx: &Ctx, job: &GenJob, run: &mut Run) -> Result<(), 
     let set = app
         .0
         .store
-        .write(|tx| jobs::set_phase(tx, job.task, "writing", now))
-        .unwrap_or(0);
-    if set == 0 {
+        .write(|tx| jobs::set_phase(tx, job.task, "writing", now));
+    if written(job.task, set) == 0 {
         return Err(Stop::Cancelled(StopWhy::Purged));
     }
     let first = wholes.first().ok_or(Stop::Fail("ai.gen.stopped"))?;
@@ -1472,9 +1557,15 @@ async fn drive_generation(ctx: &Ctx, job: &GenJob, run: &mut Run) -> Result<(), 
     let mut step_for = |run: &Run, batch: &[usize]| -> Step {
         let slots = run.slots(batch);
         let c = batch.first().map_or(0, |&i| run.group_of(i));
+        let off_plan: Vec<usize> = batch
+            .iter()
+            .filter(|&&i| run.off_plan(i))
+            .map(|&i| run.plan().slots[i].no)
+            .collect();
         let planned = whole_gen::Planned {
             model: models.get(c).copied().flatten(),
             number_of: &number_of,
+            off_plan: &off_plan,
         };
         let nonce = crate::util::hex(&random_bytes::<8>());
         Step {
@@ -1670,8 +1761,58 @@ fn settle_one(app: &AppState, row: &jobs::JobRow, found: Option<&crate::gen::wir
         Ok(())
     });
     if let Err(e) = saved {
-        tracing::warn!("could not settle an AI bank job after a restart: {e}");
+        tracing::warn!("could not settle an AI bank job that was saving: {e}");
     }
+}
+
+/// How often [`watch_leftovers`] looks.
+const LEFTOVER_SECS: u64 = 60;
+
+/// Runs until the shutdown: ends the jobs whose row stayed active although nothing runs them any more (their last
+/// database write failed, or the runner panicked). Such a row would block its user's next job until a restart.
+pub async fn watch_leftovers(app: &AppState) {
+    let mut shutdown = app.0.shutdown.clone();
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(LEFTOVER_SECS)) => {}
+            _ = shut(&mut shutdown) => return,
+        }
+        seen = sweep_leftovers(app, &seen).await;
+    }
+}
+
+/// One pass: rows that are saving are looked up like after a restart; any other active row that no runner of this process
+/// holds, now and in the pass before (`seen`: a job is registered a moment after its row is written), ends as
+/// interrupted, not charged. Returns the ids to pass on to the next pass. A shutdown leaves every row for the next start.
+pub async fn sweep_leftovers(
+    app: &AppState,
+    seen: &std::collections::HashSet<i64>,
+) -> std::collections::HashSet<i64> {
+    settle_saving(app).await;
+    let mut left = std::collections::HashSet::new();
+    let ids = app.0.store.read(jobs::active_ids).unwrap_or_default();
+    for id in ids {
+        if *app.0.shutdown.borrow() {
+            break;
+        }
+        if app.0.jobs.is_registered(id) {
+            continue;
+        }
+        if !seen.contains(&id) {
+            left.insert(id);
+        } else if fail_job(app, id, "ai.gen.interrupted", None) {
+            tracing::warn!("AI bank job {id} had no runner any more; it was ended");
+            let cleared = app
+                .0
+                .store
+                .write(|tx| crate::store::items::items_clear(tx, id));
+            written(id, cleared);
+        } else {
+            left.insert(id);
+        }
+    }
+    left
 }
 
 #[cfg(test)]
@@ -1683,6 +1824,14 @@ mod tests {
         assert_eq!(static_up_code("ai.up.rateLimit"), "ai.up.rateLimit");
         assert_eq!(static_up_code("ai.up.tooLong"), "ai.up.tooLong");
         assert_eq!(static_up_code("nonsense"), "ai.up.server");
+    }
+
+    #[test]
+    fn an_answer_without_token_figures_keeps_its_estimate_in_the_window() {
+        assert_eq!(paced_tokens(Some(900), Some(100), 5_000), Some(1_000));
+        assert_eq!(paced_tokens(None, None, 5_000), None);
+        assert_eq!(paced_tokens(None, Some(100), 5_000), Some(5_000));
+        assert_eq!(paced_tokens(Some(9_000), None, 5_000), Some(9_000));
     }
 
     #[test]

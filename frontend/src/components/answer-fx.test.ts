@@ -13,7 +13,7 @@ test('answer effects are on by default', () => {
 test('the effect runs only for a fresh practice verdict and only with the setting on', () => {
   const quiz = src('../pages/quiz.ts');
   assert.match(quiz, /const fresh = practice && freshlyChecked\(se, q\.id\)/);
-  assert.match(quiz, /if \(fresh && verdictEl\) \{[\s\S]*?if \(S\.settings\.answerFx\) \{[\s\S]*?answerFx\(ok, \{ card: paper, key: se\.key \}\)/);
+  assert.match(quiz, /if \(fresh && verdictEl\) \{[\s\S]*?const fx = S\.settings\.answerFx;[\s\S]*?if \(fx\) answerFx\(ok, \{ card: paper, key: se\.key \}\)/);
   assert.equal(quiz.match(/answerFx\(/g)?.length, 1, 'one call site');
   assert.match(quiz, /if \(practice && S\.settings\.answerFx\) prewarmAnswerFx\(\);/);
 });

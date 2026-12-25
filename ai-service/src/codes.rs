@@ -485,6 +485,13 @@ impl ApiError {
         .with_extra("chunks", Value::from(chunks))
         .with_extra("limit", Value::from(limit))
     }
+    /// The call ceiling of the settings is too low for even half of the questions (409 `ai.gen.callCap`): `need` calls
+    /// would write them all, `limit` are allowed.
+    pub fn gen_call_cap(need: i64, limit: i64) -> ApiError {
+        ApiError::new(409, "ai.gen.callCap", text_of("ai.gen.callCap"))
+            .with_extra("need", Value::from(need))
+            .with_extra("limit", Value::from(limit))
+    }
     /// The site-wide daily token budget is reached (429 `ai.budget`); never for administrators.
     pub fn budget() -> ApiError {
         ApiError::new(
@@ -550,6 +557,9 @@ pub fn text_of(code: &str) -> &'static str {
         "ai.keyReuseConfirm" => "已保存的密钥将发送到新的地址，请确认这是你信任的服务器。",
         "ai.budget" => "今天的 AI 总额度已用完，明天会自动恢复。请联系管理员。",
         "ai.gen.tooBig" => "题库太大，请减少勾选的范围后再生成。",
+        "ai.gen.callCap" => {
+            "每次出题允许调用 AI 的次数太少，写不完这么多题。请管理员在 AI 设置里提高次数或减少题数。"
+        }
         "ai.up.auth" => "AI 服务商拒绝了这个密钥。",
         "ai.up.quota" => "AI 服务商账号的额度或余额不足。",
         "ai.up.notFound" => "AI 服务商找不到这个模型或地址。",
@@ -689,6 +699,7 @@ mod tests {
                 409,
             ),
             (ApiError::gen_too_big(90_000, 9, 8), 409),
+            (ApiError::gen_call_cap(20, 8), 409),
             (ApiError::budget(), 429),
         ] {
             assert_eq!(e.status.as_u16(), status, "{}", e.code);
@@ -869,6 +880,8 @@ mod tests {
             "ai.gen.busy",
             "ai.gen.aiSource",
             "ai.gen.tooFew",
+            "ai.gen.tooBig",
+            "ai.gen.callCap",
             "ai.gen.quota",
             "ai.gen.tooLate",
             "ai.gen.quality",

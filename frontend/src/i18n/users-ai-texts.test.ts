@@ -11,9 +11,9 @@ import { setUiLang } from './index.ts';
 const LANGS = ['en', 'zh', 'ja'] as const;
 
 test('a paused AI+ function reads "Paused" / 已暂停 / 一時停止中 and never uses the account words', () => {
-  assert.equal(users.en['users.ai.paused'], 'Paused');
-  assert.equal(users.zh['users.ai.paused'], '已暂停');
-  assert.equal(users.ja['users.ai.paused'], '一時停止中');
+  assert.equal(ai.en['ai.set.fn.suspended'], 'Paused');
+  assert.equal(ai.zh['ai.set.fn.suspended'], '已暂停');
+  assert.equal(ai.ja['ai.set.fn.suspended'], '一時停止中');
   assert.match(ai.zh['ai.badge.suspended'], /暂停/);
   assert.match(ai.ja['ai.badge.suspended'], /一時停止/);
   assert.match(ai.en['ai.badge.suspended'], /paused/);

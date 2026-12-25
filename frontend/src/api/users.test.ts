@@ -26,7 +26,7 @@ const json = (status: number, body: unknown) => (): Response =>
 const row = (o: Partial<UserRow> = {}): UserRow => ({
   id: 2, username: 'demo-user', role: 'user', disabled: false, createdAt: '2026-01-01 10:00:00', lastLoginAt: null,
   mustChangePassword: false, records: 0, banks: [], newBanks: false, canManageBanks: false, canDownloadBanks: false, ai: false, ownedBanks: [], lock: null,
-  aiSuspended: false, lastActiveAt: null, lastLoginIp: null, lastLoginLocation: null, lastActiveIp: null, lastActiveLocation: null,
+  aiSuspended: false, online: false, lastActiveAt: null, lastLoginIp: null, lastLoginLocation: null, lastActiveIp: null, lastActiveLocation: null,
   lastActiveUa: null, ...o,
 });
 
@@ -57,6 +57,9 @@ test('usersListOf: aiAvailable and aiSuspended count only when exactly true', ()
   const odd = usersListOf(JSON.parse('{"users":[{"id":2,"aiSuspended":"yes"}],"aiAvailable":1}'));
   assert.equal(odd.aiAvailable, false);
   assert.equal(odd.users[0]?.aiSuspended, false);
+  // online comes from the server's clock; an answer without it shows nobody
+  assert.equal(odd.users[0]?.online, false);
+  assert.equal(usersListOf({ users: [row({ online: true })], aiAvailable: false }).users[0]?.online, true);
   assert.equal(usersListOf({ users: [row({ aiSuspended: true })], aiAvailable: false }).users[0]?.aiSuspended, true);
 });
 

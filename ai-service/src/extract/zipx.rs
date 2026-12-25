@@ -309,6 +309,34 @@ pub fn read_rels(
     Ok(out)
 }
 
+/// The main part of an Office package whatever its name (`word/document2.xml`): the `officeDocument` relationship of the
+/// package itself. `None` when it names no part of the package.
+pub fn main_part(
+    pkg: &mut ZipPkg<'_>,
+    limits: &Limits,
+    budget: &mut super::xmlx::XmlBudget,
+) -> Result<Option<String>, ExtractError> {
+    let rels = read_rels(pkg, "", limits, budget)?;
+    Ok(rels
+        .into_iter()
+        .find(|r| r.kind.ends_with("/officeDocument"))
+        .and_then(|r| r.target)
+        .filter(|t| pkg.has(t)))
+}
+
+/// The usual name of the main part when the package has it, else [`main_part`]; `Corrupt` without one.
+pub fn main_or(
+    pkg: &mut ZipPkg<'_>,
+    usual: &str,
+    limits: &Limits,
+    budget: &mut super::xmlx::XmlBudget,
+) -> Result<String, ExtractError> {
+    if pkg.has(usual) {
+        return Ok(usual.to_string());
+    }
+    main_part(pkg, limits, budget)?.ok_or(ExtractError::Corrupt)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -486,5 +514,6 @@ mod tests {
         assert_eq!(r("xl/workbook.xml", ""), None);
         assert_eq!(rels_name("xl/workbook.xml"), "xl/_rels/workbook.xml.rels");
         assert_eq!(rels_name("a.xml"), "_rels/a.xml.rels");
+        assert_eq!(rels_name(""), "_rels/.rels");
     }
 }

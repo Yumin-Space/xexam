@@ -90,13 +90,21 @@ const NOT_MESSAGES: ReadonlyArray<{ reason: string; values: readonly string[] }>
   },
 ];
 
-/** Messages added in v0.5 (v05-spec.md §4.4); translated even before the backend source that sends them exists. */
+/** Messages of v0.5 (v05-spec.md §4.4) and v3.8; translated even before the backend source that sends them exists. */
 const SPEC_MESSAGES = [
   '这个题库不存在（可能已被删除），请刷新页面后再试。',
   '这条考试记录不存在（可能已被删除），请刷新页面后再试。',
   '上传目标不对，请刷新页面后再试。',
   '请求的格式不对。',
   '设置的值不对。',
+  // v3.8: the six-column reasons and the outdated preview
+  'D 列的答案看不出是哪几个选项（请只写选项字母，例如「【Answer】B」或「【Answer】C, E」）',
+  'A 列里有两组以 A、B… 开头的内容，看不出哪一组是选项（题干里的列表请改用 1、2、3…）',
+  'A 列有一个选项里夹着以「A.」开头的一行，请检查选项有没有读错',
+  'B 列的中文题目和 A 列对不上（选项或小项不同），这道题不会显示中文',
+  'C 列的日文题目和 A 列对不上（选项或小项不同），这道题不会显示日文',
+  '没有读到六列格式的题目（A 列写英文题目和选项，D 列写英文答案，以「【Answer】」开头）',
+  '这个题库在预览之后被改过，请重新上传并再看一次预览。',
 ];
 
 /** Excel markers that an English text may quote verbatim (the user types them into the workbook). */
@@ -517,14 +525,14 @@ test('every Chinese backend message is translated to English and Japanese', () =
   assert.deepEqual(failures, [], `Add the translation to src/i18n/server-messages.ts (or, if the text is not shown to users, to NOT_MESSAGES in this test with the reason):\n${failures.join('\n')}`);
 });
 
-test('the v0.5 messages of the spec are translated', () => {
+test('the messages of SPEC_MESSAGES are translated', () => {
   for (const msg of SPEC_MESSAGES) {
     for (const lang of ['en', 'ja'] as const) assert.deepEqual(problems(msg, [], lang), [], msg);
     assert.equal(localizeServerMessage(msg, 'zh'), msg);
   }
 });
 
-test('no stale translations: every known text still exists in the backend (or in the v0.5 spec)', () => {
+test('no stale translations: every known text still exists in the backend (or in SPEC_MESSAGES)', () => {
   const msgs = backendMessages();
   const plain = new Set(msgs.map((m) => m.literal.value));
   const templates = new Set(msgs.filter((m) => m.literal.format).map((m) => normalizeTemplate(m.literal.value)));

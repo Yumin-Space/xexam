@@ -8,6 +8,7 @@
 use crate::app::AppState;
 use crate::codes::text_of;
 use crate::identity::Identity;
+use crate::limits::{broken_off_tokens, TokenCount};
 use crate::link::{LinkError, SessionUser};
 use crate::provider::{self, ms, Up, UpCode, UpError};
 use crate::store::{data, stats};
@@ -161,7 +162,8 @@ impl StopReason {
     /// The stored error code, or `None` for a plain stop (status `stopped`).
     pub fn code(self) -> Option<&'static str> {
         match self {
-            StopReason::Stop | StopReason::Shutdown => None,
+            StopReason::Stop => None,
+            StopReason::Shutdown => Some("ai.interrupted"),
             StopReason::NotAllowed | StopReason::UserRemoved => Some("ai.notAllowed"),
             StopReason::BackendDown => Some("ai.backendDown"),
             StopReason::Disabled => Some("ai.disabled"),
@@ -251,7 +253,8 @@ impl Registry {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Reserves a place for `user` (at most `per_user` at once; never two in the same chat). `None` → 409 `ai.busy`.
+    /// Reserves a place for `user` (at most `per_user` of a kind at once; never two in the same chat). `None` → 409
+    /// `ai.busy`. A memory suggestion starts by itself after an answer, so it never takes the place of the next question.
     pub fn reserve(
         self: &Arc<Self>,
         user: i64,
@@ -272,7 +275,11 @@ impl Registry {
         uncapped: bool,
     ) -> Option<Slot> {
         let mut inner = self.lock();
-        let mine = inner.entries.values().filter(|e| e.user == user).count();
+        let mine = inner
+            .entries
+            .values()
+            .filter(|e| e.user == user && e.kind == kind)
+            .count();
         let same_chat = chat.is_some()
             && inner
                 .entries
@@ -474,6 +481,8 @@ pub struct Generation {
     pub route: crate::route::Route,
     /// The requests of this one call (the first and the token-limit fallbacks)
     pub plan: provider::Plan,
+    /// Estimated tokens of the system prompt and the turns: the input figure of a call that is broken off
+    pub est_in: i64,
     pub frames: UnboundedSender<Frame>,
     /// Hints only: the guard that decides what part of the text may be shown and stored
     pub guard: Option<HintGuard>,
@@ -544,6 +553,7 @@ pub async fn run(g: Generation) {
         message,
         route,
         plan,
+        est_in,
         frames,
         mut guard,
         purpose,
@@ -564,6 +574,10 @@ pub async fn run(g: Generation) {
     let mut truncated = false;
     let mut first_byte_ms = None;
     let mut thinking = false;
+    // What came from the model, whatever is shown or kept of it: the figures of a call that is broken off
+    let mut heard = false;
+    let mut received = TokenCount::default();
+    let mut guard_cut = false;
     // AI Chat only: the model's reasoning text, its duration and the SSE bookkeeping (spec 3)
     let keep_reasoning = purpose.is_none();
     let mut reasoning = String::new();
@@ -607,6 +621,8 @@ pub async fn run(g: Generation) {
             _ = &mut deadline => break Outcome::Failed(UpError::new(UpCode::Timeout, None)),
             item = rx.recv() => match item {
                 Some(Up::Text(s)) => {
+                    heard = true;
+                    received.add(&s);
                     if !answered {
                         answered = true;
                         close_reasoning(
@@ -635,6 +651,7 @@ pub async fn run(g: Generation) {
                                 }
                                 if gd.is_truncated() {
                                     truncated = true;
+                                    guard_cut = true;
                                     break Outcome::Done;
                                 }
                             }
@@ -644,6 +661,7 @@ pub async fn run(g: Generation) {
                 // Reasoning before the first text: one `thinking` frame, so the page can say "Thinking…"; AI Chat also
                 // keeps and streams the text
                 Some(up @ (Up::Thinking | Up::Reasoning(_))) => {
+                    heard = true;
                     if !thinking && text.is_empty() {
                         thinking = true;
                         let _ = frames.send(Frame { event: "thinking", data: json!({}) });
@@ -652,6 +670,7 @@ pub async fn run(g: Generation) {
                         reasoning_from = Some(Instant::now());
                     }
                     if let Up::Reasoning(s) = up {
+                        received.add(&s);
                         if keep_reasoning && !answered && !reasoning_cut {
                             let room = data::MAX_REASONING_BYTES.saturating_sub(reasoning.len());
                             let (head, cut) = data::cap_head(&s, room);
@@ -729,6 +748,17 @@ pub async fn run(g: Generation) {
         h.abort();
     }
     let mut outcome = outcome;
+    // A call that was broken off after it reached the model is paid for, but its figures come only at the end: estimate
+    // what is missing. The same goes for an answer whose stream ended before its end (cut off, or only reasoning came).
+    // A refused request costs nothing and stays without figures.
+    let broken_off = match &outcome {
+        Outcome::Done => guard_cut || (tokens_out.is_none() && (truncated || (heard && !answered))),
+        Outcome::Leaked | Outcome::Cancelled(_) => true,
+        Outcome::Failed(e) => heard || e.code == UpCode::Timeout,
+    };
+    if broken_off {
+        (tokens_in, tokens_out) = broken_off_tokens(tokens_in, tokens_out, est_in, received);
+    }
     // The reasoning ends with the stream when no answer text ever closed it
     close_reasoning(
         &frames,
@@ -758,9 +788,12 @@ pub async fn run(g: Generation) {
         text.clear();
         truncated = false;
     }
-    // A study or summary answer that ended without any text failed: a `done` one would hide the last good answer. AI
-    // Chat keeps such a reply, its reasoning is shown.
-    if matches!(outcome, Outcome::Done) && !keep_reasoning && text.trim().is_empty() {
+    // An answer that ended without any text failed: a `done` study answer would hide the last good one, and in AI Chat
+    // nothing at all would be shown. AI Chat keeps a reply that has reasoning, which is shown.
+    if matches!(outcome, Outcome::Done)
+        && text.trim().is_empty()
+        && (!keep_reasoning || reasoning.trim().is_empty())
+    {
         let code = if truncated {
             UpCode::TooLong
         } else {
@@ -826,10 +859,10 @@ pub async fn run(g: Generation) {
     if let Err(e) = saved {
         tracing::error!("could not save the end of an AI answer: {e}");
     }
-    // What the call says about its connection: three `ai.up.auth` answers in a row mark it broken
+    // What the call says about its connection: three answers of HTTP 401 in a row mark it broken
     match &outcome {
         Outcome::Done | Outcome::Leaked => app.0.note_outcome(&route, None),
-        Outcome::Failed(e) => app.0.note_outcome(&route, Some(e.code)),
+        Outcome::Failed(e) => app.0.note_outcome(&route, Some(e)),
         Outcome::Cancelled(_) => {}
     }
     match &outcome {
@@ -1043,8 +1076,16 @@ pub async fn run_assess(a: AssessRun) {
             break;
         };
         let was_whole = whole && route.format == crate::settings::Format::OpenAi;
-        let call = provider::collect_chat(&app.0.client, plan, t, t.total);
+        let est_in = provider::estimate_input(&sys, &turns);
+        // filled while the call runs: what is known of a call that fails or is stopped is recorded too
+        let mut c = provider::Collected::default();
+        let call = provider::collect_chat_into(&app.0.client, plan, t, t.total, &mut c);
         let res = watch.run(&app, &who, call).await;
+        let (tokens_in, tokens_out) = match &res {
+            Ok(Ok(())) => c.finished(est_in),
+            Ok(Err(e)) => c.broken_off(Some(e), est_in),
+            Err(_) => c.broken_off(None, est_in),
+        };
         let mut row = stats::UsageRow {
             connection_id: Some(route.connection_id),
             connection: Some(route.connection_name.clone()),
@@ -1053,12 +1094,12 @@ pub async fn run_assess(a: AssessRun) {
             kind: "chat",
             provider: route.provider.as_str(),
             model: route.model.clone(),
-            tokens_in: None,
-            tokens_out: None,
-            tokens_cached: None,
-            tokens_cache_write: None,
+            tokens_in,
+            tokens_out,
+            tokens_cached: c.tokens_cached,
+            tokens_cache_write: c.tokens_cache_write,
             latency_ms: ms(started.elapsed()),
-            first_byte_ms: None,
+            first_byte_ms: c.first_byte_ms,
             status: "ok",
             error_code: None,
         };
@@ -1071,7 +1112,7 @@ pub async fn run_assess(a: AssessRun) {
                 row.status = "error";
                 row.error_code = Some(e.code.short().to_string());
                 app.0.failures.note(&who.username, e.code.code(), e.http);
-                app.0.note_outcome(&route, Some(e.code));
+                app.0.note_outcome(&route, Some(&e));
                 let slow_whole =
                     was_whole && (e.code == UpCode::Timeout || matches!(e.http, Some(504 | 524)));
                 if slow_whole {
@@ -1084,12 +1125,7 @@ pub async fn run_assess(a: AssessRun) {
                     AttemptEnd::Fail(e)
                 }
             }
-            Ok(Ok(c)) => {
-                row.tokens_in = c.tokens_in;
-                row.tokens_out = c.tokens_out;
-                row.tokens_cached = c.tokens_cached;
-                row.tokens_cache_write = c.tokens_cache_write;
-                row.first_byte_ms = c.first_byte_ms;
+            Ok(Ok(())) => {
                 app.0.note_outcome(&route, None);
                 let cleaned = crate::study::assess_check::clean_assess(&c.text);
                 let verdict = crate::study::assess_check::check_assess(&cleaned, lang);
@@ -1290,10 +1326,17 @@ mod tests {
             reg.reserve(1, Kind::Chat, None, 1).is_none(),
             "one per user"
         );
+        let hint = reg.reserve(1, Kind::Suggest, None, 1);
+        assert!(hint.is_some(), "a suggestion has a place of its own");
         assert!(
-            reg.reserve(1, Kind::Suggest, None, 2).is_some(),
-            "two allowed"
+            reg.reserve(1, Kind::Suggest, None, 1).is_none(),
+            "one suggestion per user"
         );
+        drop(s1);
+        let s1 = reg
+            .reserve(1, Kind::Chat, Some(10), 1)
+            .expect("a running suggestion does not hold up a question");
+        drop(hint);
         assert!(
             reg.reserve(1, Kind::Chat, Some(10), 4).is_none(),
             "never two in one chat"
@@ -1316,6 +1359,7 @@ mod tests {
         assert_eq!(waiter.await.expect("join"), 1);
         assert!(!reg.chat_running(10));
         assert_eq!(StopReason::Stop.code(), None);
+        assert_eq!(StopReason::Shutdown.code(), Some("ai.interrupted"));
         assert_eq!(StopReason::Disabled.code(), Some("ai.disabled"));
         assert_eq!(StopReason::FeatureOff.code(), Some("ai.featureOff"));
     }

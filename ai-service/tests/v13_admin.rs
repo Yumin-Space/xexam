@@ -615,6 +615,44 @@ async fn the_model_list_is_cached_for_ten_minutes_until_refreshed() {
     assert_eq!(rows, 2);
 }
 
+/// A save with another key tests only a model that is in use: an unused one that passed just before has to be tried again.
+#[tokio::test]
+async fn a_pick_after_a_key_change_tests_the_model_again() {
+    let (t, admin) = setup().await;
+    let calls = || count_calls(&t, "POST /v1/chat/completions");
+    let pick = |model: &'static str| {
+        let body = json!({"slot": "chat", "connectionId": 1, "model": model, "manual": false});
+        let (t, admin) = (&t, &admin);
+        async move {
+            let (s, v) = t.post("/api/ai/admin/models/pick", admin, body).await;
+            assert_eq!((s, &v["ok"]), (200, &json!(true)), "{v}");
+        }
+    };
+    pick("demo-chat-large").await;
+    pick("demo-chat-small").await;
+    // a few seconds pass, then the connection gets another key
+    t.db()
+        .execute("UPDATE models SET tested_at = tested_at - 5", [])
+        .expect("age");
+    let rev = conn_of(&settings(&t, &admin).await, 1)["rev"].clone();
+    let (s, v) = t
+        .post(
+            "/api/ai/admin/connections/save",
+            &admin,
+            json!({"id": 1, "rev": rev, "name": "main", "provider": "openai", "baseUrl": v1(&t), "apiKey": KEY2}),
+        )
+        .await;
+    assert_eq!((s, &v["ok"]), (200, &json!(true)), "{v}");
+    // the model in use was tested by the save, the other one was not
+    let before = calls();
+    pick("demo-chat-small").await;
+    assert_eq!(calls(), before);
+    pick("demo-chat-large").await;
+    assert_eq!(calls(), before + 1, "the new key is tried with this model");
+    pick("demo-chat-large").await;
+    assert_eq!(calls(), before + 1);
+}
+
 #[tokio::test]
 async fn pick_tests_unless_fresh_and_a_failed_pick_changes_nothing() {
     let (t, admin) = setup().await;

@@ -45,8 +45,8 @@ function plusSquare(cx: number, cy: number, cls: string): SVGElement {
 }
 
 /**
- * A phone with the Share button highlighted: at the bottom of the screen (Safari), or inside the address bar at the top
- * (Chrome). `label` is the step text, read out for the picture.
+ * A phone with the Share button highlighted: at the bottom of the screen (Safari; some layouts keep it in the page menu, the
+ * step text says so), or inside the address bar at the top (Chrome). `label` is the step text, read out for the picture.
  */
 export function artShare(where: 'bottom' | 'top', label?: string): SVGSVGElement {
   const body: SVGElement[] = [

@@ -515,17 +515,17 @@ fn a_newer_schema_is_refused_with_the_schema_5_line() {
     let path = dir.path().join(DB_FILE);
     {
         let c = Connection::open(&path).expect("open");
-        c.execute("UPDATE meta SET value = '12' WHERE key = 'schema'", [])
+        c.execute("UPDATE meta SET value = '13' WHERE key = 'schema'", [])
             .expect("set");
     }
     let err = match Store::open(dir.path(), JournalMode::Delete) {
-        Ok(_) => panic!("schema 12 must be refused"),
+        Ok(_) => panic!("schema 13 must be refused"),
         Err(e) => e,
     };
     assert_eq!(
         err,
         format!(
-            "The AI database {} has schema 12, written by a newer ai-service; this version (schema 11) cannot open it. Run the newer version, or restore a backup.",
+            "The AI database {} has schema 13, written by a newer ai-service; this version (schema 12) cannot open it. Run the newer version, or restore a backup.",
             path.display()
         )
     );
@@ -733,6 +733,7 @@ fn insert<'a>(kind: &'a str, chat_ref: &'a str) -> StudyInsert<'a> {
         source: Some("practice"),
         lang: "en",
         sample: None,
+        answer_key: None,
         user_content: "Stem?\n\nA. one\nB. two",
         model: "demo-model",
         now: NOW,
@@ -952,6 +953,7 @@ fn a_summary_chat_stores_the_sample_and_the_record() {
             usable: 80,
             wrong: 90,
         }),
+        answer_key: None,
         user_content: "[AI summary] 2026-11-11 21:58 practice 70/80/90",
         model: "demo-model",
         now: NOW,
@@ -1199,6 +1201,7 @@ fn summary_saved_finds_the_newest_summary_of_its_ref() {
                 usable: 3,
                 wrong: 4,
             }),
+            answer_key: None,
             user_content: "[AI summary] x",
             model: "demo-model",
             now,

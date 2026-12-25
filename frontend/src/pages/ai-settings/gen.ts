@@ -5,27 +5,68 @@ import { ADMIN_GEN_MAX, fetchAdminGen } from '../../api/ai-gen.ts';
 import { pagedTable, type PtColumn } from '../../components/paged-table.ts';
 import { holdTip, infoTip } from '../../components/tooltip.ts';
 import { miniIcon } from '../../components/mini-icons.ts';
-import { compBad, compTotal, BANK_KEYS, jobTime, type LimitKey } from '../../domain/ai-settings.ts';
+import { compBad, compTotal, BANK_KEYS, jobTime, tabOfHash, type LimitKey } from '../../domain/ai-settings.ts';
 import { tokenLabel } from '../../domain/usage-bars.ts';
 import { errorText, jobReasonText } from '../../i18n/errors.ts';
 import { localeTag, t, type MsgKey } from '../../i18n/index.ts';
 import type { GenAdminJob } from '../../types/api.ts';
-import { h, type Child } from '../../utils/dom.ts';
+import { createLatest } from '../../domain/ai-reads.ts';
+import { onClearUserData } from '../../state/store.ts';
+import { h, keepFocus, type Child } from '../../utils/dom.ts';
 import { limitField, limitInput, resetKeys, saveLimitsForm } from './safety.ts';
 import { aiDown } from './status.ts';
-import { A, num, redraw } from './state.ts';
+import { A, num, onPage, STALE_MS } from './state.ts';
 import { jobDetailRows, sourceText, stateRank, stateText } from '../../domain/gen-jobs.ts';
 
+const jobReads = createLatest();
+
 export async function loadGenJobs(): Promise<void> {
+  const newest = jobReads.begin();
+  A.readAt.gen = Date.now();
+  const before = JSON.stringify(A.genJobs);
+  const failed = A.genJobsError != null;
   try {
-    A.genJobs = await fetchAdminGen(ADMIN_GEN_MAX);
+    const jobs = await fetchAdminGen(ADMIN_GEN_MAX);
+    if (!newest()) return;
+    A.genJobs = jobs;
     A.genJobsError = null;
   } catch (e) {
-    if (aiDown(e)) return;
+    if (!newest() || aiDown(e)) return;
     A.genJobsError = e;
   }
-  redraw();
+  if (failed || A.genJobsError || JSON.stringify(A.genJobs) !== before) showJobs();
+  watchGenJobs();
 }
+
+/** Only the jobs section is drawn again: a full redraw would take the caret out of a number field above it */
+function showJobs(): void {
+  const old = document.getElementById('ais-gen-jobs');
+  if (old && onPage()) keepFocus(() => old.replaceWith(jobsSection()));
+}
+
+// ---------------------------------------------------------------- a running job is read again every 10 s
+
+let jobTimer: number | null = null;
+
+export function stopGenWatch(): void {
+  if (jobTimer != null) window.clearTimeout(jobTimer);
+  jobTimer = null;
+}
+
+/** Reads the jobs again in 10 s while the tab is on screen and a job is waiting or running */
+export function watchGenJobs(): void {
+  stopGenWatch();
+  if (!onPage() || tabOfHash(window.location.hash) !== 'gen' || document.hidden || A.phase !== 'settings') return;
+  if (!A.genJobs?.some((j) => j.state === 'queued' || j.state === 'running')) return;
+  jobTimer = window.setTimeout(() => void loadGenJobs(), Math.max(0, A.readAt.gen + STALE_MS - Date.now()));
+}
+
+// A hidden tab does not read; back on screen it goes on (at once when the last read is old)
+if (typeof document !== 'undefined') document.addEventListener('visibilitychange', watchGenJobs);
+onClearUserData(() => {
+  stopGenWatch();
+  jobReads.cancel();
+});
 
 /** `单选 [14] 多选 [6] · 共 20 道` of one mode, the total live (red with the rule's text outside 1 .. 100) */
 function compRow(mode: 'bank' | 'wrong', f: Record<LimitKey, string>): HTMLElement {
@@ -147,6 +188,11 @@ function genJobsTable(): HTMLElement {
   });
 }
 
+function jobsSection(): HTMLElement {
+  return h('section', { class: 'panel ais-sec', id: 'ais-gen-jobs', 'aria-labelledby': 'ais-gen-jobs-h' },
+    h('h2', { id: 'ais-gen-jobs-h' }, t('ai.set.gen.jobs')), genJobsTable());
+}
+
 /** The fifth tab, "AI banks": the content rules, one Save, the recent jobs */
 export function genSection(): HTMLElement[] {
   const l = A.limits;
@@ -180,7 +226,6 @@ ${t('ai.set.imp.howTip')}`, 'ais-pre');
   h('div', { class: 'acts ais-genacts' },
     h('button', { class: 'btn primary', id: 'ai-gen-save', type: 'submit', disabled: A.limitsSaving }, t(A.limitsSaving ? 'common.saving' : 'ai.set.save')),
     h('button', { class: 'btn', id: 'ai-gen-reset', type: 'button', disabled: A.limitsSaving, onclick: () => resetKeys(BANK_KEYS) }, t('ai.set.limitsReset'))));
-  const jobs = h('section', { class: 'panel ais-sec', 'aria-labelledby': 'ais-gen-jobs-h' },
-    h('h2', { id: 'ais-gen-jobs-h' }, t('ai.set.gen.jobs')), genJobsTable());
+  const jobs = jobsSection();
   return [h('div', { class: 'ais-gentitle' }, h('h2', { class: 'ais-gen-h' }, t('ai.set.tab.gen')), tip.el), form, jobs];
 }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Question } from '../types/api.ts';
 import {
-  BOARD_H_PHONE, BOARD_H_WIDE, boardBank, boardLayout, detailId, greetName, labelWidth, LABEL_SIZES, NUM1_PX, NUM_PX, PODIUM_ORDER, podiumOrder,
+  BOARD_H_PHONE, BOARD_H_WIDE, boardBank, boardLayout, boardWidthIn, detailId, greetName, labelWidth, LABEL_SIZES, NUM1_PX, NUM_PX, PODIUM_ORDER, podiumOrder,
   rankNote, togglePin, wrongBanks, wrongRows, type Box2,
 } from './dash.ts';
 
@@ -251,10 +251,10 @@ test('boardLayout: heights follow the counts (more misses = higher, equal counts
       assert.equal(lay.places.length, list.length, `${name}: one place per count`);
       const xs = [...lay.places].sort((a, b) => a.x - b.x).map((p) => p.rank);
       assert.deepEqual(xs, [4, 2, 1, 3, 5].filter((r) => r <= list.length), `${name}: slots`);
-      // Log scale filling the board: the fewest misses at 0.15 of the depth, the most at the top (all equal: all at the top)
+      // Log scale filling the board: the fewest misses at 0.15 of the depth, the most at the top (all equal: all in the middle)
       const lo = Math.log(1 + Math.min(...list)), hi = Math.log(1 + Math.max(...list));
       for (const p of lay.places) {
-        const f = hi === lo ? 1 : 0.15 + 0.85 * ((Math.log(1 + list[p.rank - 1]!) - lo) / (hi - lo));
+        const f = hi === lo ? 0.5 : 0.15 + 0.85 * ((Math.log(1 + list[p.rank - 1]!) - lo) / (hi - lo));
         const want = 36 + (lay.h - 38 - 36) * (1 - f);
         assert.ok(Math.abs(p.y - want) < 1e-9, `${name} ${w}: place ${p.rank} height`);
       }
@@ -304,10 +304,13 @@ test('boardLayout: exact heights on the log scale (100,2,2,1,1 and 4,3,2,2,1 on 
   assert.ok(Math.abs(lay.places.find((p) => p.rank === 5)!.y - 143.1) < 1e-9);
 });
 
-test('boardLayout: with every count equal the points share the top height', () => {
-  const lay = boardLayout(300, {}, countsOf([9, 9, 9, 9, 9]));
-  assert.ok(lay.places.every((p) => p.y === 36));
-  assert.ok(lay.curve.every((c) => Math.abs(c.y - 36) < 1e-9));
+test('boardLayout: with every count equal the points stand in the middle of the board, whatever their number', () => {
+  // depth = 200 - 38 - 36 = 126, so the middle is 36 + 63
+  for (const list of [[9, 9, 9, 9, 9], [1, 1], [3]]) {
+    const lay = boardLayout(300, {}, countsOf(list));
+    assert.ok(lay.places.every((p) => p.y === 99), String(list));
+    assert.ok(lay.curve.every((c) => Math.abs(c.y - 99) < 1e-9), String(list));
+  }
 });
 
 test('boardLayout: label, number, target and line rules hold for every count pattern, width and label language', () => {
@@ -336,4 +339,10 @@ test('labelWidth: CJK glyphs count a full em, Latin letters and digits a little 
   assert.ok(labelWidth('错 3 次', 12) > labelWidth('3 回', 12));
   assert.ok(labelWidth('12 misses', 12) > labelWidth('1 miss', 12));
   assert.equal(labelWidth('回', 12), 12);
+});
+
+test('v3.8: the guessed width of a board is its real one (measured in a browser), so the first draw is the last', () => {
+  const real: [number, number, number][] = [[320, 640, 268], [360, 740, 308], [393, 852, 341], [480, 900, 428], [560, 900, 492], [601, 900, 508],
+    [880, 1000, 508], [852, 393, 532], [900, 1000, 366], [1000, 900, 416], [1440, 900, 476]];
+  for (const [vw, vh, w] of real) assert.equal(boardWidthIn(vw, vh), w, `${vw} x ${vh}`);
 });

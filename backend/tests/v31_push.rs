@@ -909,6 +909,200 @@ fn two_updates_before_delivery_coalesce_into_one_row() {
 }
 
 #[test]
+fn a_newer_message_waits_as_long_as_the_push_service_asked_and_gets_all_its_tries() {
+    let e = Env::at(noon());
+    let fx = fixture(&e);
+    let bank = e.import_new(None, "Herbs", 3);
+    e.mark_banks_seen();
+    let sub = fx.sub_of("admin");
+    e.import_more(None, bank, "Herbs", 5);
+    e.store.push_bank_tick(e.now()).expect("tick");
+    // four tries, and the push service asked to wait almost an hour
+    let wait_until = e.now() + 3500;
+    e.exec(
+        "UPDATE push_outbox SET tries = 4, next_at = ?1",
+        params![wait_until],
+    );
+    e.import_more(None, bank, "Herbs", 9);
+    e.store.push_bank_tick(e.now()).expect("tick");
+    let r = rows_of_kind(&e, sub, "bank").remove(0);
+    assert_eq!((r.next_at, r.tries), (wait_until, 0));
+    assert_eq!(r.payload["added"], 6);
+    assert_eq!(r.expires_at, wait_until + 3 * DAY);
+    // one more failure is not the end of it
+    e.exec("UPDATE push_outbox SET state = 'leased', tries = 1", []);
+    e.store
+        .push_result(
+            e.now(),
+            &result(r.id, 1, PushOutcome::Retry, Some(503), None),
+            None,
+        )
+        .expect("result");
+    assert_eq!(e.out(r.id).state, "queued");
+}
+
+#[test]
+fn several_banks_in_one_tick_give_one_message_per_user() {
+    if !crypto_ready() {
+        return skipped("the push crypto and texts");
+    }
+    let e = Env::at(noon());
+    let fx = fixture(&e);
+    let old = e.import_new(None, "Old herbs", 3);
+    e.mark_banks_seen();
+    let kim = e.viewer(fx.kim);
+    let b1 = e.import_new(Some(&kim), "Herbs", 3);
+    let b2 = e.import_new(None, "Spices", 2);
+    e.import_more(None, old, "Old herbs", 5);
+    e.store.push_bank_tick(e.now()).expect("tick");
+    let rows = rows_of_kind(&e, fx.sub_of("admin"), "bank");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].topic.as_deref(), Some("bank-many"));
+    assert_eq!(
+        rows[0].payload,
+        json!({"k": "bank.many", "n": 3, "banks": [b1, b2, old]})
+    );
+    // kim sees only one of them and gets the message with its name
+    let rows = rows_of_kind(&e, fx.sub_of("kim"), "bank");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].payload,
+        json!({"k": "bank.new", "bank": b1, "name": "Herbs", "total": 3})
+    );
+    // the next summary before the delivery joins it; a bank named in both counts once
+    let b3 = e.import_new(None, "Teas", 2);
+    e.import_more(None, b2, "Spices", 4);
+    e.store.push_bank_tick(e.now()).expect("tick");
+    let rows = rows_of_kind(&e, fx.sub_of("admin"), "bank");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].payload,
+        json!({"k": "bank.many", "n": 4, "banks": [b1, b2, old, b3]})
+    );
+    // at the lease one bank that is still there is enough, none is not
+    let ann = rows_of_kind(&e, fx.sub_of("ann"), "bank")[0].id;
+    e.exec(
+        "UPDATE push_outbox SET payload = ?1 WHERE id = ?2",
+        params![
+            json!({"k": "bank.many", "n": 2, "banks": [9001, 9002]}).to_string(),
+            ann
+        ],
+    );
+    e.exec(
+        "UPDATE push_outbox SET payload = ?1 WHERE id = ?2",
+        params![
+            json!({"k": "bank.many", "n": 2, "banks": [9001, b1]}).to_string(),
+            rows[0].id
+        ],
+    );
+    let ids: Vec<i64> = e.lease().iter().map(|j| j.id).collect();
+    assert!(ids.contains(&rows[0].id) && !ids.contains(&ann));
+    assert_eq!(e.out(ann).state, "expired");
+}
+
+#[test]
+fn a_bank_granted_right_after_the_import_is_announced_once() {
+    let e = Env::at(noon());
+    let fx = fixture(&e);
+    e.mark_banks_seen();
+    let bank = e.import_new(None, "Herbs", 3);
+    e.grant(fx.lee, bank);
+    // the note after the grant went out before the tick
+    let sub = fx.sub_of("lee");
+    let id = e.raw_out(
+        sub,
+        "bank",
+        Some(&format!("bank-{bank}")),
+        &json!({"k": "bank.new", "bank": bank, "name": "Herbs", "total": 3, "g": 1}),
+        e.now(),
+        3600,
+    );
+    e.exec(
+        "UPDATE push_outbox SET state = 'sent', done_at = ?1 WHERE id = ?2",
+        params![e.now(), id],
+    );
+    e.store.push_bank_tick(e.now() + 30).expect("tick");
+    assert_eq!(rows_of_kind(&e, sub, "bank").len(), 1);
+    assert_eq!(rows_of_kind(&e, fx.sub_of("admin"), "bank").len(), 1);
+}
+
+#[tokio::test]
+async fn a_grant_note_that_still_waits_takes_the_newest_facts_from_the_tick() {
+    let e = Env::at(noon());
+    if !e.device_linking_works().await {
+        return skipped("the grant push of the users store");
+    }
+    let admin_cookie = e.login("admin").await;
+    let lee = e.user("lee");
+    let (_, sub, _) = with_sub(&e, lee);
+    e.mark_banks_seen();
+    let bank = e.import_new(None, "Herbs", 3);
+    let r = e
+        .post(
+            "/api/users/update",
+            &admin_cookie,
+            json!({"id": lee, "banks": [bank]}),
+        )
+        .await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    // held for a later sending window of the grant notes
+    e.exec(
+        "UPDATE push_outbox SET next_at = ?1",
+        params![e.now() + 68_400],
+    );
+    e.import_more(None, bank, "Herbs", 8);
+    e.store.push_bank_tick(e.now()).expect("tick");
+    let rows = rows_of_kind(&e, sub, "bank");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].payload["total"], 8);
+    assert_eq!(rows[0].next_at, e.now());
+}
+
+#[tokio::test]
+async fn several_banks_granted_right_after_the_import_are_announced_once() {
+    let e = Env::at(noon());
+    if !e.device_linking_works().await {
+        return skipped("the grant push of the users store");
+    }
+    let admin_cookie = e.login("admin").await;
+    let lee = e.user("lee");
+    let (_, sub, _) = with_sub(&e, lee);
+    // (state of the grant note, waits for a later window, notes after the tick)
+    for (state, held, notes) in [
+        ("queued", false, 1),
+        ("leased", false, 1),
+        ("sent", false, 1),
+        ("queued", true, 2),
+        ("expired", false, 2),
+    ] {
+        e.exec("DELETE FROM push_outbox", []);
+        e.mark_banks_seen();
+        let b1 = e.import_new(None, &format!("Herbs {state} {held}"), 3);
+        let b2 = e.import_new(None, &format!("Spices {state} {held}"), 2);
+        let r = e
+            .post(
+                "/api/users/update",
+                &admin_cookie,
+                json!({"id": lee, "banks": [b1, b2]}),
+            )
+            .await;
+        assert_eq!(r.status, 200, "{}", r.text());
+        e.exec(
+            "UPDATE push_outbox SET state = ?1, next_at = next_at + ?2, done_at = ?3",
+            params![
+                state,
+                if held { 68_400 } else { 0 },
+                ["sent", "expired"].contains(&state).then(|| e.now())
+            ],
+        );
+        e.store.push_bank_tick(e.now()).expect("tick");
+        let rows = rows_of_kind(&e, sub, "bank");
+        assert_eq!(rows.len(), notes, "{state} {held}: {rows:?}");
+        assert_eq!(rows[0].payload["k"], "bank.grantMany");
+    }
+}
+
+#[test]
 fn an_update_after_a_queued_new_bank_stays_a_new_bank_with_the_newest_total() {
     let e = Env::at(noon());
     let fx = fixture(&e);
@@ -1317,7 +1511,7 @@ fn the_tag_is_one_per_kind_and_never_the_topic() {
             e.exec(
                 "INSERT INTO saved_sessions(user_id, session_key, device_id, kind, answered, total, started_at, saved_at, remind_at, reminders) \
                  VALUES(?1, ?2, ?3, 'practice', 2, 9, 1780000000, ?4, NULL, 1)",
-                params![kim, key, dev, e.now()],
+                params![kim, key, dev, e.now() - 4 * HOUR],
             );
         }
         e.raw_out(sub, kind, Some(&topic), &payload, e.now(), 3600);
@@ -1472,7 +1666,7 @@ fn each_recheck_expires_the_row_without_handing_it_out() {
         e.exec(
             "INSERT INTO saved_sessions(user_id, session_key, device_id, kind, answered, total, started_at, time_left, saved_at, remind_at, reminders) \
              VALUES(?1, ?2, ?3, 'exam', 1, 5, 1780000000, ?4, ?5, NULL, 1)",
-            params![kim, key, device, time_left, e.now()],
+            params![kim, key, device, time_left, e.now() - 4 * HOUR],
         );
     };
     let other_dev = e.device(kim, Some("UTC"));
@@ -2082,10 +2276,10 @@ fn housekeeping_expires_deletes_and_drops_dead_subscriptions() {
         0
     );
     let _ = (d_lee, s_lee);
-    // Saved sessions: older than 14 days, or with a record
+    // Saved sessions: unfinished for more than 90 days; one with a record is marked as finished
     let key = |i: u8| format!("{i:032x}");
     let user = kim;
-    for (i, saved) in [(1u8, now - 15 * DAY), (2, now - 13 * DAY), (3, now - DAY)] {
+    for (i, saved) in [(1u8, now - 91 * DAY), (2, now - 89 * DAY), (3, now - DAY)] {
         e.exec(
             "INSERT INTO saved_sessions(user_id, session_key, kind, answered, total, started_at, saved_at) VALUES(?1, ?2, 'practice', 1, 5, 1780000000, ?3)",
             params![user, key(i), saved],
@@ -2096,8 +2290,15 @@ fn housekeeping_expires_deletes_and_drops_dead_subscriptions() {
         params![user, key(3)],
     );
     let h = e.store.push_housekeeping(now).expect("housekeeping");
-    assert_eq!(h.saved, 2);
-    assert_eq!(e.text("SELECT session_key FROM saved_sessions"), key(2));
+    assert_eq!((h.saved, h.closed), (1, 1));
+    assert_eq!(
+        e.text("SELECT session_key FROM saved_sessions WHERE ended IS NULL"),
+        key(2)
+    );
+    assert_eq!(
+        e.text("SELECT session_key FROM saved_sessions WHERE ended = 'finished'"),
+        key(3)
+    );
 }
 
 #[test]
@@ -2560,8 +2761,10 @@ async fn auth_for_every_result_of_a_call_is_recorded_once_an_hour_per_host() {
     )
     .await;
     assert_eq!(e.entries("system.pushAuth").await.len(), 2);
-    // one auth alone, or a mix, is not recorded
+    // one auth alone, or a mix, is not recorded (a device that was not refused before)
     e.advance(2 * HOUR);
+    let (_, s1, _) = with_sub(&e, kim);
+    e.exec("UPDATE push_subscriptions SET key_id = ?1", params![key_id]);
     let (a, b) = (leased_row(&e, s1, 1), leased_row(&e, s2, 1));
     let mixed = json!({"results": [
         {"id": a, "tries": 1, "outcome": "auth", "status": 403, "retryAfter": null},
@@ -2569,7 +2772,9 @@ async fn auth_for_every_result_of_a_call_is_recorded_once_an_hour_per_host() {
     ]});
     e.internal("/internal/ai/push/result", Some(TOKEN), &mixed.to_string())
         .await;
-    let single = json!({"results": [{"id": leased_row(&e, s1, 1), "tries": 1, "outcome": "auth", "status": 403, "retryAfter": null}]});
+    let (_, s3, _) = with_sub(&e, lee);
+    e.exec("UPDATE push_subscriptions SET key_id = ?1", params![key_id]);
+    let single = json!({"results": [{"id": leased_row(&e, s3, 1), "tries": 1, "outcome": "auth", "status": 403, "retryAfter": null}]});
     e.internal("/internal/ai/push/result", Some(TOKEN), &single.to_string())
         .await;
     assert_eq!(e.entries("system.pushAuth").await.len(), 2);
@@ -2586,6 +2791,35 @@ async fn auth_for_every_result_of_a_call_is_recorded_once_an_hour_per_host() {
         400
     );
     assert_eq!(e.out(id).state, "leased");
+}
+
+#[tokio::test]
+async fn one_device_refused_twice_in_a_row_is_recorded() {
+    let e = Env::at(noon());
+    let kim = e.user("kim");
+    let key_id = e.key_id();
+    // the answers of the push service to one device, one call each -> the records written
+    for (answers, records) in [
+        (vec![("auth", 403)], 0),
+        (vec![("auth", 403), ("auth", 401)], 1),
+        (vec![("auth", 403), ("sent", 201), ("auth", 403)], 0),
+        (vec![("retry", 503), ("auth", 403)], 0),
+    ] {
+        let before = e.entries("system.pushAuth").await.len();
+        e.advance(2 * HOUR);
+        let (_, sub, _) = with_sub(&e, kim);
+        e.exec("UPDATE push_subscriptions SET key_id = ?1", params![key_id]);
+        for (outcome, status) in &answers {
+            let body = json!({"results": [{"id": leased_row(&e, sub, 1), "tries": 1, "outcome": outcome,
+                "status": status, "retryAfter": null}]});
+            let r = e
+                .internal("/internal/ai/push/result", Some(TOKEN), &body.to_string())
+                .await;
+            assert_eq!(r.status, 200, "{}", r.text());
+        }
+        let n = e.entries("system.pushAuth").await.len() - before;
+        assert_eq!(n, records, "{answers:?}");
+    }
 }
 
 // ---------------------------------------------------------------- grants through the users route
@@ -2633,7 +2867,7 @@ async fn granting_banks_through_the_users_route_pushes_per_the_contract() {
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(
         rows[0].payload,
-        json!({"k": "bank.grantMany", "n": 2, "g": 1})
+        json!({"k": "bank.grantMany", "n": 2, "banks": [b2, b3], "g": 1})
     );
     assert_eq!(rows[0].topic.as_deref(), Some("bank-access"));
     // taking a bank away pushes nothing; an administrator target gets nothing

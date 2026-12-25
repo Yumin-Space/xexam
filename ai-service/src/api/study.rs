@@ -15,14 +15,14 @@ use crate::prompt::Lang;
 use crate::provider::{Role, Turn};
 use crate::store::data::{self, StudyError, StudyIds, StudyInsert, StudySample};
 use crate::store::shared::{self, NewShared, SharedKey, SharedRow};
-use crate::study::guard::HintGuard;
+use crate::study::guard::{self, HintGuard};
 use crate::study::share::content_hash;
 use crate::study::summary::{RecordInfo, Sample};
 use crate::study::wire::{self, RecordIdent, Refusal, WireError};
 use crate::study::{
     self, at_digits_to_at, clamp_started_at, hint_prompt, lang_code, practice_explain_prompt,
     result_explain_prompt, study_user_message, summary_prompt_with, summary_ref,
-    summary_user_message,
+    summary_user_message, KeyAnswer,
 };
 use crate::study::{assess_line, assess_prompt, assess_ref};
 use crate::util::{is_lower_hex, local_minute, unix_now};
@@ -304,6 +304,22 @@ fn parse_ask(body: &Map<String, Value>) -> Result<Ask, ApiError> {
     })
 }
 
+/// The answer key as it is stored with an explanation (JSON: letters, or one choice index per statement).
+fn answer_key_json(a: &KeyAnswer) -> String {
+    match a {
+        KeyAnswer::Letters(l) => json!(l),
+        KeyAnswer::Indexes(i) => json!(i),
+    }
+    .to_string()
+}
+
+/// `answerKey` in the `start` event of an explanation (never of a hint).
+fn put_answer_key(start: &mut Value, key: Option<&str>) {
+    if let Some(k) = key.and_then(data::parse_answer_key) {
+        start["answerKey"] = k;
+    }
+}
+
 /// Which chat an ask belongs to (decided from the backend's record when there is one).
 struct ChatIdent {
     kind: &'static str,
@@ -414,6 +430,11 @@ pub async fn ask(ctx: Ctx) -> Answer {
     };
     let hash =
         share.then(|| content_hash(shared_kind, q, (a.kind == AskKind::Explain).then_some(sol)));
+    // An explanation is saved with the answer key it was written for, so the page can tell when the key was corrected
+    let answer_key = (a.kind == AskKind::Explain).then(|| answer_key_json(&sol.answer));
+    // A stored hint that gives the answer away today: its hash covers the question only, so the answer key may have
+    // been corrected since (a hint may name an option that was wrong then)
+    let mut stale = false;
     if let (Some(h), false) = (&hash, a.fresh) {
         let key = SharedKey {
             question_id: &a.question_id,
@@ -422,26 +443,34 @@ pub async fn ask(ctx: Ctx) -> Answer {
             lang: wire_lang(lang),
         };
         if let Some(row) = app.store.read(|c| shared::shared_get(c, &key))? {
-            return serve_shared(&ctx, &a, &ident, lang, &user_content, &row, now);
+            stale = a.kind == AskKind::Hint && guard::leaks(&row.content, q, &sol.key_texts);
+            if !stale {
+                let copy = SharedCopy {
+                    lang,
+                    user_content: &user_content,
+                    answer_key: answer_key.as_deref(),
+                    row: &row,
+                };
+                return serve_shared(&ctx, &a, &ident, &copy, now);
+            }
         }
     }
 
     // A new answer needs a route; the prompt (a hint never receives the solution; only the guard does)
     let route = app.route(feature.slot(), None)?;
     let target = app.target(&route)?;
-    let no = u32::try_from(a.no).map_err(|_| ApiError::bad_request())?;
     let (system, user, guard, purpose, kind) = match a.kind {
         AskKind::Hint => {
-            let (s, u) = hint_prompt(q, no, lang);
+            let (s, u) = hint_prompt(q, lang);
             (s, u, Some(HintGuard::new(q, sol)), "hint", "hint")
         }
         AskKind::Explain => {
             // A shared explanation is the same for everyone: it never discusses the asker's own answer
             let (s, u) = match (&a.source, &reply.item) {
                 (Source::Result, Some(item)) if !share => {
-                    result_explain_prompt(q, sol, item.answer.as_deref(), no, lang)
+                    result_explain_prompt(q, sol, item.answer.as_deref(), lang)
                 }
-                _ => practice_explain_prompt(q, sol, no, lang),
+                _ => practice_explain_prompt(q, sol, lang),
             };
             (s, u, None, "explain", "explain")
         }
@@ -466,6 +495,7 @@ pub async fn ask(ctx: Ctx) -> Answer {
         source: Some(a.source.as_str()),
         lang: lang_code(lang),
         sample: None,
+        answer_key: answer_key.as_deref(),
         user_content: &user_content,
         model: &model,
         now,
@@ -477,7 +507,7 @@ pub async fn ask(ctx: Ctx) -> Answer {
         .write(|tx| data::prepare_study(tx, who, &insert, &mut |c| app.registry.bind(&slot, c)))
         .map_err(|e| study_error(&ctx, chat_opt, e))?;
 
-    let start = json!({
+    let mut start = json!({
         "chatId": ids.chat,
         "chatTitle": ids.title,
         "userMessageId": ids.user_msg,
@@ -496,6 +526,7 @@ pub async fn ask(ctx: Ctx) -> Answer {
         "lang": lang_code(lang),
         "shared": false,
     });
+    put_answer_key(&mut start, answer_key.as_deref());
     let answer_id = ids.answer;
     let l = Launch {
         chat: ids.chat,
@@ -524,24 +555,30 @@ pub async fn ask(ctx: Ctx) -> Answer {
             answer_id,
             route.model.clone(),
             route.connection_name.clone(),
-            a.fresh,
+            a.fresh || stale,
         ));
     }
     out
 }
 
+/// What the hit path writes besides the place of the ask.
+struct SharedCopy<'a> {
+    lang: Lang,
+    user_content: &'a str,
+    answer_key: Option<&'a str>,
+    row: &'a SharedRow,
+}
+
 /// The hit path of an ask: the stored answer is copied into the caller's session chat as an ordinary finished pair and
 /// streamed in one piece (`start` with `shared: true`, one `delta`, `done`). No place, no cap count, no usage row, no
 /// budget check: nothing was generated.
-fn serve_shared(
-    ctx: &Ctx,
-    a: &Ask,
-    ident: &ChatIdent,
-    lang: Lang,
-    user_content: &str,
-    row: &SharedRow,
-    now: i64,
-) -> Answer {
+fn serve_shared(ctx: &Ctx, a: &Ask, ident: &ChatIdent, copy: &SharedCopy<'_>, now: i64) -> Answer {
+    let SharedCopy {
+        lang,
+        user_content,
+        answer_key,
+        row,
+    } = *copy;
     let app = &ctx.app.0;
     let who = &ctx.who;
     let chat_opt = app
@@ -573,6 +610,7 @@ fn serve_shared(
         source: Some(a.source.as_str()),
         lang: lang_code(lang),
         sample: None,
+        answer_key,
         user_content,
         model: &row.model,
         now,
@@ -610,6 +648,7 @@ fn serve_shared(
         "lang": lang_code(lang),
         "shared": true,
     });
+    put_answer_key(&mut start, answer_key);
     super::hide::for_viewer(who.is_admin(), &mut start);
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     for (event, data) in [
@@ -639,7 +678,8 @@ const SHARE_WAIT_MAX: Duration = Duration::from_secs(30 * 60);
 
 /// Waits until the answer `message` has ended and stores it as the shared answer when it is complete: status `done`,
 /// not truncated (so not cut by the hint guard either), not empty. A miss never replaces an existing row (first
-/// finished answer wins); a regenerate replaces it. A stopped, failed or withdrawn answer never touches the row.
+/// finished answer wins); a regenerate, or a new hint for a stale one, replaces it. A stopped, failed or withdrawn
+/// answer never touches the row.
 async fn share_when_done(
     app: crate::app::AppState,
     key: OwnedKey,
@@ -889,6 +929,7 @@ pub async fn summary_ask(ctx: Ctx) -> Answer {
         source: None,
         lang: lang_code(lang),
         sample: Some(sample),
+        answer_key: None,
         user_content: &user_content,
         model: &model,
         now: unix_now(),
@@ -1008,6 +1049,7 @@ pub async fn assess_ask(ctx: Ctx) -> Answer {
         source: None,
         lang: lang_code(lang),
         sample: None,
+        answer_key: None,
         user_content: &user_content,
         model: &model,
         now: unix_now(),

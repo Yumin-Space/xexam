@@ -9,10 +9,11 @@
 //!   switch is also applied when READING: while it is closed, [`Store::activity_page`] answers them as `None`; opening it
 //!   shows the stored ones again (rows written while it was closed simply have none).
 //! - Read ([`Store::activity_page`]): keyset by `id`, newest first, with the filters of `GET /api/activity`.
-//! - Sign-in rows (`auth.signin`, successful and refused) never expire: retention (age and row cap) skips them. Only the
-//!   explicit clearing blanks their IP / location (the rows stay), and deleting a user leaves them as they are.
+//! - Accepted sign-in rows (`auth.signin`) never expire: retention (age and row cap) skips them. Refused ones have their own
+//!   limits ([`REFUSED_SIGNIN_DAYS`], [`REFUSED_SIGNIN_CAP`]). The explicit clearing blanks IP / location (the rows stay), and
+//!   deleting a user leaves the rows as they are.
 //! - Retention ([`Store::activity_retention`]) and the clearing of IP / location ([`Store::clear_activity_ip`]) run in batches
-//!   so the single connection is never held for long.
+//!   so the main connection is never held for long; the page is read on another one (`readers.rs`).
 use super::system_settings::{flag, get, GEO_SOURCE, SIGNIN_INFO};
 use super::users::Place;
 use super::users::{format_unix_second, location_json};
@@ -32,6 +33,9 @@ pub const REFUSED_MERGE_SECS: i64 = 60;
 pub const BATCH: i64 = 5000;
 /// v3.1: refused sign-in rows (`auth.signin`, result `fail`) are deleted this many days after their latest merged attempt.
 pub const REFUSED_SIGNIN_DAYS: i64 = 90;
+/// v3.8: the newest refused sign-in rows kept at most. They are outside the row cap, and somebody guessing from ever new
+/// addresses makes a new row each time.
+pub const REFUSED_SIGNIN_CAP: i64 = 100_000;
 const OBJECT_MAX: usize = 200;
 const DETAIL_MAX: usize = 2000;
 const UA_MAX: usize = 256;
@@ -218,22 +222,43 @@ fn opt_cut(s: &Option<String>, max: usize) -> Option<String> {
     s.as_deref().map(|v| cut(v, max))
 }
 
-/// The `WHERE` condition (over `activity_log`) of a group; `None` = unknown group.
+/// The `WHERE` condition (over `activity_log`) of a group; `None` = unknown group. The groups that stay small (what
+/// administrators and the server do) are ranges ('/' follows '.'), read through the index on `action`; for the large ones
+/// `LIKE`, which no index serves, is right: the read walks back from the newest row and stops after one page, while a range
+/// would first sort every match.
 fn group_sql(group: &str) -> Option<&'static str> {
     Some(match group {
         "auth" => "action LIKE 'auth.%'",
-        "users" => "action LIKE 'users.%'",
-        "banks" => "action LIKE 'bank.%'",
+        "users" => "(action >= 'users.' AND action < 'users/')",
+        "banks" => "(action >= 'bank.' AND action < 'bank/')",
         "study" => "(action LIKE 'study.%' OR action LIKE 'records.%' OR action LIKE 'progress.%')",
         "settings" => {
-            "(action LIKE 'settings.%' OR action LIKE 'logs.%' OR action = 'system.shutdown')"
+            "((action >= 'settings.' AND action < 'settings/') OR (action >= 'logs.' AND action < 'logs/') \
+             OR action = 'system.shutdown')"
         }
         "visit" => "action = 'page.view'",
         "ai" => "action LIKE 'ai.%'",
-        "system" => "(action LIKE 'system.%' AND action <> 'system.shutdown')",
+        "system" => {
+            "(action >= 'system.' AND action < 'system/' AND action <> 'system.shutdown')"
+        }
         _ => return None,
     })
 }
+
+/// The row a refused sign-in folds into ([`Merge::Refused`]).
+const MERGE_REFUSED_SQL: &str =
+    "UPDATE activity_log SET count=count+1, last_ts=?1 WHERE id=(SELECT id FROM activity_log \
+     WHERE action=?2 AND result='fail' AND object IS ?3 AND ip IS ?4 AND user_id IS ?6 AND username IS ?7 AND reason IS ?8 AND actor=?9 \
+     AND ts >= ?1 - 86400 AND ?1 - last_ts < ?5 \
+     ORDER BY id DESC LIMIT 1)";
+
+/// The addresses of the log that have at least one row without a place, each with its latest time.
+const PLACELESS_SQL: &str = "SELECT ip, MAX(ts) AS seen FROM activity_log \
+     WHERE ip IS NOT NULL AND country IS NULL AND region IS NULL AND city IS NULL GROUP BY ip";
+
+/// Puts a place on every log row of an address (in its two spellings) that has none.
+const FILL_LOG_SQL: &str = "UPDATE activity_log SET country=?1, region=?2, city=?3 WHERE ip IN (?4, ?5) AND country IS NULL \
+     AND region IS NULL AND city IS NULL";
 
 fn insert_row(c: &Connection, r: &ActivityRow) -> Result<(), DbError> {
     let object = opt_cut(&r.object, OBJECT_MAX);
@@ -254,9 +279,7 @@ fn insert_row(c: &Connection, r: &ActivityRow) -> Result<(), DbError> {
             ],
         )?,
         Merge::Refused => c.execute(
-            "UPDATE activity_log SET count=count+1, last_ts=?1 WHERE id=(SELECT id FROM activity_log \
-             WHERE action=?2 AND result='fail' AND object IS ?3 AND ip IS ?4 AND user_id IS ?6 AND username IS ?7 AND reason IS ?8 AND actor=?9 \n             AND ts >= ?1 - 86400 AND ?1 - last_ts < ?5 \
-             ORDER BY id DESC LIMIT 1)",
+            MERGE_REFUSED_SQL,
             params![
                 r.ts,
                 r.action,
@@ -305,6 +328,58 @@ fn insert_row(c: &Connection, r: &ActivityRow) -> Result<(), DbError> {
     Ok(())
 }
 
+/// The statement of one page and its values (`limit` + 1 rows, so the caller sees whether there are more). The two values of
+/// `actor` and `result` that have a partial index are written out: SQLite cannot use such an index for a bound value.
+fn page_sql(f: &ActivityFilter, limit: i64) -> (String, Vec<Sql>) {
+    let mut cond: Vec<String> = Vec::new();
+    let mut args: Vec<Sql> = Vec::new();
+    if let Some(b) = f.before {
+        cond.push("id < ?".to_string());
+        args.push(Sql::Integer(b));
+    }
+    if let Some(a) = f.after {
+        cond.push("id > ?".to_string());
+        args.push(Sql::Integer(a));
+    }
+    match f.user {
+        Some(UserFilter::Id(id)) => {
+            cond.push("user_id = ?".to_string());
+            args.push(Sql::Integer(id));
+        }
+        Some(UserFilter::System) => cond.push("actor = 'system'".to_string()),
+        Some(UserFilter::Anon) => cond.push("actor = 'anon'".to_string()),
+        None => {}
+    }
+    if let Some(group) = f.group.as_deref().filter(|s| !s.is_empty()) {
+        cond.push(group_sql(group).unwrap_or("0").to_string());
+    }
+    if let Some(action) = f.action.as_deref().filter(|s| !s.is_empty()) {
+        cond.push("action = ?".to_string());
+        args.push(Sql::Text(action.to_string()));
+    }
+    if let Some(ok) = f.ok {
+        cond.push(format!("result = '{}'", if ok { "ok" } else { "fail" }));
+    }
+    let wants_visits =
+        f.group.as_deref() == Some("visit") || f.action.as_deref() == Some("page.view");
+    if !wants_visits {
+        cond.push("action <> 'page.view'".to_string());
+    }
+    let where_sql = if cond.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {}", cond.join(" AND "))
+    };
+    let sql = format!(
+        "SELECT id, ts, last_ts, count, actor, user_id, username, role, \
+         (user_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM users u WHERE u.id = activity_log.user_id)), \
+         action, object, detail, result, reason, ip, country, region, city, ua, source \
+         FROM activity_log {where_sql} ORDER BY id DESC LIMIT {}",
+        limit + 1
+    );
+    (sql, args)
+}
+
 impl Store {
     /// Inserts a batch in one transaction (see the module documentation for merging and idempotence).
     pub fn activity_insert(&self, rows: &[ActivityRow]) -> Result<(), DbError> {
@@ -324,126 +399,51 @@ impl Store {
     /// `action = page.view`.
     pub fn activity_page(&self, f: &ActivityFilter) -> Result<ActivityPage, DbError> {
         let limit = f.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
-        let g = self.lock();
-        let signin_info = flag(&g, SIGNIN_INFO)?;
-        let mut cond: Vec<String> = Vec::new();
-        let mut args: Vec<Sql> = Vec::new();
-        if let Some(b) = f.before {
-            cond.push("id < ?".to_string());
-            args.push(Sql::Integer(b));
-        }
-        if let Some(a) = f.after {
-            cond.push("id > ?".to_string());
-            args.push(Sql::Integer(a));
-        }
-        match f.user {
-            Some(UserFilter::Id(id)) => {
-                cond.push("user_id = ?".to_string());
-                args.push(Sql::Integer(id));
-            }
-            Some(UserFilter::System) => cond.push("actor = 'system'".to_string()),
-            Some(UserFilter::Anon) => cond.push("actor = 'anon'".to_string()),
-            None => {}
-        }
-        if let Some(group) = f.group.as_deref().filter(|s| !s.is_empty()) {
-            cond.push(group_sql(group).unwrap_or("0").to_string());
-        }
-        if let Some(action) = f.action.as_deref().filter(|s| !s.is_empty()) {
-            cond.push("action = ?".to_string());
-            args.push(Sql::Text(action.to_string()));
-        }
-        if let Some(ok) = f.ok {
-            cond.push(format!("result = '{}'", if ok { "ok" } else { "fail" }));
-        }
-        let wants_visits =
-            f.group.as_deref() == Some("visit") || f.action.as_deref() == Some("page.view");
-        if !wants_visits {
-            cond.push("action <> 'page.view'".to_string());
-        }
-        let where_sql = if cond.is_empty() {
-            String::new()
-        } else {
-            format!("WHERE {}", cond.join(" AND "))
-        };
-        let sql = format!(
-            "SELECT id, ts, last_ts, count, actor, user_id, username, role, \
-             (user_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM users u WHERE u.id = activity_log.user_id)), \
-             action, object, detail, result, reason, ip, country, region, city, ua, source \
-             FROM activity_log {where_sql} ORDER BY id DESC LIMIT {}",
-            limit + 1
-        );
-        let mut st = g.prepare(&sql)?;
-        let mut entries = Vec::new();
-        let mut rows = st.query(params_from_iter(args.iter()))?;
-        while let Some(r) = rows.next()? {
-            let detail: Option<String> = r.get(11)?;
-            let (ip, country, region, city) = if signin_info {
-                (r.get(14)?, r.get(15)?, r.get(16)?, r.get(17)?)
-            } else {
-                (None, None, None, None)
-            };
-            entries.push(ActivityEntry {
-                id: r.get(0)?,
-                ts: r.get(1)?,
-                last_ts: r.get(2)?,
-                count: r.get(3)?,
-                actor: r.get(4)?,
-                user_id: r.get(5)?,
-                username: r.get(6)?,
-                role: r.get(7)?,
-                deleted: r.get::<_, i64>(8)? != 0,
-                action: r.get(9)?,
-                object: r.get(10)?,
-                detail: detail.and_then(|d| serde_json::from_str(&d).ok()),
-                ok: r.get::<_, String>(12)? == "ok",
-                reason: r.get(13)?,
-                ip,
-                country,
-                region,
-                city,
-                ua: r.get(18)?,
-                source: if r.get::<_, String>(19)? == "ai" {
-                    ActivitySource::Ai
-                } else {
-                    ActivitySource::Backend
-                },
-            });
-        }
-        let more = i64::try_from(entries.len()).unwrap_or(i64::MAX) > limit;
-        if more {
-            entries.pop();
-        }
-        let next = if more {
-            entries.last().map(|e| e.id)
-        } else {
-            None
-        };
-        let newest = entries.first().map(|e| e.id).or(f.after);
-        let facets = if f.facets { Some(facets_of(&g)?) } else { None };
-        Ok(ActivityPage {
-            entries,
-            next,
-            newest,
-            facets,
-            signin_info,
-        })
+        let (sql, args) = page_sql(f, limit);
+        self.read(|c| page_of(c, f, limit, &sql, &args))
     }
 
     /// The users the log has entries of: the current name, or the snapshot of the latest entry when the account is gone.
     pub fn activity_facets(&self) -> Result<Vec<FacetUser>, DbError> {
-        let g = self.lock();
-        facets_of(&g)
+        self.read(facets_of)
     }
 
     /// Deletes the rows older than `days` days in batches of [`BATCH`], then the oldest rows beyond `cap`. Accepted sign-in
     /// rows (`auth.signin`, result ok) are exempt from both rules and are not counted against the cap, so the cap loop
     /// always ends. v3.1: refused sign-ins (`auth.signin` with result `fail`) go after a fixed [`REFUSED_SIGNIN_DAYS`] days
-    /// without a newer merged attempt (`last_ts`). Returns how many rows were deleted (the refused ones included). The lock
-    /// is released between batches.
+    /// without a newer merged attempt (`last_ts`), and v3.8: beyond the newest [`REFUSED_SIGNIN_CAP`]. Returns how many rows
+    /// were deleted (the refused ones included). The clean-up's own rows (`system.logPurge`) go by age like the others but
+    /// are not counted: each would else be the reason for the next one. The lock is released between batches.
     pub fn activity_retention(&self, now: i64, days: i64, cap: i64) -> Result<i64, DbError> {
+        self.activity_retention_with(now, days, cap, REFUSED_SIGNIN_CAP)
+    }
+
+    /// [`Store::activity_retention`] with another limit for the refused sign-ins (for tests).
+    pub fn activity_retention_with(
+        &self,
+        now: i64,
+        days: i64,
+        cap: i64,
+        refused_cap: i64,
+    ) -> Result<i64, DbError> {
         let cutoff = now.saturating_sub(days.saturating_mul(86_400));
         let refused_cutoff = now.saturating_sub(REFUSED_SIGNIN_DAYS.saturating_mul(86_400));
         let mut total = 0;
+        loop {
+            let n = {
+                let g = self.lock();
+                run_tx(&g, |c| {
+                    Ok(c.execute(
+                        "DELETE FROM activity_log WHERE id IN (SELECT id FROM activity_log WHERE action = 'system.logPurge' \
+                         AND ts < ?1 LIMIT ?2)",
+                        params![cutoff, BATCH],
+                    )?)
+                })?
+            };
+            if n == 0 {
+                break;
+            }
+        }
         loop {
             let n = {
                 let g = self.lock();
@@ -511,55 +511,33 @@ impl Store {
                 break;
             }
         }
-        Ok(total)
-    }
-
-    /// v1.4: puts a looked-up place on what was recorded without one, in ONE transaction: `last_login_*` of every user in
-    /// `signin_users` (only while their `last_login_ip` is still `ip` and the three parts are still NULL), `last_active_*`
-    /// of every user in `active_users` (same rule), and the activity rows of `ip` written since `since` (unix seconds)
-    /// that have no place. Nothing is written when `place` is empty, when the eye is closed or when the place source is
-    /// not `api` (both read inside the transaction, so a late result can never record something the settings forbid).
-    /// Returns whether anything was written.
-    pub fn geo_apply(
-        &self,
-        ip: &str,
-        place: &Place,
-        since: i64,
-        signin_users: &[i64],
-        active_users: &[i64],
-    ) -> Result<bool, DbError> {
-        if place.is_empty() {
-            return Ok(false);
+        // v3.8: and the oldest ones beyond their own cap
+        loop {
+            let n = {
+                let g = self.lock();
+                run_tx(&g, |c| {
+                    let count: i64 = c.query_row(
+                        "SELECT COUNT(*) FROM activity_log WHERE action = 'auth.signin' AND result = 'fail'",
+                        [],
+                        |r| r.get(0),
+                    )?;
+                    let excess = count.saturating_sub(refused_cap).clamp(0, BATCH);
+                    if excess == 0 {
+                        return Ok(0);
+                    }
+                    Ok(c.execute(
+                        "DELETE FROM activity_log WHERE id IN (SELECT id FROM activity_log WHERE action = 'auth.signin' \
+                         AND result = 'fail' ORDER BY last_ts LIMIT ?1)",
+                        params![excess],
+                    )?)
+                })?
+            };
+            total += i64::try_from(n).unwrap_or(0);
+            if n == 0 {
+                break;
+            }
         }
-        let g = self.lock();
-        run_tx(&g, |c| {
-            if !flag(c, SIGNIN_INFO)? || get(c, GEO_SOURCE)?.as_deref() != Some("api") {
-                return Ok(false);
-            }
-            let mut changed = 0usize;
-            for id in signin_users {
-                changed += c.execute(
-                    "UPDATE users SET last_login_country=?1, last_login_region=?2, last_login_city=?3 \
-                     WHERE id=?4 AND last_login_ip=?5 AND last_login_country IS NULL AND last_login_region IS NULL \
-                     AND last_login_city IS NULL",
-                    params![place.country, place.region, place.city, id, ip],
-                )?;
-            }
-            for id in active_users {
-                changed += c.execute(
-                    "UPDATE users SET last_active_country=?1, last_active_region=?2, last_active_city=?3 \
-                     WHERE id=?4 AND last_active_ip=?5 AND last_active_country IS NULL AND last_active_region IS NULL \
-                     AND last_active_city IS NULL",
-                    params![place.country, place.region, place.city, id, ip],
-                )?;
-            }
-            changed += c.execute(
-                "UPDATE activity_log SET country=?1, region=?2, city=?3 WHERE ip=?4 AND ts>=?5 AND country IS NULL \
-                 AND region IS NULL AND city IS NULL",
-                params![place.country, place.region, place.city, ip, since],
-            )?;
-            Ok(changed > 0)
-        })
+        Ok(total)
     }
 
     /// v1.6: every distinct stored address that has at least one record without a place (v3.1: the `devices` sign-in and
@@ -569,11 +547,9 @@ impl Store {
     /// `last_login_at`, `last_active_at`). The addresses are returned as stored: the caller parses, normalizes, keeps the
     /// public ones and counts an address stored in two text forms once.
     pub fn geo_missing_addresses(&self) -> Result<Vec<String>, DbError> {
-        let g = self.lock();
-        let mut st = g.prepare(
+        let sql = format!(
             "SELECT ip FROM ( \
-                SELECT ip, MAX(ts) AS seen FROM activity_log \
-                  WHERE ip IS NOT NULL AND country IS NULL AND region IS NULL AND city IS NULL GROUP BY ip \
+                {PLACELESS_SQL} \
                 UNION ALL \
                 SELECT last_login_ip, MAX(COALESCE(CAST(strftime('%s', last_login_at, 'utc') AS INTEGER), 0)) FROM users \
                   WHERE last_login_ip IS NOT NULL AND last_login_country IS NULL AND last_login_region IS NULL \
@@ -590,17 +566,21 @@ impl Store {
                 SELECT active_ip, MAX(COALESCE(active_at, 0)) FROM devices \
                   WHERE active_ip IS NOT NULL AND active_country IS NULL AND active_region IS NULL \
                   AND active_city IS NULL GROUP BY active_ip \
-             ) GROUP BY ip ORDER BY MAX(seen) DESC, ip",
-        )?;
-        let rows = st.query_map([], |r| r.get::<_, String>(0))?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+             ) GROUP BY ip ORDER BY MAX(seen) DESC, ip"
+        );
+        self.read(|c| {
+            let mut st = c.prepare(&sql)?;
+            let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
     }
 
     /// v1.6: puts a looked-up place on EVERY record of `ip` that has none, in ONE transaction: `last_login_*` and
-    /// `last_active_*` of every user whose address is `ip` (parts still NULL) and every activity row of `ip` (parts still
-    /// NULL), whatever its age. An existing place is never overwritten. An IPv4 address also matches its IPv4-mapped IPv6
-    /// text form. Same guards as [`Store::geo_apply`]: nothing is written for an empty place, with the eye closed or when
-    /// the place source is not `api` (read inside the transaction). Returns whether anything was written.
+    /// `last_active_*` of every user, `signin_*` and `active_*` of every device whose address is `ip` (parts still NULL) and
+    /// every activity row of `ip` (parts still NULL), whatever its age. An existing place is never overwritten. An IPv4
+    /// address also matches its IPv4-mapped IPv6 text form. Nothing is written for an empty place, with the eye closed or
+    /// when the place source is not `api` (read inside the transaction, so a late result can never record something the
+    /// settings forbid). Returns whether anything was written.
     pub fn geo_fill_all(&self, ip: &str, place: &Place) -> Result<bool, DbError> {
         if place.is_empty() {
             return Ok(false);
@@ -641,28 +621,107 @@ impl Store {
                 params![place.country, place.region, place.city, ip, alt],
             )?;
             changed += c.execute(
-                "UPDATE activity_log SET country=?1, region=?2, city=?3 WHERE ip IN (?4, ?5) AND country IS NULL \
-                 AND region IS NULL AND city IS NULL",
+                FILL_LOG_SQL,
                 params![place.country, place.region, place.city, ip, alt],
             )?;
             Ok(changed > 0)
         })
     }
 
-    /// Sets `ip`, `country`, `region` and `city` to NULL on up to `batch` rows that have any of them; returns the rows
-    /// changed. `POST /api/users/signin-info/clear` calls it until it returns 0 (the lock is released between batches).
-    pub fn clear_activity_ip(&self, batch: i64) -> Result<i64, DbError> {
+    /// Sets `ip`, `country`, `region` and `city` to NULL on the next (up to) `batch` rows after the row id `after` that have
+    /// any of them. Returns the rows changed and the id to go on after; `None` = no row was left.
+    /// `POST /api/users/signin-info/clear` calls it until then (the lock is released between batches, and no batch walks over
+    /// the rows cleared before it).
+    pub fn clear_activity_ip(&self, after: i64, batch: i64) -> Result<(i64, Option<i64>), DbError> {
+        const HAS_ANY: &str =
+            "(ip IS NOT NULL OR country IS NOT NULL OR region IS NOT NULL OR city IS NOT NULL)";
         let g = self.lock();
         run_tx(&g, |c| {
-            let n = c.execute(
-                "UPDATE activity_log SET ip=NULL, country=NULL, region=NULL, city=NULL WHERE id IN (SELECT id \
-                 FROM activity_log WHERE ip IS NOT NULL OR country IS NOT NULL OR region IS NOT NULL \
-                 OR city IS NOT NULL LIMIT ?1)",
-                params![batch.max(1)],
+            let last: Option<i64> = c.query_row(
+                &format!(
+                    "SELECT MAX(id) FROM (SELECT id FROM activity_log WHERE id > ?1 AND {HAS_ANY} ORDER BY id LIMIT ?2)"
+                ),
+                params![after, batch.max(1)],
+                |r| r.get(0),
             )?;
-            Ok(i64::try_from(n).unwrap_or(0))
+            let Some(last) = last else {
+                return Ok((0, None));
+            };
+            let n = c.execute(
+                &format!(
+                    "UPDATE activity_log SET ip=NULL, country=NULL, region=NULL, city=NULL \
+                     WHERE id > ?1 AND id <= ?2 AND {HAS_ANY}"
+                ),
+                params![after, last],
+            )?;
+            Ok((i64::try_from(n).unwrap_or(0), Some(last)))
         })
     }
+}
+
+fn page_of(
+    c: &Connection,
+    f: &ActivityFilter,
+    limit: i64,
+    sql: &str,
+    args: &[Sql],
+) -> Result<ActivityPage, DbError> {
+    let signin_info = flag(c, SIGNIN_INFO)?;
+    let mut st = c.prepare(sql)?;
+    let mut entries = Vec::new();
+    let mut rows = st.query(params_from_iter(args.iter()))?;
+    while let Some(r) = rows.next()? {
+        let detail: Option<String> = r.get(11)?;
+        let (ip, country, region, city) = if signin_info {
+            (r.get(14)?, r.get(15)?, r.get(16)?, r.get(17)?)
+        } else {
+            (None, None, None, None)
+        };
+        entries.push(ActivityEntry {
+            id: r.get(0)?,
+            ts: r.get(1)?,
+            last_ts: r.get(2)?,
+            count: r.get(3)?,
+            actor: r.get(4)?,
+            user_id: r.get(5)?,
+            username: r.get(6)?,
+            role: r.get(7)?,
+            deleted: r.get::<_, i64>(8)? != 0,
+            action: r.get(9)?,
+            object: r.get(10)?,
+            detail: detail.and_then(|d| serde_json::from_str(&d).ok()),
+            ok: r.get::<_, String>(12)? == "ok",
+            reason: r.get(13)?,
+            ip,
+            country,
+            region,
+            city,
+            ua: r.get(18)?,
+            source: if r.get::<_, String>(19)? == "ai" {
+                ActivitySource::Ai
+            } else {
+                ActivitySource::Backend
+            },
+        });
+    }
+    let more = i64::try_from(entries.len()).unwrap_or(i64::MAX) > limit;
+    if more {
+        entries.pop();
+    }
+    let next = if more {
+        entries.last().map(|e| e.id)
+    } else {
+        None
+    };
+    let newest = entries.first().map(|e| e.id).or(f.after);
+    let facets = if f.facets { Some(facets_of(c)?) } else { None };
+    Ok(ActivityPage {
+        entries,
+        next,
+        newest,
+        facets,
+        signin_info,
+    })
 }
 
 fn facets_of(c: &Connection) -> Result<Vec<FacetUser>, DbError> {
@@ -680,4 +739,161 @@ fn facets_of(c: &Connection) -> Result<Vec<FacetUser>, DbError> {
         })
     })?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_small_groups_use_an_index_and_find_the_same_rows_as_their_prefixes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let s = Store::open(&dir.path().join("x.db")).expect("store");
+        let g = s.lock();
+        for action in [
+            "auth.signin",
+            "users.create",
+            "users.update",
+            "usersx",
+            "users",
+            "bank.import",
+            "banks.delete",
+            "settings.update",
+            "logs.settings",
+            "system.start",
+            "system.shutdown",
+            "study.finish",
+            "page.view",
+        ] {
+            g.execute(
+                "INSERT INTO activity_log(ts, last_ts, actor, action, result, source) VALUES(1, 1, 'system', ?1, 'ok', 'backend')",
+                params![action],
+            )
+            .expect("insert");
+        }
+        let ids = |cond: &str| -> Vec<i64> {
+            let mut st = g
+                .prepare(&format!(
+                    "SELECT id FROM activity_log WHERE {cond} ORDER BY id DESC"
+                ))
+                .expect("prepare");
+            let rows = st.query_map([], |r| r.get(0)).expect("query");
+            rows.map(|r| r.expect("id")).collect()
+        };
+        for (group, same) in [
+            ("users", "action LIKE 'users.%'"),
+            ("banks", "action LIKE 'bank.%'"),
+            (
+                "settings",
+                "(action LIKE 'settings.%' OR action LIKE 'logs.%' OR action = 'system.shutdown')",
+            ),
+            (
+                "system",
+                "(action LIKE 'system.%' AND action <> 'system.shutdown')",
+            ),
+        ] {
+            let cond = group_sql(group).expect("group");
+            let found = ids(cond);
+            assert!(!found.is_empty(), "{group}");
+            assert_eq!(found, ids(same), "{group}");
+            let plan: String = g
+                .prepare(&format!(
+                    "EXPLAIN QUERY PLAN SELECT id FROM activity_log WHERE {cond} AND action <> 'page.view' ORDER BY id DESC LIMIT 101"
+                ))
+                .expect("prepare")
+                .query_map([], |r| r.get::<_, String>(3))
+                .expect("plan")
+                .map(|r| r.expect("step"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            assert!(
+                plan.contains("SEARCH activity_log") && !plan.contains("SCAN activity_log"),
+                "{group}: {plan}"
+            );
+        }
+    }
+
+    /// The statements that walked the whole log before v3.8 read one of its three partial indexes, and the lookup that runs for
+    /// every refused sign-in keeps its own one.
+    #[test]
+    fn the_partial_indexes_serve_the_statements_they_were_made_for() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let s = Store::open(&dir.path().join("x.db")).expect("store");
+        let g = s.lock();
+        let plan = |sql: &str, args: Vec<Sql>| -> String {
+            g.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .expect("prepare")
+                .query_map(params_from_iter(args.iter()), |r| r.get::<_, String>(3))
+                .expect("plan")
+                .map(|r| r.expect("step"))
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
+        let anon = Some(UserFilter::Anon);
+        for (f, index) in [
+            (
+                ActivityFilter {
+                    user: anon,
+                    ..Default::default()
+                },
+                "idx_activity_anon",
+            ),
+            (
+                ActivityFilter {
+                    ok: Some(false),
+                    before: Some(500),
+                    ..Default::default()
+                },
+                "idx_activity_fail",
+            ),
+            (
+                ActivityFilter {
+                    ok: Some(false),
+                    group: Some("ai".into()),
+                    ..Default::default()
+                },
+                "idx_activity_fail",
+            ),
+        ] {
+            let (sql, args) = page_sql(&f, 100);
+            let p = plan(&sql, args);
+            assert!(p.contains(index) && !p.contains("ORDER BY"), "{f:?}: {p}");
+        }
+        let texts = |n: usize| vec![Sql::Text("x".into()); n];
+        for p in [
+            plan(PLACELESS_SQL, Vec::new()),
+            plan(FILL_LOG_SQL, texts(5)),
+        ] {
+            assert!(
+                p.contains("idx_activity_placeless") && !p.contains("TEMP B-TREE"),
+                "{p}"
+            );
+        }
+        let p = plan(MERGE_REFUSED_SQL, texts(9));
+        assert!(
+            p.contains("idx_activity_action_ts (action=? AND ts>?)"),
+            "{p}"
+        );
+    }
+
+    #[test]
+    fn the_log_page_does_not_wait_for_a_write() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let s = Store::open(&dir.path().join("x.db")).expect("store");
+        let insert = "INSERT INTO activity_log(ts, last_ts, actor, action, result, ip) VALUES(1, 1, 'anon', 'auth.signin', 'fail', '203.0.113.7')";
+        let g = s.lock();
+        g.execute_batch(insert).expect("insert");
+        g.execute_batch("BEGIN IMMEDIATE").expect("begin");
+        g.execute_batch(insert).expect("insert");
+        // The main connection is locked by this very thread: waiting for it would hang here
+        let page = s.activity_page(&ActivityFilter {
+            facets: true,
+            ..Default::default()
+        });
+        assert_eq!(page.expect("page").entries.len(), 1);
+        assert_eq!(
+            s.geo_missing_addresses().expect("addresses"),
+            ["203.0.113.7"]
+        );
+    }
 }

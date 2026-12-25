@@ -131,6 +131,7 @@ mod tests {
             chars: 0,
             meaningful: 0,
             pages: 0,
+            unreadable: 0,
             encoding: None,
         }
     }

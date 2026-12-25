@@ -1038,6 +1038,8 @@ async fn users_crud_and_validation() {
             "ownedBanks",
             // v1.3 (tests/v13_db.rs)
             "lastActiveAt",
+            // v3.8 (tests/v13_sessions.rs)
+            "online",
             "lastLoginIp",
             "lastLoginLocation",
             // v1.4 (tests/v14_geo.rs)
@@ -2654,7 +2656,9 @@ async fn guesses_from_elsewhere_do_not_lock_the_owner_out_of_a_known_browser() {
         Some(&body),
     )
     .await;
-    assert_eq!(old.status, 429, "the old value is no longer known");
+    // The old value is no longer known, so every other browser of this user is an unknown one now: the lock of those guesses
+    // must not keep them out
+    assert_eq!(old.status, 200, "{}", old.text());
     let r = call(
         &a,
         "POST",

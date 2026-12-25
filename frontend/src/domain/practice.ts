@@ -4,8 +4,9 @@
 //     something is chosen; until then the pick can change (v1.1, PC-1: a single-choice pick no longer checks by itself);
 //   · a checked question is locked: its answer can no longer change;
 //   · when the practice is finished, every checked question counts with its answer; an unchecked question counts as not
-//     answered (wrong) - whatever was chosen on it without checking. This is practice only: an exam follows the
-//     "not completed" rule of exam-timer.ts (v1.1, TL-7).
+//     answered (no point) - whatever was chosen on it without checking. Since v3.8 the server leaves it out of the statistics,
+//     so it never goes into the wrong-question notebook. This is practice only: an exam follows the "not completed" rule of
+//     exam-timer.ts (v1.1, TL-7).
 import type { AttemptKind, Question } from '../types/api.ts';
 import { isEmptyAnswer } from './exam-timer.ts';
 import { grade, stateOf, type Answer } from './grading.ts';
@@ -74,7 +75,7 @@ export function openNumbers<T extends Q & { id: string }>(
 
 /**
  * v3.5: the open questions the finish dialog lists, so the numbers add up to its title. An exam with empty questions counts
- * only those in the title (partly answered hotspots have their own sentence); otherwise the same as openNumbers.
+ * only those in the title (partly answered hotspots have their own sentence and line); otherwise the same as openNumbers.
  */
 export function dialogOpenNumbers<T extends Q & { id: string }>(
   kind: AttemptKind,
@@ -104,6 +105,24 @@ export function sheetMatches(f: SheetFilter, tile: { open: boolean; wrong: boole
 /** v3.5: the filter to use when `count` questions match it: one that matches nothing any more falls back to "all" */
 export function sheetFilterOf(f: SheetFilter, count: number): SheetFilter {
   return count > 0 ? f : 'all';
+}
+
+/** What the Enter key was pressed on (pages/quiz.ts): the page itself, a chosen answer, an answer that is not chosen, any other control */
+export type EnterTarget = 'page' | 'picked' | 'open' | 'other';
+
+/**
+ * v3.8: what Enter does in a quiz: 'check' the answer, go to the 'next' question, 'none' (it must not un-pick the focused answer), or
+ * null: whatever the focused control does by itself. It never finishes anything, and never checks a hotspot question with open
+ * items. An answer that is not chosen yet is chosen by Enter, so nobody checks a question with only a part of the answer in mind.
+ * A held key (`repeat`) does nothing more.
+ */
+export function enterAct(i: { target: EnterTarget; practice: boolean; state: number; checked: boolean; last: boolean; repeat?: boolean }): 'check' | 'next' | 'none' | null {
+  if (i.target === 'open' || i.target === 'other') return null;
+  const idle = i.target === 'picked' ? 'none' : null;
+  if (i.repeat) return idle;
+  if (i.practice && !i.checked) return i.state === 2 ? 'check' : idle;
+  if (!i.checked && i.state !== 2) return idle;
+  return i.last ? idle : 'next';
 }
 
 /**

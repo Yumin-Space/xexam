@@ -1,8 +1,10 @@
 //! PPTX (IX-3): slides in `sldIdLst` order, each paragraph a block, table rows one block, then the notes slide as one
 //! block prefixed `[Notes] ` (slide numbers, slide images, headers, footers and dates left out). One section per slide.
+//! Raised and lowered text is marked, an empty table cell keeps its place.
+use super::script::{Script, Vert};
 use super::xmlx::{walk, Ev, XmlBudget};
-use super::zipx::{read_rels, ZipPkg};
-use super::{Collector, Doc, ExtractError, FileKind, Limits};
+use super::zipx::{main_or, read_rels, ZipPkg};
+use super::{join_cells, Collector, Doc, ExtractError, FileKind, Limits};
 
 /// The paragraphs of a slide part as blocks (tables: one block per row). `notes`: leaves out the placeholders of the
 /// notes page that are not the notes themselves.
@@ -14,6 +16,8 @@ fn slide_blocks(
 ) -> Result<Vec<String>, ExtractError> {
     let mut out: Vec<String> = Vec::new();
     let mut para = String::new();
+    let mut script = Script::default();
+    let mut vert = None;
     let mut in_p = false;
     let mut in_t = false;
     // shape stack: true = a skipped placeholder (notes only)
@@ -44,14 +48,23 @@ fn slide_blocks(
                     in_p = true;
                     para.clear();
                 }
+                "r" | "fld" => vert = None,
+                "rPr" if in_p => {
+                    vert = match t.attr("baseline").and_then(|b| b.parse::<i64>().ok()) {
+                        Some(b) if b > 0 => Some(Vert::Sup),
+                        Some(b) if b < 0 => Some(Vert::Sub),
+                        _ => None,
+                    }
+                }
                 "t" if in_p => in_t = true,
-                "br" if in_p => para.push('\n'),
+                "br" if in_p => script.push(&mut para, None, "\n"),
                 _ => {}
             },
             Ev::End(n) => match n {
                 "t" => in_t = false,
                 "p" => {
                     in_p = false;
+                    script.close(&mut para, None);
                     let text = para.trim().to_string();
                     para.clear();
                     if text.is_empty() || shapes.last() == Some(&true) {
@@ -65,14 +78,7 @@ fn slide_blocks(
                 }
                 "tc" if table_depth == 1 => row.push(cell.join(" / ")),
                 "tr" if table_depth == 1 => {
-                    let cells: Vec<&str> = row
-                        .iter()
-                        .map(|c| c.trim())
-                        .filter(|c| !c.is_empty())
-                        .collect();
-                    if !cells.is_empty() {
-                        out.push(cells.join(" | "));
-                    }
+                    out.extend(join_cells(&row));
                     row.clear();
                 }
                 "tbl" => table_depth = table_depth.saturating_sub(1),
@@ -83,7 +89,7 @@ fn slide_blocks(
             },
             Ev::Text(s) => {
                 if in_t {
-                    para.push_str(s);
+                    script.push(&mut para, vert, s);
                 }
             }
         }
@@ -95,9 +101,8 @@ fn slide_blocks(
 pub fn extract(bytes: &[u8], limits: &Limits) -> Result<Doc, ExtractError> {
     let mut pkg = ZipPkg::open(bytes, limits)?;
     let mut budget = XmlBudget::default();
-    let pres = pkg
-        .read("ppt/presentation.xml")?
-        .ok_or(ExtractError::Corrupt)?;
+    let main = main_or(&mut pkg, "ppt/presentation.xml", limits, &mut budget)?;
+    let pres = pkg.read(&main)?.ok_or(ExtractError::Corrupt)?;
     let mut ids: Vec<String> = Vec::new();
     walk(&pres, limits, &mut budget, |e| {
         if let Ev::Start(t) = e {
@@ -110,7 +115,7 @@ pub fn extract(bytes: &[u8], limits: &Limits) -> Result<Doc, ExtractError> {
         }
         Ok(())
     })?;
-    let rels = read_rels(&mut pkg, "ppt/presentation.xml", limits, &mut budget)?;
+    let rels = read_rels(&mut pkg, &main, limits, &mut budget)?;
     let mut col = Collector::new(limits.max_chars);
     let mut pages = 0usize;
     for rid in &ids {
@@ -179,6 +184,31 @@ mod tests {
             .expect("notes");
         assert_eq!(notes, "[Notes] Remember the simmer question");
         assert!(!first.iter().any(|b| b.contains("slide number")));
+    }
+
+    #[test]
+    fn raised_text_and_empty_table_cells() {
+        let xml = "<p:sld><p:sp><a:p><a:r><a:t>2</a:t></a:r><a:r><a:rPr baseline=\"30000\"/><a:t>10</a:t></a:r>\
+                   <a:r><a:rPr baseline=\"0\"/><a:t> boxes of H</a:t></a:r><a:r><a:rPr baseline=\"-25000\"/><a:t>2</a:t></a:r><a:r><a:t>O</a:t></a:r></a:p></p:sp>\
+                   <a:tbl><a:tr><a:tc><a:p><a:r><a:t>q</a:t></a:r></a:p></a:tc><a:tc><a:p/></a:tc><a:tc><a:p><a:r><a:t>3</a:t></a:r></a:p></a:tc><a:tc><a:p/></a:tc></a:tr></a:tbl></p:sld>";
+        let b = slide_blocks(xml.as_bytes(), false, &lim(), &mut XmlBudget::default()).unwrap();
+        assert_eq!(b, vec!["2^10 boxes of H_2O", "q |  | 3"]);
+    }
+
+    #[test]
+    fn a_presentation_with_another_name_is_read() {
+        let z = crate::extract::testgen::repack(
+            &pptx(&PptxSpec::simple()),
+            &[
+                ("ppt/presentation.xml", "ppt/main.xml"),
+                ("ppt/_rels/presentation.xml.rels", "ppt/_rels/main.xml.rels"),
+            ],
+            &[(
+                "_rels/.rels",
+                crate::extract::testgen::root_rels("ppt/main.xml").as_bytes(),
+            )],
+        );
+        assert_eq!(extract(&z, &lim()).unwrap().pages, 2);
     }
 
     #[test]

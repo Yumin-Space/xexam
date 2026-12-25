@@ -412,25 +412,30 @@ pub async fn usage(ctx: Ctx) -> Answer {
         UsagePeriod::Today => "today".to_string(),
     };
     let monthly = days.is_some_and(|(_, d)| d >= 90);
+    let period_key = if hourly_from.is_some() {
+        stats::PeriodKey::Hour
+    } else if monthly {
+        stats::PeriodKey::Month
+    } else {
+        stats::PeriodKey::Day
+    };
     let app = &ctx.app.0;
     let today_s = to_s.clone();
-    let (totals, users, models, periods, purposes, conns, shared, used_today) =
-        app.store.read(|c| {
-            Ok((
-                stats::totals(c, &window)?,
-                stats::by_user(c, &window)?,
-                stats::by_model_connection(c, &window)?,
-                if hourly_from.is_some() {
-                    stats::by_hour(c, &window)?
-                } else {
-                    stats::by_period(c, &window, if monthly { 7 } else { 10 })?
-                },
-                stats::by_purpose(c, &window)?,
-                stats::by_connection(c, &window)?,
-                crate::store::shared::shared_stats(c, day_start)?,
-                stats::tokens_today(c, &today_s)?,
-            ))
-        })?;
+    let (report, shared, used_today) = app.store.read(|c| {
+        Ok((
+            stats::usage_report(c, &window, period_key)?,
+            crate::store::shared::shared_stats(c, day_start)?,
+            stats::tokens_today(c, &today_s)?,
+        ))
+    })?;
+    let stats::UsageReport {
+        totals,
+        users,
+        models,
+        periods,
+        purposes,
+        connections: conns,
+    } = report;
     // Each listed user's counted calls since today's 0:00 (the number the day cap compares), independent of the period
     let ids: Vec<i64> = users.iter().filter_map(|(id, ..)| *id).collect();
     let today = super::user::call_states(app, &ids, unix_now())?;
@@ -629,18 +634,24 @@ fn admin_row(
     row
 }
 
-/// The usage counts of a user, whether the user's AI+ function is suspended (never for administrators), the switched-off
-/// features and the effective free mode.
+/// Whether the user's AI+ function is suspended (never for administrators), the switched-off features and the effective
+/// free mode.
+fn switches_of(c: &rusqlite::Connection, u: &BackendUser) -> rusqlite::Result<(bool, i64, bool)> {
+    let on = u.role == "admin" || data::function_enabled(c, u.id)?;
+    let off = data::features_off(c, u.id)?;
+    let free = data::free_mode(c, u.id, u.role == "admin")?;
+    Ok((!on, off, free))
+}
+
+/// The usage counts of a user with [`switches_of`].
 fn counts_and_suspended(
     app: &AppState,
     u: &BackendUser,
 ) -> rusqlite::Result<(stats::UserCounts, bool, i64, bool)> {
     app.0.store.read(|c| {
         let counts = stats::user_counts(c, u.id)?;
-        let on = u.role == "admin" || data::function_enabled(c, u.id)?;
-        let off = data::features_off(c, u.id)?;
-        let free = data::free_mode(c, u.id, u.role == "admin")?;
-        Ok((counts, !on, off, free))
+        let (suspended, off, free) = switches_of(c, u)?;
+        Ok((counts, suspended, off, free))
     })
 }
 
@@ -649,7 +660,7 @@ fn counts_and_suspended(
 /// AI data (they can read and delete it themselves; retention applies).
 pub async fn users(ctx: Ctx) -> Answer {
     let app = &ctx.app;
-    let answer = retention::reconcile_once(app, true, &[])
+    let answer = retention::reconcile_once(app, &[])
         .await
         .map_err(|_| ApiError::backend_down())?;
     let listed: Vec<&BackendUser> = answer
@@ -660,14 +671,21 @@ pub async fn users(ctx: Ctx) -> Answer {
     let ids: Vec<i64> = listed.iter().map(|u| u.id).collect();
     let mut calls = super::user::call_states(&app.0, &ids, unix_now())?;
     clear_exempt_blocks(app, &listed, &mut calls);
-    let mut rows: Vec<(String, Value)> = Vec::new();
-    for u in listed {
-        let (c, suspended, off, free) = counts_and_suspended(app, u)?;
-        rows.push((
-            u.username.clone(),
-            admin_row(u, &c, suspended, off, free, calls.get(&u.id)),
-        ));
-    }
+    // One read for all of them: the counts are grouped by user, a user without any row has zeros
+    let mut rows: Vec<(String, Value)> = app.0.store.read(|c| {
+        let mut counts = stats::user_counts_all(c)?;
+        listed
+            .iter()
+            .map(|u| {
+                let n = counts.remove(&u.id).unwrap_or_default();
+                let (suspended, off, free) = switches_of(c, u)?;
+                Ok((
+                    u.username.clone(),
+                    admin_row(u, &n, suspended, off, free, calls.get(&u.id)),
+                ))
+            })
+            .collect()
+    })?;
     rows.sort_by(|a, b| a.0.cmp(&b.0));
     let list: Vec<Value> = rows.into_iter().map(|(_, v)| v).collect();
     ok(json!({ "users": list }))
@@ -676,7 +694,7 @@ pub async fn users(ctx: Ctx) -> Answer {
 pub async fn user(ctx: Ctx) -> Answer {
     let app = &ctx.app;
     let id = query_id(ctx.query.as_deref(), "id")?;
-    let answer = retention::reconcile_once(app, true, &[id])
+    let answer = retention::reconcile_once(app, &[id])
         .await
         .map_err(|_| ApiError::backend_down())?;
     let Some(u) = answer.iter().find(|u| u.id == id) else {

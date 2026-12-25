@@ -9,7 +9,7 @@ use crate::features::Feature;
 use crate::gen::runner::{self, gen_status};
 use crate::gen::wire::{self, Reason, WireError};
 use crate::gen::{bank_mode_name, check_bank_name, clean_file_name, Composition, NameError};
-use crate::identity::Identity;
+use crate::identity::{Identity, Role};
 use crate::import::job::{spawn_import, ImportJob};
 use crate::store::{data, jobs};
 use crate::util::{local_second, local_stamp, unix_now};
@@ -70,7 +70,7 @@ fn type_error(e: ExtractError, ext: &str) -> Option<ApiError> {
 
 /// `POST /api/ai/import/upload` (IJ-2): the order of the steps is the order of the refusals. Called after the
 /// identity check; the body is read here, by its own reader, with the limit of the setting.
-pub async fn upload(app: AppState, who: Identity, req: Request) -> Answer {
+pub async fn upload(app: AppState, mut who: Identity, req: Request) -> Answer {
     // the guard order after the identity: Content-Type exactly application/octet-stream
     if !octet_stream(req.headers()) {
         return Err(ApiError::bad_media_type());
@@ -158,6 +158,11 @@ pub async fn upload(app: AppState, who: Identity, req: Request) -> Answer {
     if user.id != who.id {
         return Err(ApiError::not_allowed());
     }
+    // The session is live, so the statement's account is the current one. The statement can be minutes old here (a slow
+    // upload): the name and the role are the ones the backend just gave, and nothing was removed or renamed before this
+    who.username = user.username;
+    who.role = Role::parse(&user.role).ok_or_else(ApiError::backend_down)?;
+    app.0.reconcile_identity(&who).await?;
     // 7. a place for the bytes in memory
     let pending = app
         .0
@@ -289,6 +294,44 @@ pub async fn upload(app: AppState, who: Identity, req: Request) -> Answer {
     ))
 }
 
+enum Outcome {
+    Quota,
+    NotWaiting,
+    Done,
+}
+
+/// Confirms a waiting import and writes the chosen name and category. The confirm comes first: one that comes too late
+/// (the same dialog on another device was faster) changes nothing.
+fn confirm_named(
+    tx: &rusqlite::Transaction,
+    id: i64,
+    name: &str,
+    category: Option<i64>,
+    now: i64,
+) -> rusqlite::Result<Outcome> {
+    if jobs::confirm(tx, id, now)? == 0 {
+        return Ok(Outcome::NotWaiting);
+    }
+    // the chosen name replaces the suggested one (the runner reads it back after the confirm)
+    if let Some(row) = jobs::get(tx, id)? {
+        let mut p = row.payload.clone();
+        if let Some(o) = p.as_object_mut() {
+            o.insert("name".into(), json!(name));
+            // the chosen category (v3.4); no choice removes a stale one
+            match category {
+                Some(c) => {
+                    o.insert("categoryId".into(), json!(c));
+                }
+                None => {
+                    o.remove("categoryId");
+                }
+            }
+        }
+        jobs::update_payload(tx, id, &p, None, now)?;
+    }
+    Ok(Outcome::Done)
+}
+
 /// `POST /api/ai/import/confirm {"id"}` (API-U7): the recognised file is imported. Refusals leave the job waiting.
 pub async fn confirm(ctx: Ctx) -> Answer {
     only_keys(&ctx.body, &["id", "name", "categoryId"])?;
@@ -346,38 +389,12 @@ pub async fn confirm(ctx: Ctx) -> Answer {
         return Err(ApiError::import_name_taken());
     }
     let now = unix_now();
-    enum Outcome {
-        Quota,
-        NotWaiting,
-        Done,
-    }
     let out = app.0.store.write(|tx| -> rusqlite::Result<Outcome> {
         let q = runner::quota_of(tx, &app.0, &who, now)?;
         if q.exhausted() {
             return Ok(Outcome::Quota);
         }
-        // the chosen name replaces the suggested one (the runner reads it back after the confirm)
-        if let Some(row) = jobs::get(tx, id)? {
-            let mut p = row.payload.clone();
-            if let Some(o) = p.as_object_mut() {
-                o.insert("name".into(), json!(name));
-                // the chosen category (v3.4); no choice removes a stale one
-                match category {
-                    Some(c) => {
-                        o.insert("categoryId".into(), json!(c));
-                    }
-                    None => {
-                        o.remove("categoryId");
-                    }
-                }
-            }
-            jobs::update_payload(tx, id, &p, None, now)?;
-        }
-        Ok(if jobs::confirm(tx, id, now)? == 0 {
-            Outcome::NotWaiting
-        } else {
-            Outcome::Done
-        })
+        confirm_named(tx, id, &name, category, now)
     })?;
     match out {
         Outcome::Quota => {
@@ -426,6 +443,44 @@ mod tests {
         assert_eq!(percent_decode("%FF%FE.txt"), None, "not UTF-8");
         assert_eq!(percent_decode("bad%2"), None);
         assert_eq!(percent_decode("bad%zz"), None);
+    }
+
+    #[test]
+    fn a_confirm_that_comes_too_late_changes_nothing() {
+        let dir = tempfile::tempdir().expect("dir");
+        let s = crate::store::Store::open(dir.path(), crate::config::JournalMode::Delete)
+            .expect("store");
+        let id = s
+            .write(|tx| {
+                tx.execute(
+                    "INSERT INTO users (id, stamp, username, first_seen_at, last_seen_at) VALUES (1, 'x', 'user1', 1, 1)",
+                    [],
+                )?;
+                let payload = json!({"source": "file", "name": "suggested"});
+                let new = jobs::NewJob {
+                    user_id: 1,
+                    job_key: "k1",
+                    goal: 2,
+                    payload: &payload,
+                    charged: false,
+                    phase: Some("confirm"),
+                    now: 5,
+                };
+                Ok::<_, rusqlite::Error>(jobs::insert(tx, &new).expect("job"))
+            })
+            .expect("insert");
+        let confirm = |name: &str, category| {
+            s.write(|tx| confirm_named(tx, id, name, category, 9))
+                .expect("confirm")
+        };
+        assert!(matches!(confirm("phone", Some(3)), Outcome::Done));
+        assert!(matches!(confirm("computer", None), Outcome::NotWaiting));
+        let row = s.read(|c| jobs::get(c, id)).expect("read").expect("row");
+        assert_eq!(
+            (&row.payload["name"], &row.payload["categoryId"]),
+            (&json!("phone"), &json!(3))
+        );
+        assert_eq!(row.phase.as_deref(), Some("writing"));
     }
 
     #[test]

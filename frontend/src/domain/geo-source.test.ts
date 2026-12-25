@@ -174,6 +174,9 @@ test('failureText: a text for every failure code, in all three languages', () =>
   }
   setUiLang('en');
   assert.equal(t(failureText({ code: 'httpStatus', status: 503, message: null }).key, failureText({ code: 'httpStatus', status: 503, message: null }).params), 'The provider answered HTTP 503');
+  // the provider's own limit names its answer, the app's cap keeps its text
+  assert.deepEqual(failureText({ code: 'rateLimited', status: 429, message: null }), { key: 'users.geo.err.httpStatus', params: { status: 429 } });
+  assert.equal(failureText({ code: 'rateLimited', status: null, message: null }).key, 'users.geo.err.rateLimited');
   assert.equal(failureText({ code: 'providerFail', status: null, message: null }).key, 'users.geo.err.providerFailNoMsg');
   assert.equal(failureText({ code: 'providerFail', status: null, message: '  ' }).key, 'users.geo.err.providerFailNoMsg');
   assert.deepEqual(failureText({ code: 'providerFail', status: null, message: 'reserved range' }), { key: 'users.geo.err.providerFail', params: { message: 'reserved range' } });

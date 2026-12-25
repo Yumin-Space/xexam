@@ -9,8 +9,9 @@ pub mod lists;
 mod norm;
 mod rules;
 
-/// Normalised characters kept behind the release point as lookbehind context.
-const CONTEXT: usize = 96;
+/// Normalised characters kept behind the release point as lookbehind context. It covers `ITEM_LOOKBACK`, so a line of
+/// a list is judged like in the whole text.
+const CONTEXT: usize = 400;
 
 /// What the caller may do with the text it just fed.
 #[derive(Clone, Debug, PartialEq, Eq)]

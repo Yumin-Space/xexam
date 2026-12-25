@@ -11,7 +11,7 @@
                                 the progress line ends with the answer-sheet card
   W-V35-LAND-1 study (lee)      844x390: the line that says why a start button is grey (nothing ticked: both buttons; two banks
                                 ticked: Start exam) is not cut, has its own line above the buttons and lies inside the bar
-  W-V35-ACT-1  banks (admin)    en 393x852, ja and zh 360x740 (fixed, one size per language): Download, Update and Delete of
+  W-V35-ACT-1  banks (admin)    360x740, in English also 393x852 (fixed sizes): Download, Update and Delete of
                                 every bank share one row, inside the card; the tap areas do not overlap
   W-V35-SAVE-1 quiz (riley)     exam and practice, the last question, the save held back by the check: every visible finish button
                                 keeps its place and size to 0.5 px, is grey and busy and says "Saving" inside its edges; an answer
@@ -221,7 +221,6 @@ def land_case(rc, lang, theme, size):
 
 
 # ------------------------------------------------------------------------------------------------ W-V35-ACT-1
-ACT_SIZE = {'en': PHONE, 'ja': SMALL, 'zh': SMALL}
 ACT_JS = """
 return [...document.querySelectorAll('.bk-bank')].map((card) => {
   const c = card.getBoundingClientRect(), bs = [...card.querySelectorAll('.bk-bankacts .bk-act')];
@@ -271,8 +270,8 @@ for (const f of ['q-submit', 'q-next', 'rail-submit']) {
 }
 return out;"""
 ANSWER_JS = """
-const pick = document.querySelector('.hs-item .sheet-chip') || document.querySelector('.opt'); if (!pick) return null;
-const state = () => document.querySelector('#qz-rail .tile.cur').className + [...document.querySelectorAll('.opt, .hs-item .sheet-chip')].map((e) => e.className + e.getAttribute('aria-pressed') + e.getAttribute('aria-checked')).join();
+const pick = document.querySelector('.hs-item .chip') || document.querySelector('.opt'); if (!pick) return null;
+const state = () => document.querySelector('#qz-rail .tile.cur').className + [...document.querySelectorAll('.opt, .hs-item .chip')].map((e) => e.className + e.getAttribute('aria-pressed') + e.getAttribute('aria-checked')).join();
 const before = state(); pick.click(); const toast = document.getElementById('toast');
 return {same: state() === before, toast: toast.classList.contains('show') ? toast.textContent : ''};"""
 
@@ -283,7 +282,7 @@ def save_case(rc, lang, theme, size, kind):
     start_quiz(d, kind, 2)
     d.js("document.querySelectorAll('#qz-rail .tile')[1].click(); 1")
     until(d, "document.querySelectorAll('#qz-rail .tile')[1].classList.contains('cur')", 5.0)
-    time.sleep(0.4)
+    time.sleep(0.8)          # a press on Submit within 0.6 s of a question change is taken for a second tap on Next (v3.8)
     js(d, HOLD_JS)
     before = js(d, FINISH_BTNS_JS)
     try:
@@ -417,8 +416,6 @@ def miss_case(rc, lang, theme, size):
                 p.append('%s: %s changed, %s -> %s' % (what, label, a[k], b[k]))
         return b
 
-    # the phone guide would push the tiles off the screen
-    d.js("localStorage.setItem('xexam.guide.v1', JSON.stringify({dismissed: true})); 1")
     first = home()
     if not first or first['name'] != banks['last']['name'] or first['points'] != 2:
         p.append('Home shows %s, expected the bank practised last with 2 questions' % (first and (first['name'], first['points'])))
@@ -471,7 +468,8 @@ def g_v35(rc):
     cases(rc, 'W-V35-LAND-1', 'study', land_case, [LAND])
     if rc.want('W-V35-ACT-1') and rc.walk.wants_page('banks'):
         for lang in rc.langs(LANGS):
-            rc.guard('W-V35-ACT-1', 'banks', act_case, rc, lang, rc.themes(['light'])[0], ACT_SIZE[lang])
+            for size in [SMALL] + [PHONE] * (lang == 'en'):
+                rc.guard('W-V35-ACT-1', 'banks', act_case, rc, lang, rc.themes(['light'])[0], size)
     cases(rc, 'W-V35-MISS-1', 'home', miss_case, [PHONE, BIG])
     cases(rc, 'W-V35-SAVE-1', 'quiz', save_case, [PHONE, LAND, DESKTOP], extra=['exam', 'practice'])
 

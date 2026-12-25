@@ -43,7 +43,8 @@ self.addEventListener('push', (event) => {
   event.waitUntil(self.registration.showNotification(p.title, {
     body: p.body,
     tag: p.tag,
-    renotify: false,
+    // A note replaces the shown one with the same tag, silently by default. The next reminder and a repeated test must be noticed.
+    renotify: p.tag === 'remind' || p.tag === 'test',
     icon: '/icon-192.png',
     badge: '/badge-96.png',
     lang: p.lang || (self.navigator && self.navigator.language) || '',
@@ -59,13 +60,15 @@ self.addEventListener('notificationclick', (event) => {
   event.waitUntil((async () => {
     const list = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const c of list) {
-      let same = false;
+      // Only a window that shows the app: another page of this address (the font licence) would never read the message
+      let app = false;
       try {
-        same = new URL(c.url).origin === self.location.origin;
+        const u = new URL(c.url);
+        app = u.origin === self.location.origin && (u.pathname === '/' || u.pathname === '/index.html');
       } catch (e) {
-        same = false;
+        app = false;
       }
-      if (!same) continue;
+      if (!app) continue;
       try {
         const focused = typeof c.focus === 'function' ? await c.focus() : c;
         (focused || c).postMessage({ type: 'xexam.open', url });

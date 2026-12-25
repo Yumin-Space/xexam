@@ -2,6 +2,8 @@
 //! All questions are self-made samples.
 #[path = "study_guard/claims.rs"]
 mod claims;
+#[path = "study_guard/hints.rs"]
+mod hints;
 #[path = "study_guard/hotspot.rs"]
 mod hotspot;
 #[path = "study_guard/incremental.rs"]

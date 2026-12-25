@@ -1,5 +1,4 @@
-//! v3.1 web push storage: subscriptions, the outbox, saved sessions, the triggers, the lease and the results (contracts C.2,
-//! C.5, C.8, B.8, B.9).
+//! v3.1 web push storage: subscriptions, the outbox, the triggers, the lease and the results (contracts C.2, C.5, C.8, B.8).
 //!
 //! - **Subscriptions**: one per device (`device_id UNIQUE`), the endpoint is globally unique and moves to the device (and
 //!   user) that confirms it last ([`Store::push_subscribe`]). Every delete path removes the outbox rows first (all foreign
@@ -10,10 +9,12 @@
 //!   lease and the try number they belong to.
 //! - **Triggers**: bank tick (new and updated banks), reminder tick (unfinished practice / exam), version check (start-up),
 //!   grants (called by the users store inside its transaction), and the test notification.
-//! - **Saved sessions**: the server-side marker of an unfinished practice / exam that drives the reminders.
+//! - **Reminders** work from the rows of unfinished practices / exams (`saved_sessions`, see `saved`); an ended one is never
+//!   reminded of. The reminder belongs to the browser that wrote last, the session to the account.
 //!
 //! Every method takes the time as a parameter (the callers read the store clock), so tests pin it.
 
+use super::saved::{end_session, SAVED_ENDED_KEEP_SECS, SAVED_KEEP_SECS};
 use super::system_settings::{kind_setting, push_forced_sql, push_switches};
 use super::users::ensure_active;
 use super::{get_meta, invalid_input, Store};
@@ -21,7 +22,7 @@ use crate::error::DbError;
 use crate::push::{ece, quiet, texts, vapid};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// A reminder is due this long after the last save (seconds), and each next one this long after the previous (D10).
 pub const REMIND_AFTER_SECS: i64 = 3 * 3600;
@@ -33,10 +34,6 @@ pub const LEASE_SECS: i64 = 120;
 pub const LEASE_BATCH: usize = 20;
 /// A device unused for this long stops receiving pushes (seconds).
 pub const DEVICE_IDLE_SECS: i64 = 30 * 86_400;
-/// A saved-session report within this many seconds of the last full write only refreshes the counts.
-pub const SAVED_THROTTLE_SECS: i64 = 60;
-/// A saved session nobody finished is forgotten after this long (seconds).
-pub const SAVED_KEEP_SECS: i64 = 14 * 86_400;
 /// At most this many push subscriptions per user.
 pub const SUBSCRIPTIONS_PER_USER: usize = 10;
 /// A re-confirm of the same endpoint on the same device within this long writes nothing (seconds).
@@ -58,6 +55,8 @@ const TTL_TEST: i64 = 600;
 const MAX_PAYLOAD_BYTES: usize = 1024;
 /// Candidates looked at per lease call (rows that fail a re-check do not count against the batch).
 const LEASE_SCAN: i64 = 200;
+/// Bank ids a `bank.many` or `bank.grantMany` payload names at most (it stays far below [`MAX_PAYLOAD_BYTES`]); `n` counts all of them.
+const MAX_BANK_IDS: usize = 50;
 
 // ---------------------------------------------------------------- public shapes
 
@@ -96,18 +95,6 @@ pub enum PushTestOutcome {
     NoDevice,
     Busy,
     Queued,
-}
-
-/// A saved-session report of `POST /api/study/saved`, already shape-checked.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SavedReport {
-    pub key: String,
-    /// `exam` or `practice`
-    pub kind: String,
-    pub answered: i64,
-    pub total: i64,
-    pub started_at: i64,
-    pub time_left: Option<i64>,
 }
 
 /// One message handed to the courier ([`Store::push_lease`]).
@@ -175,6 +162,8 @@ pub struct PushResultEffect {
     pub host: Option<String>,
     /// The subscription was deleted by this result
     pub subscription_deleted: bool,
+    /// v3.8: the push service refused the key or the signature, as it did the last time it answered for this subscription
+    pub auth_again: bool,
 }
 
 /// What [`Store::push_version_check`] queued: `(from, to, devices)`.
@@ -186,7 +175,10 @@ pub struct PushHousekeeping {
     pub expired: usize,
     pub deleted: usize,
     pub subscriptions: usize,
+    /// Saved sessions deleted
     pub saved: usize,
+    /// Saved sessions that had a record and were marked as finished
+    pub closed: usize,
 }
 
 /// Seconds to wait before the next try after the failed attempt `tries` (1 → 30 s, 2 → 120 s, 3 → 600 s, 4 and more → 3600 s)
@@ -436,12 +428,34 @@ fn bank_updated_msg(bank: i64, name: &str, added: i64, total: i64) -> Msg {
     }
 }
 
-fn bank_many_msg(n: i64) -> Msg {
+/// Two or more banks that are new or were updated in one tick: every bank note has the same tag on the device, so of one note
+/// per bank only the last would stay.
+fn banks_msg(banks: &[i64]) -> Msg {
+    Msg {
+        kind: "bank",
+        class: "bank",
+        topic: "bank-many".to_string(),
+        payload: json!({"k": "bank.many", "n": banks.len(), "banks": &banks[..banks.len().min(MAX_BANK_IDS)]}),
+        urgency: "low",
+        ttl: TTL_BANK,
+    }
+}
+
+/// The bank ids a `bank.many` or `bank.grantMany` payload names (at most [`MAX_BANK_IDS`]).
+fn bank_ids(payload: &Value) -> Vec<i64> {
+    payload
+        .get("banks")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_i64).collect())
+        .unwrap_or_default()
+}
+
+fn bank_many_msg(banks: &[i64]) -> Msg {
     Msg {
         kind: "bank",
         class: "bank",
         topic: "bank-access".to_string(),
-        payload: json!({"k": "bank.grantMany", "n": n}),
+        payload: json!({"k": "bank.grantMany", "n": banks.len(), "banks": &banks[..banks.len().min(MAX_BANK_IDS)]}),
         urgency: "low",
         ttl: TTL_BANK,
     }
@@ -487,10 +501,24 @@ fn class_of<'a>(kind: &'a str, payload: &Value) -> &'a str {
 }
 
 /// The payload of a coalesced row: a newer `bank.updated` adds its `added` to the queued one's and takes the newest `total`
-/// and `name`; one that meets a queued `bank.new` keeps being "new" with the newest total; every other kind replaces.
+/// and `name`; one that meets a queued `bank.new` keeps being "new" with the newest total; two `bank.many` count and name the
+/// banks of both; every other kind replaces.
 fn merge_payload(old: &Value, new: &Value) -> Value {
     let kind = |v: &Value| v.get("k").and_then(Value::as_str).unwrap_or("").to_string();
     let num = |v: &Value, k: &str| v.get(k).and_then(Value::as_i64).unwrap_or(0);
+    if kind(new) == "bank.many" && kind(old) == "bank.many" {
+        let mut ids = bank_ids(old);
+        let mut n = num(old, "n") + num(new, "n");
+        for id in bank_ids(new) {
+            if ids.contains(&id) {
+                n -= 1;
+            } else {
+                ids.push(id);
+            }
+        }
+        ids.truncate(MAX_BANK_IDS);
+        return json!({"k": "bank.many", "n": n, "banks": ids});
+    }
     if kind(new) != "bank.updated" {
         return new.clone();
     }
@@ -516,17 +544,16 @@ fn enqueue(c: &Connection, sub_id: i64, m: &Msg, now: i64, next_at: i64) -> Resu
     if !push_switches(c)?.0 {
         return Ok(());
     }
-    let expires = now.max(next_at) + m.ttl;
-    let queued: Option<(i64, String, i64, i64)> = c
+    let queued: Option<(i64, String, i64, i64, i64)> = c
         .query_row(
-            "SELECT id, payload, expires_at, next_at FROM push_outbox \
+            "SELECT id, payload, expires_at, next_at, tries FROM push_outbox \
              WHERE subscription_id=?1 AND topic=?2 AND state='queued' ORDER BY id DESC LIMIT 1",
             params![sub_id, m.topic],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()?;
     let payload = match &queued {
-        Some((_, old, _, _)) => {
+        Some((_, old, ..)) => {
             let old: Value = serde_json::from_str(old).unwrap_or(Value::Null);
             merge_payload(&old, &m.payload)
         }
@@ -537,20 +564,28 @@ fn enqueue(c: &Connection, sub_id: i64, m: &Msg, now: i64, next_at: i64) -> Resu
         return Err(invalid_input("push payload too long"));
     }
     match queued {
-        Some((id, _, old_expires, old_next)) => {
+        Some((id, _, old_expires, old_next, tries)) => {
+            // A row that was tried already waits because the push service asked for it (or failed): the newer message waits
+            // too, with all its tries. The test goes out at once: somebody is looking at the screen.
+            let next = if tries > 0 && m.kind != "test" {
+                old_next.max(next_at)
+            } else {
+                old_next.min(next_at)
+            };
             c.execute(
-                "UPDATE push_outbox SET kind=?1, payload=?2, urgency=?3, expires_at=?4, next_at=?5 WHERE id=?6",
+                "UPDATE push_outbox SET kind=?1, payload=?2, urgency=?3, expires_at=?4, next_at=?5, tries=0 WHERE id=?6",
                 params![
                     m.kind,
                     text,
                     m.urgency,
-                    old_expires.max(expires),
-                    old_next.min(next_at),
+                    old_expires.max(now.max(next).max(next_at) + m.ttl),
+                    next,
                     id
                 ],
             )?;
         }
         None => {
+            let expires = now.max(next_at) + m.ttl;
             c.execute(
                 "INSERT INTO push_outbox(subscription_id, kind, topic, payload, urgency, created_at, expires_at, state, next_at, tries) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'queued', ?8, 0)",
@@ -619,6 +654,21 @@ fn push_audience(c: &Connection, bank: i64) -> Result<Option<Vec<i64>>, DbError>
     }
 }
 
+/// Whether `user` was already told that this bank is new (the push after a grant, for one bank or for several): sent, or on
+/// its way. A `bank.new` that is still queued does not count: the new message merges into it. A queued summary counts once it
+/// is due, not while it is held for a later sending window. Bank ids are never reused.
+fn has_bank_new(c: &Connection, user: i64, bank: i64, now: i64) -> Result<bool, DbError> {
+    Ok(c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM push_outbox o JOIN push_subscriptions s ON s.id = o.subscription_id \
+         JOIN devices d ON d.id = s.device_id WHERE d.user_id = ?1 AND ( \
+         (o.topic = ?2 AND o.state IN ('leased', 'sent') AND json_extract(o.payload, '$.k') = 'bank.new') \
+         OR (o.topic = 'bank-access' AND (o.state IN ('leased', 'sent') OR (o.state = 'queued' AND o.next_at <= ?4)) \
+             AND EXISTS(SELECT 1 FROM json_each(o.payload, '$.banks') b WHERE b.value = ?3))))",
+        params![user, format!("bank-{bank}"), bank, now],
+        |r| r.get(0),
+    )?)
+}
+
 fn bank_facts(c: &Connection, bank: i64) -> Result<Option<(String, i64)>, DbError> {
     Ok(c
         .query_row(
@@ -668,10 +718,10 @@ pub(super) fn push_delete_user(c: &Connection, user_id: i64) -> Result<(), DbErr
     Ok(())
 }
 
-/// Removes the saved-session markers of a device.
+/// A device goes away: its unfinished sessions stay (they belong to the account), without a reminder.
 pub(super) fn saved_delete_device(c: &Connection, device_id: i64) -> Result<(), DbError> {
     c.execute(
-        "DELETE FROM saved_sessions WHERE device_id=?1",
+        "UPDATE saved_sessions SET device_id=NULL, remind_at=NULL WHERE device_id=?1",
         params![device_id],
     )?;
     Ok(())
@@ -709,7 +759,10 @@ pub(super) fn push_enqueue_grant(
     let msg = match banks.as_slice() {
         [] => return Ok(()),
         [(id, name, total)] => as_grant(bank_new_msg(*id, name, *total)),
-        many => as_grant(bank_many_msg(many.len() as i64)),
+        many => {
+            let ids: Vec<i64> = many.iter().map(|(id, _, _)| *id).collect();
+            as_grant(bank_many_msg(&ids))
+        }
     };
     enqueue_for_user(c, user_id, &msg, now)?;
     Ok(())
@@ -876,97 +929,6 @@ impl Store {
         })
     }
 
-    // ------------------------------------------------------------ saved sessions
-
-    /// `POST /api/study/saved` (B.9). `Ok(false)`: `device` is not one of the user's. A report within a minute of the last
-    /// full write only refreshes `answered` and `time_left`; every other one restarts the reminder schedule.
-    pub fn saved_report(
-        &self,
-        user: i64,
-        device: i64,
-        r: &SavedReport,
-        now: i64,
-    ) -> Result<bool, DbError> {
-        self.tx(|c| {
-            ensure_active(c, user)?;
-            let mine: bool = c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND user_id=?2)",
-                params![device, user],
-                |r| r.get(0),
-            )?;
-            if !mine {
-                return Ok(false);
-            }
-            let existing: Option<(Option<i64>, i64)> = c
-                .query_row(
-                    "SELECT device_id, saved_at FROM saved_sessions WHERE user_id=?1 AND session_key=?2",
-                    params![user, r.key],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()?;
-            let times_up = r.time_left == Some(0);
-            match existing {
-                Some((Some(dev), saved_at))
-                    if dev == device && saved_at > now - SAVED_THROTTLE_SECS =>
-                {
-                    c.execute(
-                        "UPDATE saved_sessions SET answered=MIN(?1, total), time_left=?2, \
-                         remind_at=CASE WHEN ?3 THEN NULL ELSE remind_at END WHERE user_id=?4 AND session_key=?5",
-                        params![r.answered, r.time_left, times_up, user, r.key],
-                    )?;
-                }
-                _ => {
-                    let remind_at = if times_up {
-                        None
-                    } else {
-                        Some(now + REMIND_AFTER_SECS)
-                    };
-                    c.execute(
-                        "INSERT INTO saved_sessions(user_id, session_key, device_id, kind, answered, total, started_at, time_left, saved_at, remind_at, reminders) \
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0) \
-                         ON CONFLICT(user_id, session_key) DO UPDATE SET device_id=excluded.device_id, kind=excluded.kind, \
-                         answered=excluded.answered, total=excluded.total, started_at=excluded.started_at, \
-                         time_left=excluded.time_left, saved_at=excluded.saved_at, remind_at=excluded.remind_at, reminders=0",
-                        params![
-                            user,
-                            r.key,
-                            device,
-                            r.kind,
-                            r.answered,
-                            r.total,
-                            r.started_at,
-                            r.time_left,
-                            now,
-                            remind_at
-                        ],
-                    )?;
-                }
-            }
-            // The browser holds one saved session per user: a new one replaced the old one
-            c.execute(
-                "DELETE FROM saved_sessions WHERE user_id=?1 AND device_id=?2 AND session_key<>?3",
-                params![user, device, r.key],
-            )?;
-            Ok(true)
-        })
-    }
-
-    /// `POST /api/study/saved/discard`: deletes the user's marker of this session (no row is not an error).
-    pub fn saved_discard(&self, user: i64, key: &str) -> Result<(), DbError> {
-        self.tx(|c| {
-            c.execute(
-                "DELETE FROM saved_sessions WHERE user_id=?1 AND session_key=?2",
-                params![user, key],
-            )?;
-            Ok(())
-        })
-    }
-
-    /// `POST /api/attempt`: the saved marker of this session is done (an answer was recorded).
-    pub fn saved_done(&self, user_id: i64, key: &str) -> Result<(), DbError> {
-        self.saved_discard(user_id, key)
-    }
-
     // ------------------------------------------------------------ triggers
 
     /// Start-up version trigger (C.8): queues a push when the running version is higher than the announced one.
@@ -1025,8 +987,8 @@ impl Store {
         })
     }
 
-    /// Scheduler: pushes for new banks and for imports into existing banks since the last tick (C.8). Returns how many
-    /// outbox rows were queued or merged.
+    /// Scheduler: pushes for new banks and for imports into existing banks since the last tick (C.8): one message per user, a
+    /// summary (`bank.many`) when it is about two or more banks. Returns how many outbox rows were queued or merged.
     pub fn push_bank_tick(&self, now: i64) -> Result<usize, DbError> {
         self.tx(|c| {
             let max_banks: i64 =
@@ -1040,7 +1002,8 @@ impl Store {
                 set_meta_if_changed(c, "push_imports_seen", &max_imports.to_string())?;
                 return Ok(0);
             };
-            let mut queued = 0;
+            // One message per bank with the users it is for, in the order it happened
+            let mut news: Vec<(i64, Msg, Vec<i64>)> = Vec::new();
             let mut new_banks: HashSet<i64> = HashSet::new();
             if max_banks > seen_banks {
                 // Every bank created since the last tick is "new": its own import is not announced a second time, also when
@@ -1065,16 +1028,20 @@ impl Store {
                     else {
                         continue;
                     };
-                    let msg = bank_new_msg(id, &name, total);
+                    // Whoever was given the bank right after the import has that note already
+                    let mut users = Vec::new();
                     for user in audience {
-                        queued += enqueue_for_user(c, user, &msg, now)?;
+                        if !has_bank_new(c, user, id, now)? {
+                            users.push(user);
+                        }
                     }
+                    news.push((id, bank_new_msg(id, &name, total), users));
                 }
             }
             if max_imports > seen_imports {
                 let mut st = c.prepare(
-                    "SELECT bank_id, added + restored FROM imports WHERE id > ?1 AND id <= ?2 \
-                     AND added + restored > 0 AND bank_id IS NOT NULL ORDER BY id",
+                    "SELECT bank_id, SUM(added + restored) FROM imports WHERE id > ?1 AND id <= ?2 \
+                     AND added + restored > 0 AND bank_id IS NOT NULL GROUP BY bank_id ORDER BY MAX(id)",
                 )?;
                 let rows: Vec<(i64, i64)> = st
                     .query_map(params![seen_imports, max_imports], |r| {
@@ -1091,11 +1058,21 @@ impl Store {
                     else {
                         continue;
                     };
-                    let msg = bank_updated_msg(bank, &name, added, total);
-                    for user in audience {
-                        queued += enqueue_for_user(c, user, &msg, now)?;
-                    }
+                    news.push((bank, bank_updated_msg(bank, &name, added, total), audience));
                 }
+            }
+            let users: BTreeSet<i64> = news.iter().flat_map(|(_, _, u)| u).copied().collect();
+            let mut queued = 0;
+            for user in users {
+                let mine: Vec<&(i64, Msg, Vec<i64>)> =
+                    news.iter().filter(|(_, _, u)| u.contains(&user)).collect();
+                queued += match mine.as_slice() {
+                    [(_, msg, _)] => enqueue_for_user(c, user, msg, now)?,
+                    many => {
+                        let ids: Vec<i64> = many.iter().map(|(id, _, _)| *id).collect();
+                        enqueue_for_user(c, user, &banks_msg(&ids), now)?
+                    }
+                };
             }
             set_meta_if_changed(c, "push_banks_seen", &max_banks.to_string())?;
             set_meta_if_changed(c, "push_imports_seen", &max_imports.to_string())?;
@@ -1129,7 +1106,7 @@ impl Store {
             );
             let mut st = c.prepare(
                 "SELECT user_id, session_key, device_id, kind, answered, total, time_left, saved_at, reminders \
-                 FROM saved_sessions WHERE remind_at IS NOT NULL AND remind_at <= ?1 ORDER BY remind_at, user_id",
+                 FROM saved_sessions WHERE remind_at IS NOT NULL AND remind_at <= ?1 AND ended IS NULL ORDER BY remind_at, user_id",
             )?;
             let due: Vec<Marker> = st
                 .query_map(params![now], |r| {
@@ -1155,10 +1132,7 @@ impl Store {
                     |r| r.get(0),
                 )?;
                 if finished {
-                    c.execute(
-                        "DELETE FROM saved_sessions WHERE user_id=?1 AND session_key=?2",
-                        params![user, key],
-                    )?;
+                    end_session(c, user, &key, true, now)?;
                     continue;
                 }
                 if time_left == Some(0) {
@@ -1257,8 +1231,9 @@ impl Store {
 
     // ------------------------------------------------------------ housekeeping
 
-    /// Hourly clean-up (C.8): expires rows past their TTL, deletes finished rows after seven days, dead subscriptions and
-    /// old saved sessions. Batches of 500 rows; the lock is released between batches.
+    /// Hourly clean-up (C.8): expires rows past their TTL, deletes finished rows after seven days, dead subscriptions, and
+    /// saved sessions that are too old (unfinished ones after 90 days, ended ones after 60); an unfinished one that has a
+    /// record becomes a finished one. Batches of 500 rows; the lock is released between batches.
     pub fn push_housekeeping(&self, now: i64) -> Result<PushHousekeeping, DbError> {
         let mut out = PushHousekeeping::default();
         loop {
@@ -1320,10 +1295,28 @@ impl Store {
         loop {
             let n = self.tx(|c| {
                 Ok(c.execute(
-                    "DELETE FROM saved_sessions WHERE rowid IN (SELECT rowid FROM saved_sessions \
-                     WHERE saved_at < ?1 OR EXISTS (SELECT 1 FROM attempts a WHERE a.user_id = saved_sessions.user_id \
+                    "UPDATE saved_sessions SET state=NULL, remind_at=NULL, ended='finished', ended_at=?1 \
+                     WHERE rowid IN (SELECT rowid FROM saved_sessions \
+                     WHERE ended IS NULL AND EXISTS (SELECT 1 FROM attempts a WHERE a.user_id = saved_sessions.user_id \
                      AND a.session_key = saved_sessions.session_key) LIMIT ?2)",
-                    params![now - SAVED_KEEP_SECS, HOUSEKEEPING_BATCH],
+                    params![now, HOUSEKEEPING_BATCH],
+                )?)
+            })?;
+            out.closed += n;
+            if (n as i64) < HOUSEKEEPING_BATCH {
+                break;
+            }
+        }
+        loop {
+            let n = self.tx(|c| {
+                Ok(c.execute(
+                    "DELETE FROM saved_sessions WHERE rowid IN (SELECT rowid FROM saved_sessions \
+                     WHERE CASE WHEN ended IS NULL THEN saved_at < ?1 ELSE COALESCE(ended_at, saved_at) < ?2 END LIMIT ?3)",
+                    params![
+                        now - SAVED_KEEP_SECS,
+                        now - SAVED_ENDED_KEEP_SECS,
+                        HOUSEKEEPING_BATCH
+                    ],
                 )?)
             })?;
             out.saved += n;
@@ -1466,30 +1459,39 @@ fn lease_in(
             }
         };
         let k = payload.get("k").and_then(Value::as_str).unwrap_or("");
-        // (b) a bank push: the bank still exists and the user may still see it
-        if matches!(k, "bank.updated" | "bank.new") {
-            let bank = payload.get("bank").and_then(Value::as_i64).unwrap_or(0);
-            let audience = match audiences.get(&bank) {
-                Some(a) => a.clone(),
-                None => {
-                    let a = push_audience(c, bank)?;
-                    audiences.insert(bank, a.clone());
-                    a
+        // (b) a bank push: the bank (of a summary: at least one of them) still exists and the user may still see it
+        let banks = match k {
+            "bank.updated" | "bank.new" => {
+                vec![payload.get("bank").and_then(Value::as_i64).unwrap_or(0)]
+            }
+            "bank.many" => bank_ids(&payload),
+            _ => Vec::new(),
+        };
+        if !banks.is_empty() {
+            let mut visible = false;
+            for bank in banks {
+                if let std::collections::hash_map::Entry::Vacant(e) = audiences.entry(bank) {
+                    e.insert(push_audience(c, bank)?);
                 }
-            };
-            if !audience.is_some_and(|a| a.contains(&ctx.user_id)) {
+                if matches!(audiences.get(&bank), Some(Some(a)) if a.contains(&ctx.user_id)) {
+                    visible = true;
+                    break;
+                }
+            }
+            if !visible {
                 finish_row(c, cand.id, "expired", now)?;
                 continue;
             }
         }
-        // (c) a reminder: the marker still exists for this device, no record exists for the session, time is not up
+        // (c) a reminder: the session is still unfinished on this device and was not saved again since the reminder was
+        // queued (the next one follows that save), no record exists for it, time is not up
         if k == "remind" {
             let marker_key = payload.get("key").and_then(Value::as_str).unwrap_or("");
-            let marker: Option<(Option<i64>, Option<i64>)> = c
+            let marker: Option<(Option<i64>, Option<i64>, i64)> = c
                 .query_row(
-                    "SELECT device_id, time_left FROM saved_sessions WHERE user_id=?1 AND session_key=?2",
+                    "SELECT device_id, time_left, saved_at FROM saved_sessions WHERE user_id=?1 AND session_key=?2 AND ended IS NULL",
                     params![ctx.user_id, marker_key],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
             let finished: bool = c.query_row(
@@ -1498,8 +1500,11 @@ fn lease_in(
                 |r| r.get(0),
             )?;
             let ok = match marker {
-                Some((dev, left)) => {
-                    dev == Some(ctx.device_id) && !finished && left.is_none_or(|l| l > 0)
+                Some((dev, left, saved_at)) => {
+                    dev == Some(ctx.device_id)
+                        && !finished
+                        && left.is_none_or(|l| l > 0)
+                        && saved_at + REMIND_AFTER_SECS <= now
                 }
                 None => false,
             };
@@ -1606,21 +1611,29 @@ fn result_in(
     r: &PushJobResult,
     current_key_id: Option<&str>,
 ) -> Result<PushResultEffect, DbError> {
-    let row: Option<(i64, i64, String, String)> = c
+    let row: Option<(i64, i64, String, String, Option<i64>)> = c
         .query_row(
-            "SELECT o.subscription_id, o.expires_at, s.key_id, s.endpoint FROM push_outbox o \
+            "SELECT o.subscription_id, o.expires_at, s.key_id, s.endpoint, s.last_status FROM push_outbox o \
              JOIN push_subscriptions s ON s.id = o.subscription_id WHERE o.id=?1 AND o.state='leased' AND o.tries=?2",
             params![r.id, r.tries],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
         )
         .optional()?;
-    let Some((sub, expires_at, sub_key, endpoint)) = row else {
+    let Some((sub, expires_at, sub_key, endpoint, last_status)) = row else {
         return Ok(PushResultEffect::default());
     };
     let mut effect = PushResultEffect {
         applied: true,
         host: endpoint_host(&endpoint),
-        subscription_deleted: false,
+        ..PushResultEffect::default()
     };
     let status = r.status;
     let fail_sub = |with_failure: bool| -> Result<(), DbError> {
@@ -1665,6 +1678,7 @@ fn result_in(
             } else {
                 set_row("failed", None, r.tries)?;
                 fail_sub(true)?;
+                effect.auth_again = matches!(last_status, Some(401 | 403));
             }
         }
         PushOutcome::Retry => {
@@ -1899,14 +1913,28 @@ mod tests {
     }
 
     #[test]
-    fn deleting_a_device_removes_its_saved_sessions_only() {
+    fn deleting_a_device_keeps_the_sessions_of_the_account() {
         let (_dir, s) = store();
         let kim = add_user(&s, "kim", "user");
         let (d1, d2) = (add_device(&s, kim, 1, NOW), add_device(&s, kim, 2, NOW));
         add_saved(&s, kim, Some(d1), KEY_A, NOW);
         add_saved(&s, kim, Some(d2), KEY_B, NOW);
+        exec(&s, "UPDATE saved_sessions SET remind_at = saved_at", []);
         s.tx(|c| saved_delete_device(c, d1)).expect("delete");
-        assert_eq!(count(&s, "saved_sessions"), 1);
+        assert_eq!(count(&s, "saved_sessions"), 2);
+        let left: Vec<(Option<i64>, bool)> = {
+            let g = s.lock();
+            let mut st = g
+                .prepare(
+                    "SELECT device_id, remind_at IS NULL FROM saved_sessions ORDER BY session_key",
+                )
+                .expect("prepare");
+            let rows = st
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .expect("query");
+            rows.map(|r| r.expect("row")).collect()
+        };
+        assert_eq!(left, vec![(None, true), (Some(d2), false)]);
         // now the device itself can go
         s.tx(|c| {
             c.execute("DELETE FROM devices WHERE id = ?1", params![d1])?;
@@ -1954,13 +1982,19 @@ mod tests {
         let rows = bank_rows(&s, sub);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1].0, "bank-access");
-        assert_eq!(rows[1].1, json!({"k": "bank.grantMany", "n": 2, "g": 1}));
+        assert_eq!(
+            rows[1].1,
+            json!({"k": "bank.grantMany", "n": 2, "banks": [b2, b3], "g": 1})
+        );
         // a second summary replaces the queued one (newest only)
         s.tx(|c| push_enqueue_grant(c, lee, &[b1, b2, b3], NOW + 5))
             .expect("grant");
         let rows = bank_rows(&s, sub);
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[1].1, json!({"k": "bank.grantMany", "n": 3, "g": 1}));
+        assert_eq!(
+            rows[1].1,
+            json!({"k": "bank.grantMany", "n": 3, "banks": [b1, b2, b3], "g": 1})
+        );
         // one existing bank among unknown ones is a single "new bank"
         s.tx(|c| push_enqueue_grant(c, lee, &[9_998, b2], NOW + 6))
             .expect("grant");

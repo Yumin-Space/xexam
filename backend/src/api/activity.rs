@@ -104,10 +104,11 @@ fn filter_of(q: Option<&str>) -> Result<ActivityFilter, AppError> {
 
 /// `{"retentionDays", "userVisits", "signinInfo"}`
 fn settings_json(st: &crate::database::Store) -> Result<Value, crate::error::DbError> {
+    let s = st.activity_settings()?;
     Ok(json!({
-        "retentionDays": st.activity_retention_days()?,
-        "userVisits": st.activity_user_visits()?,
-        "signinInfo": st.signin_info_enabled()?,
+        "retentionDays": s.retention_days,
+        "userVisits": s.user_visits,
+        "signinInfo": s.signin_info,
     }))
 }
 
@@ -272,12 +273,10 @@ pub(super) async fn signin_info_clear(
     let store = st.0.store.clone();
     let rows = blocking(move || {
         let mut rows = store.clear_signin_info()?;
-        loop {
-            let n = store.clear_activity_ip(CLEAR_BATCH)?;
-            if n == 0 {
-                break;
-            }
+        let mut after = 0;
+        while let (n, Some(last)) = store.clear_activity_ip(after, CLEAR_BATCH)? {
             rows = rows.saturating_add(n);
+            after = last;
         }
         Ok(rows)
     })

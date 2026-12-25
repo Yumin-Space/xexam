@@ -8,7 +8,7 @@ import { foldEntry } from '../domain/about-fold.ts';
 import { blocks, inlineTokens, type Block, type ChangelogEntry } from '../domain/changelog.ts';
 import { t, uiLang } from '../i18n/index.ts';
 import { onRouteChange, render } from '../state/actions.ts';
-import { S } from '../state/store.ts';
+import { onClearUserData, S } from '../state/store.ts';
 import { h } from '../utils/dom.ts';
 
 type Lang = ReturnType<typeof uiLang>;
@@ -43,12 +43,14 @@ function load(lang: Lang): void {
 // A failure stays on the page; opening the page again tries again
 onRouteChange((from, to) => { if (to.name === 'about' && from.name !== 'about') failed.clear(); });
 
-/** One line of Markdown as DOM: text, bold (with links and code inside), inline code; links become text (they point into the repository, not the app). */
+/** One line of Markdown as DOM: text, bold and emphasis (with links and code inside), inline code; links become text (they point into the repository, not the app). */
 function inline(text: string): Array<Node | string> {
   return inlineTokens(text).map((tok) => {
     switch (tok.kind) {
       case 'bold':
         return h('strong', null, inline(tok.text));
+      case 'em':
+        return h('em', null, inline(tok.text));
       case 'code':
         return h('code', null, tok.text);
       case 'link':
@@ -72,6 +74,12 @@ function entryBody(e: ChangelogEntry): HTMLElement {
 
 /** The newest version is open in two steps (AB-1): the lead and three bullets, "Show all (n)" for the rest (kept across redraws) */
 let showAllNewest = false;
+/** The earlier versions that are open (kept across redraws: the menu, a language change) */
+const openVersions = new Set<string>();
+onClearUserData(() => {
+  showAllNewest = false;
+  openVersions.clear();
+});
 
 function newestBody(e: ChangelogEntry): HTMLElement {
   const all = blocks(e.lines);
@@ -90,8 +98,24 @@ function newestBody(e: ChangelogEntry): HTMLElement {
   return h('div', { class: 'ab-newest' }, body, btn);
 }
 
+/** "This version" only when the server really runs it (0.5 and 0.5.0 are the same version) */
+const running = (e: ChangelogEntry): boolean => !!S.info.version && (S.info.version === e.version || S.info.version === e.version + '.0');
+
 function versionHead(e: ChangelogEntry): Array<HTMLElement | string> {
   return [h('span', { class: 'ab-ver num' }, 'v' + e.version), e.date ? h('span', { class: 'ab-date num' }, e.date) : ''];
+}
+
+/** An earlier version: folded until it is opened */
+function olderEntry(e: ChangelogEntry): HTMLElement {
+  const el = h('details', {
+    class: 'ab-entry', open: openVersions.has(e.version),
+    ontoggle: () => {
+      if (el.open) openVersions.add(e.version);
+      else openVersions.delete(e.version);
+    },
+  },
+  h('summary', null, versionHead(e), running(e) ? h('span', { class: 'ab-tag' }, t('about.current')) : null), entryBody(e));
+  return el;
 }
 
 function news(): HTMLElement {
@@ -103,7 +127,8 @@ function news(): HTMLElement {
   if (!entries) {
     load(lang);
     panel.append(failed.has(lang)
-      ? h('div', { class: 'err', role: 'alert' }, h('p', null, t('about.failed')))
+      ? h('div', { class: 'err', role: 'alert' }, h('p', null, t('about.failed')),
+        h('div', { class: 'acts' }, h('button', { class: 'btn', type: 'button', id: 'ab-reload', onclick: () => window.location.reload() }, t('app.reload'))))
       : h('p', { class: 'dim', role: 'status' }, t('about.loading')));
     return panel;
   }
@@ -113,15 +138,12 @@ function news(): HTMLElement {
     return panel;
   }
   // The newest version is open; the earlier ones are folded so the page stays short.
-  // "This version" only when the server really runs it (0.5 and 0.5.0 are the same version).
-  const running = (e: ChangelogEntry): boolean => !!S.info.version && (S.info.version === e.version || S.info.version === e.version + '.0');
   panel.append(h('article', { class: 'ab-entry ab-first' },
     h('h3', null, versionHead(first), running(first) ? h('span', { class: 'ab-tag' }, t('about.current')) : null),
     newestBody(first)));
   if (rest.length) {
     panel.append(h('h3', { class: 'ab-older-h' }, t('about.older')),
-      ...rest.map((e) => h('details', { class: 'ab-entry' },
-        h('summary', null, versionHead(e), running(e) ? h('span', { class: 'ab-tag' }, t('about.current')) : null), entryBody(e))));
+      ...rest.map(olderEntry));
   }
   return panel;
 }

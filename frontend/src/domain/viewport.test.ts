@@ -23,6 +23,23 @@ test('keyboardInset: never negative (pinch zoom, rubber band, odd values)', () =
   assert.equal(keyboardInset(NaN, 400, 0), 0);
 });
 
+test('keyboardInset: a pinch zoom alone is no keyboard, wherever the page is panned', () => {
+  assert.equal(keyboardInset(800, 400, 0, 2), 0);
+  assert.equal(keyboardInset(800, 400, 200, 2), 0);
+  assert.equal(keyboardInset(800, 400, 400, 2), 0);
+  // rounding at a high zoom leaves a few px
+  assert.equal(keyboardInset(800, 266.4, 0, 3), 0);
+  assert.equal(keyboardInset(800, 265, 0, 3), 0);
+});
+
+test('keyboardInset: a keyboard over a zoomed page keeps its height', () => {
+  assert.equal(keyboardInset(800, 230, 0, 2), 340);
+  assert.equal(keyboardInset(800, 230, 100, 2), 340);
+  // not zoomed: the same as without a scale
+  assert.equal(keyboardInset(812, 470, 120, 1), 222);
+  assert.equal(keyboardInset(812, 470, 120, 1.0000001), 222);
+});
+
 test('keyboardInset: Android with resizes-content shrinks innerHeight too, so 0', () => {
   assert.equal(keyboardInset(470, 470, 0), 0);
 });
@@ -57,6 +74,9 @@ test('shouldUndoPan: only a locked document that moved', () => {
   assert.equal(shouldUndoPan(true, 0, 0), false);
   assert.equal(shouldUndoPan(true, 12, 0), true);
   assert.equal(shouldUndoPan(true, 0, 80), true);
+  // a zoomed page: the person moved the view, only a scrolled document goes back
+  assert.equal(shouldUndoPan(true, 0, 80, 2), false);
+  assert.equal(shouldUndoPan(true, 12, 80, 2), true);
 });
 
 test('toastLiftPx: above a pinned bar, 24 when the bar is far up or away, never off-screen', () => {

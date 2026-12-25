@@ -1,6 +1,7 @@
 //! PDF (IX-3): the text layer only, page by page (`pdf-extract` over `lopdf`). A scan without a text layer is `NoText`;
-//! an encrypted file opens only when the empty password does (`Protected` otherwise); a malformed file that makes the
-//! library panic is `Corrupt` (the child process also catches panics, this is the second line).
+//! an encrypted file opens only when the empty password does (`Protected` otherwise). The library gives up on some fonts
+//! with a panic: the page is left empty and counted (`Doc::unreadable`), the others are read; a file without a readable
+//! page is `Corrupt` (the child process also catches panics, this is the second line).
 use super::clean::drop_cjk_spaces;
 use super::{Collector, Doc, ExtractError, FileKind, Limits};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -22,15 +23,18 @@ fn extract_inner(bytes: &[u8], limits: &Limits) -> Result<Doc, ExtractError> {
         return Err(ExtractError::TooComplex);
     }
     let mut col = Collector::new(limits.max_chars);
+    super::pdf_fonts::prepare(&mut doc, limits)?;
     let mut meaningful_total = 0usize;
+    let mut unreadable = 0usize;
     for (n, (&page_no, _)) in pages.iter().enumerate() {
         limits.check_deadline()?;
         let mut text = String::new();
-        // a page error leaves that page empty
-        let page_ok = {
+        // every page is read on its own, so one the library cannot read costs only itself
+        let page_ok = catch_unwind(AssertUnwindSafe(|| {
             let mut out = pdf_extract::PlainTextOutput::new(&mut text);
             pdf_extract::output_doc_page(&doc, &mut out, page_no).is_ok()
-        };
+        }))
+        .unwrap_or(false);
         col.begin(&format!("p. {}", n + 1));
         if page_ok {
             let text = drop_cjk_spaces(&text);
@@ -38,13 +42,21 @@ fn extract_inner(bytes: &[u8], limits: &Limits) -> Result<Doc, ExtractError> {
             for line in text.split('\n') {
                 col.add(line)?;
             }
+        } else {
+            unreadable += 1;
         }
     }
     // a scan with only page numbers: fewer than 8 meaningful characters per page
-    if meaningful_total < 8 * pages.len() {
-        return Err(ExtractError::NoText);
+    if meaningful_total < 8 * (pages.len() - unreadable).max(1) {
+        return Err(if unreadable > 0 {
+            ExtractError::Corrupt
+        } else {
+            ExtractError::NoText
+        });
     }
-    Ok(col.finish(FileKind::Pdf, pages.len(), None))
+    let mut doc = col.finish(FileKind::Pdf, pages.len(), None);
+    doc.unreadable = unreadable;
+    Ok(doc)
 }
 
 #[cfg(test)]
@@ -129,6 +141,81 @@ mod tests {
             extract(cut, &Limits::default()),
             Err(ExtractError::Corrupt) | Err(ExtractError::NoText)
         ));
+    }
+
+    #[test]
+    fn a_page_the_library_cannot_read_costs_only_itself() {
+        // a composite font without its descriptor, a Type3 font without a width
+        for font in [
+            "<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H /DescendantFonts [<< /Subtype /CIDFontType2 >>] >>",
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /FirstChar 0 /LastChar 0 /Widths [1] /CharProcs << >> /Encoding << /Differences [] >> >>",
+        ] {
+            let pdf = testgen::pdf_with_second_page(EN_1, font, "<4142>");
+            let doc = extract(&pdf, &Limits::default()).unwrap();
+            assert_eq!((doc.pages, doc.unreadable), (2, 1), "{font}");
+            assert!(text_of(&doc).contains(EN_1));
+        }
+        assert_eq!(
+            extract(&testgen::pdf_latin(&[EN_1]), &Limits::default())
+                .unwrap()
+                .unreadable,
+            0
+        );
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        format!(
+            "<{}>",
+            bytes.iter().map(|b| format!("{b:02X}")).collect::<String>()
+        )
+    }
+
+    #[test]
+    fn the_usual_chinese_and_japanese_encodings_are_read() {
+        let zh = format!("{ZH} abc 12%");
+        let ja = format!("{JA} abc 12%");
+        let utf16 = |s: &str| hex(&testgen::utf16be_bom(s)[2..]);
+        for (encoding, text, shown) in [
+            ("UniGB-UCS2-H", &zh, utf16(&zh)),
+            ("UniGB-UTF16-V", &zh, utf16(&zh)),
+            ("UniJIS-UTF16-H", &ja, utf16(&ja)),
+            ("GBK-EUC-H", &zh, hex(&testgen::gb18030(&zh))),
+            ("GB-EUC-V", &zh, hex(&testgen::gb18030(&zh))),
+            ("90ms-RKSJ-H", &ja, hex(&testgen::shift_jis(&ja))),
+            // half-width katakana is one byte long
+            (
+                "90ms-RKSJ-V",
+                &"ﾅｲﾌ と 鍋".to_string(),
+                hex(&testgen::shift_jis("ﾅｲﾌ と 鍋")),
+            ),
+        ] {
+            let font = testgen::pdf_cjk_font(encoding);
+            let pdf = testgen::pdf_with_second_page(EN_1, &font, &shown);
+            let doc = extract(&pdf, &Limits::default()).unwrap();
+            assert_eq!(doc.unreadable, 0, "{encoding}");
+            assert_eq!(
+                doc.sections[1].blocks.concat().replace(' ', ""),
+                text.replace(' ', ""),
+                "{encoding}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_simple_font_with_another_named_encoding_is_read() {
+        for encoding in [
+            "/StandardEncoding",
+            "/PDFDocEncoding",
+            "<< /Type /Encoding /BaseEncoding /StandardEncoding /Differences [1 /a] >>",
+        ] {
+            let font = format!(
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding {encoding} >>"
+            );
+            let pdf = testgen::pdf_with_second_page(EN_1, &font, &hex(EN_2.as_bytes()));
+            let doc = extract(&pdf, &Limits::default()).unwrap();
+            assert_eq!(doc.unreadable, 0);
+            assert!(text_of(&doc).contains(EN_2), "{encoding}");
+        }
     }
 
     #[test]

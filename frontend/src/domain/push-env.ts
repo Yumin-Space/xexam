@@ -199,6 +199,38 @@ export interface GateInputs {
   chosen: boolean;
   /** the first hello and subscription check of this sign-in are done (a set-up device must not flash the gate) */
   ready: boolean;
+  /** v3.8: notifications are allowed, but this device got no usable push subscription (no push service, blocked, no answer) */
+  cannotSubscribe?: boolean;
+}
+
+/**
+ * v3.8: whether a refused `pushManager.subscribe()` means that this device cannot do it. A browser that wants a tap for it refuses
+ * the silent try with NotAllowedError, and an old subscription can be in the way (InvalidStateError): one tap may still do it.
+ */
+export function cannotSubscribe(errorName: string, fromTap: boolean): boolean {
+  return fromTap || (errorName !== 'NotAllowedError' && errorName !== 'InvalidStateError');
+}
+
+/** What the notification state had on the screen at the last drawing */
+export interface PushDrawn {
+  /** the gate, `pending` (the page waits for the check), or `none` (a page) */
+  gate: PushGate | 'pending';
+  /** everything of the notification state that a page can show, as one string */
+  key: string;
+}
+
+/** The pages that show something of the notification state (the menu does too) */
+const PUSH_PAGES: readonly string[] = ['home', 'settings', 'users'];
+
+/**
+ * v3.8: whether a change of the notification state must draw the page again. The gate and the waiting page always follow it, a
+ * page only when it shows it; the quiz is drawn only when the gate is up (so a device that gets set up lets the person back in).
+ */
+export function pushNeedsDraw(drawn: PushDrawn, now: PushDrawn, route: string, menuOpen: boolean): boolean {
+  if (route === 'quiz' && drawn.gate === 'none') return false;
+  if (now.gate !== drawn.gate) return true;
+  if (now.key === drawn.key || drawn.gate === 'pending') return false;
+  return drawn.gate !== 'none' || menuOpen || PUSH_PAGES.includes(route);
 }
 
 /**
@@ -206,6 +238,7 @@ export interface GateInputs {
  * notifications (secure, service worker, push, iOS 16.4+, the server has a key) and is not set up yet. `required` (switch 2)
  * always gates; `choice` (switch 2 off) gates only while the account setting is on and the person has not chosen on this
  * browser yet, so "Not now" (account setting off, choice remembered) ends it for good. Computers and phone browsers are never gated.
+ * v3.8: neither is a device that allowed notifications but cannot get a subscription: nothing the person can do would open it.
  */
 export function pushGate(g: GateInputs): PushGate {
   if (!g.ready || g.admin || !g.enabled) return 'none';
@@ -213,6 +246,7 @@ export function pushGate(g: GateInputs): PushGate {
   // `accountOn` true on purpose: only the device's own ability and permission matter here
   const state = devicePushState(g.env, g.permission, g.subscribed, true, g.serverKey);
   if (state !== 'off' && state !== 'blocked') return 'none';
+  if (g.permission === 'granted' && g.cannotSubscribe) return 'none';
   if (g.required) return 'required';
   return g.accountOn && !g.chosen ? 'choice' : 'none';
 }

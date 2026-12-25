@@ -173,7 +173,7 @@ MM_POP_JS = """(() => { const pop = document.getElementById('ai-model-pop'), cn 
 def mm_case(rc, lang, theme, size):
     s = rc.session('admin')
     d = rc.dev('admin', lang, theme, size)
-    was = s.call('/api/ai/status').get('free')
+    was = s.call('/api/ai/status').get('freeMode')
     s.call('/api/ai/free', {'free': True})
     try:
         goto(d, '#/ai', 2.2)
@@ -453,6 +453,8 @@ def lg_case(rc, lang, theme, size):
         p += ['settings: ' + x for x in common(d, size)]
         if not d.js("(() => { const b = document.querySelector('.act-pop').getBoundingClientRect(); return b.left >= 0 && b.right <= innerWidth + 0.5 })()"):
             p.append('the settings popover sticks out of the screen')
+    else:
+        p.append('the settings button opened no panel')
     # the Service tab
     d.js("(() => { const b = [...document.querySelectorAll('.lg-tabs button')][1]; if (b) b.click(); return 1 })()")
     time.sleep(1.0)
@@ -464,6 +466,7 @@ def lg_case(rc, lang, theme, size):
 def si_case(rc, lang, theme, size):
     d = rc.dev(None, lang, theme, size)
     goto(d, '#/', 1.8)
+    until(d, "document.getElementById('auth-remember')", 8)
     p = []
     r = d.js("""(() => { const c = document.getElementById('auth-remember'); const l = document.querySelector('.auth-remember-l'); const h = document.getElementById('auth-remember-h');
       if (!c || !l || !h) return null; const lr = l.getBoundingClientRect(), hr = h.getBoundingClientRect();
@@ -498,6 +501,7 @@ def rs_case(rc, lang, theme, size):
     finally:
         d.cdp.call('Page.removeScriptToEvaluateOnNewDocument', identifier=(script or {}).get('identifier'))
     p = []
+    until(d, "document.querySelector('.res-unsaved')", 8)
     r = d.js("""(() => { const b = document.querySelector('.res-unsaved'); if (!b) return null; const btn = b.querySelector('button'); const br = b.getBoundingClientRect();
       const next = b.nextElementSibling;
       return {gap: next ? Math.round(next.getBoundingClientRect().top - br.bottom) : 0, inside: br.left >= 0 && br.right <= innerWidth + 0.5, btn: !!btn, h: btn ? btn.getBoundingClientRect().height : 0} })()""")

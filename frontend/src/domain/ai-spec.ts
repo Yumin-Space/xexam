@@ -3,7 +3,7 @@
 import type { RunSpec } from './ai-run.ts';
 import type { ReplyLang, StudyAskBody, StudyKind, StudySource } from './ai-plus.ts';
 import { atDigits, buildSummaryAsk, type UiLangCode } from './ai-plus.ts';
-import type { SavedPayload, StreamEvent } from './ai-study.ts';
+import { type AnswerKey, answerKeyOf, type Entry, isOtherLang, keyChanged, type SavedPayload, type StreamEvent } from './ai-study.ts';
 
 /**
  * The query of GET /api/ai/study/saved (every value is a character a browser never percent-encodes, spec 5.3). Exactly one
@@ -53,48 +53,47 @@ export interface StudyTransport {
 }
 
 /**
- * v1.3: the spec of one hint / explanation, plus `fresh` (the same request with `fresh: true`, used only by the Regenerate
- * button, so the server writes a new shared answer) and `shared` (what the last `start` event said: true = the answer came
- * from the shared store, false = a model call, null = no ask yet). A `StudyRunSpec` is a `RunSpec` everywhere.
+ * v1.3: the spec of one hint / explanation, plus `fresh` (the same request with `fresh: true`: the server writes a new answer
+ * that replaces the shared one). A `StudyRunSpec` is a `RunSpec` everywhere.
  */
-export type StudyRunSpec = RunSpec & { fresh: RunSpec; shared: boolean | null };
+export type StudyRunSpec = RunSpec & { fresh: RunSpec };
 
-/** A start event's `shared` flag: only a boolean counts */
-export const sharedOfStart = (data: unknown): boolean | null => {
-  if (typeof data !== 'object' || data === null) return null;
-  const v = (data as { shared?: unknown }).shared;
-  return typeof v === 'boolean' ? v : null;
-};
-
-/** The spec Regenerate runs: the `fresh` variant of a study spec, any other spec unchanged */
+/** The `fresh` variant of a study spec, any other spec unchanged */
 export const freshSpec = (spec: RunSpec): RunSpec => (spec as Partial<StudyRunSpec>).fresh ?? spec;
 
-/** Whether a spec's last answer came from the shared store (false for any other spec) */
-export const isSharedSpec = (spec: RunSpec): boolean => (spec as Partial<StudyRunSpec>).shared === true;
+/**
+ * What Regenerate and "stop it and write this one" send. A new answer is forced only when the person already has a finished one
+ * that fits (their language, the question's answer key of now). Otherwise the plain request goes out: an answer of that
+ * kind may exist in the shared store, which costs nothing and must not be overwritten.
+ */
+export function askSpecFor(entry: Pick<Entry, 'shown'> | undefined, spec: RunSpec, lang: ReplyLang, answerKey: AnswerKey | null = null): RunSpec {
+  const shown = entry?.shown ?? null;
+  return shown && !isOtherLang(shown, lang) && !keyChanged(shown, answerKey) ? freshSpec(spec) : spec;
+}
 
 /**
  * The spec of one hint / explanation. `body` is read when the ask starts (the card's language may have changed since the
- * popover opened). `saved` null = nothing to look up (the engine then generates).
+ * popover opened). `saved` null = nothing to look up (the engine then generates). `onKey` gets the answer key a start event
+ * names (the server's key of now), before the event itself is passed on.
  */
-export function studySpec(tr: StudyTransport, saved: StudySavedQuery | null, body: () => StudyAskBody): StudyRunSpec {
-  const spec: StudyRunSpec = {
-    loadSaved: () => (saved ? tr.savedStudy(saved) : Promise.resolve(null)),
-    ask: (signal, on) => tr.askStudy(body(), signal, watch(on)),
-    stopChat: (id) => tr.stopChat(id),
-    fresh: null as unknown as RunSpec,
-    shared: null,
-  };
-  // The start event says whether the answer is shared; remember it before the engine sees the event
-  const watch = (on: (ev: StreamEvent) => void) => (ev: StreamEvent): void => {
-    if (ev.event === 'start') spec.shared = sharedOfStart(ev.data);
+export function studySpec(
+  tr: StudyTransport, saved: StudySavedQuery | null, body: () => StudyAskBody, onKey?: (key: AnswerKey) => void,
+): StudyRunSpec {
+  const ask = (b: StudyAskBody, signal: AbortSignal, on: (ev: StreamEvent) => void): Promise<void> => tr.askStudy(b, signal, (ev) => {
+    const key = ev.event === 'start' ? answerKeyOf((ev.data as { answerKey?: unknown } | null)?.answerKey) : null;
+    if (key) onKey?.(key);
     on(ev);
+  });
+  const base = {
+    loadSaved: () => (saved ? tr.savedStudy(saved) : Promise.resolve(null)),
+    stopChat: (id: number) => tr.stopChat(id),
   };
-  spec.fresh = {
-    loadSaved: spec.loadSaved,
-    ask: (signal, on) => tr.askStudy({ ...body(), fresh: true } as StudyAskBody, signal, watch(on)),
-    stopChat: spec.stopChat,
+  return {
+    ...base,
+    ask: (signal, on) => ask(body(), signal, on),
+    mayBeFree: true,
+    fresh: { ...base, ask: (signal, on) => ask({ ...body(), fresh: true } as StudyAskBody, signal, on) },
   };
-  return spec;
 }
 
 /** The spec of one record summary; an `at` that does not match `YYYY-MM-DD HH:MM` has no lookup (the engine generates) */

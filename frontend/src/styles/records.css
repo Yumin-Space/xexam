@@ -292,18 +292,18 @@
 .rec-banks .kind-tag { margin-right: 4px; vertical-align: 1px; }
 .rec-meta .kind-tag { vertical-align: 1px; }
 
-/* ---------- Floating question-number button and its sheet (RC-9, phones) ---------- */
+/* ---------- Floating question-number button and its sheet (RC-9; v3.8: at every width, components/review-jump.ts) ----------
+   On a wide screen it stands beside the 1080 px column, not on it */
 .rec-fab { display: none; }
-@media (max-width: 600px), (orientation: landscape) and (max-height: 500px) { /* PHONE */
-  .rec-fab.show {
-    position: fixed; z-index: 30; display: flex; align-items: center; justify-content: center; width: 44px; height: 44px;
-    right: calc(16px + env(safe-area-inset-right)); bottom: calc(16px + env(safe-area-inset-bottom));
-    padding: 0; border: 1px solid var(--line); border-radius: 50%; background: var(--card); color: var(--ink);
-    box-shadow: var(--shadow-pop); cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: manipulation;
-  }
-  .rec-fab .rec-fab-ic { width: 20px; height: 20px; }
-  .rec-fab:focus-visible { outline: 2px solid var(--print); outline-offset: 2px; }
+.rec-fab.show {
+  position: fixed; z-index: 30; display: flex; align-items: center; justify-content: center; width: 44px; height: 44px;
+  right: calc(max(16px, (100vw - 1080px) / 2 - 60px) + env(safe-area-inset-right)); bottom: calc(16px + env(safe-area-inset-bottom));
+  padding: 0; border: 1px solid var(--line); border-radius: 50%; background: var(--card); color: var(--ink);
+  box-shadow: var(--shadow-pop); cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: manipulation;
 }
+@media (hover: hover) { .rec-fab:hover { background-image: linear-gradient(var(--hover), var(--hover)); } }
+.rec-fab .rec-fab-ic { width: 20px; height: 20px; }
+.rec-fab:focus-visible { outline: 2px solid var(--print); outline-offset: 2px; }
 /* The sheet: the strip of the result page, then 回到顶部 and close */
 dialog.rec-jump .strip { margin: 8px 0 4px; }
 dialog.rec-jump .acts .btn { gap: 6px; }

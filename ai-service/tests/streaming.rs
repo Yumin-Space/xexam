@@ -483,13 +483,8 @@ async fn busy_server_busy_and_a_resized_gate() {
         .expect("a");
     let (_, start) = a.until("start").await;
     a.until("delta").await;
-    // one running call per user (chat, retry, memory suggest)
+    // one running answer per user (a memory suggestion has a place of its own, tests/v38_chat.rs)
     let (code, v) = t.post("/api/ai/send", &sam, json!({"text": "two"})).await;
-    assert_eq!((code, v["code"].clone()), (409, json!("ai.busy")));
-    let msg = start["userMessageId"].as_i64().expect("id");
-    let (code, v) = t
-        .post("/api/ai/memories/suggest", &sam, json!({"messageId": msg}))
-        .await;
     assert_eq!((code, v["code"].clone()), (409, json!("ai.busy")));
     // the instance-wide gate, lowered to one place while a call runs
     let (code, _) = t
@@ -863,6 +858,16 @@ async fn refusal_and_empty_streams() {
     t.stub.force(Some((200, "")));
     let ev = t.send_all(&sam, json!({"text": "x"})).await.expect("s");
     assert_eq!(terminal(&ev).1["code"], json!("ai.up.protocol"));
+    // a normal end without any text and without reasoning is no answer either: it gets a reason, not a blank reply
+    for (reason, code) in [("stop", "ai.up.protocol"), ("length", "ai.up.tooLong")] {
+        let body = format!(
+            "data: {{\"choices\":[{{\"delta\":{{\"content\":\"\"}},\"finish_reason\":\"{reason}\"}}]}}\n\ndata: [DONE]\n\n"
+        );
+        t.stub.force(Some((200, &body)));
+        let ev = t.send_all(&sam, json!({"text": "x"})).await.expect("s");
+        assert_eq!(terminal(&ev).0, "error", "{reason}");
+        assert_eq!(terminal(&ev).1["code"], json!(code), "{reason}");
+    }
     t.stub.force(None);
 }
 
@@ -932,7 +937,7 @@ async fn time_limits() {
 }
 
 #[tokio::test]
-async fn shutdown_ends_answers_as_stopped_and_saves_them() {
+async fn shutdown_ends_answers_as_interrupted_and_saves_them() {
     let t = start().await;
     let admin = t.user("admin", true, false);
     let sam = t.user("sam", false, true);
@@ -944,20 +949,29 @@ async fn shutdown_ends_answers_as_stopped_and_saves_them() {
     let (_, start) = s.until("start").await;
     s.until("delta").await;
     assert_eq!(t.app.0.begin_shutdown(), 1);
-    assert_eq!(s.until("stopped").await.1, json!({"status": "stopped"}));
+    // the user did not stop it: the page says that the service restarted
+    let end = s.until("error").await.1;
+    assert_eq!(
+        (&end["status"], &end["code"]),
+        (&json!("error"), &json!("ai.interrupted"))
+    );
+    assert!(end["error"].as_str().is_some_and(|e| !e.is_empty()));
     let id = start["assistantMessageId"].as_i64().expect("id");
-    let (status, content): (String, String) = t
+    let (status, code, content, usage): (String, Option<String>, String, String) = t
         .db()
         .query_row(
-            "SELECT status, content FROM messages WHERE id = ?1",
+            "SELECT status, error_code, content, (SELECT status FROM usage ORDER BY id DESC LIMIT 1)
+             FROM messages WHERE id = ?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .expect("row");
     assert_eq!(
-        (status.as_str(), content.as_str()),
-        ("stopped", "Hold on. ")
+        (status.as_str(), code.as_deref(), content.as_str()),
+        ("error", Some("ai.interrupted"), "Hold on. ")
     );
+    // it is not a failure of the provider
+    assert_eq!(usage, "stopped");
     t.stub.release();
 }
 

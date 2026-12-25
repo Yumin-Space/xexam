@@ -136,7 +136,8 @@ async fn a_hint_streams_and_is_saved_with_its_place() {
         .ends_with("Always reply in English (the language chosen in the user's Xexam settings)."));
     assert!(!sys.contains("Today is"));
     let user = msgs[1]["content"].as_str().expect("user");
-    assert!(user.starts_with("<question number=\"3\""));
+    // no question number: a shared answer is shown to users for whom it is another one
+    assert!(user.starts_with("<question type=\"single choice\""));
     assert!(!user.contains("answer_key") && !user.contains("Bravo is the made-up"));
     // AI Chat lists it with its kind
     let (s, v) = e.t.get("/api/ai/chats", &e.user).await;

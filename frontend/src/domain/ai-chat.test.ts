@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  afterLostEdit, afterTouch, busyUnexplained, editLost, isStale, lastRealId, mergeEarlier, missedTurns, nextStick, pollChange,
   applyEvent, atEnd, beginEdit, canEdit, canRegenerate, chatOf, clearsComposer, composerLayout, composerLines, composerMaxLines, composerStatus, emptyChat, fmtAiTime, footerOf, ignoreSendClick, isBusyElsewhere, isTerminal, isThinking, localFail, MIN_MSGS_PX,
   localEdit, localRegenerate, modelArg, chatMenu, chatShown, pickerView, chooseValue, regenerateLabelKey, editValid, versionInfo, TEMP_ID,
   effortArg, keepEffort, strengthView, slotRoute, groupChats, filterChats, entryTarget, drawerBack, drawerUsesHistory, localDayKey, latestChat, chatAddress, DRAWER_ENTRY, isDrawerEntry, staleDrawerEntry,
@@ -535,7 +536,7 @@ test('a poll during a regenerate keeps the pending request and takes the server 
 test('beginEdit / editValid: the draft is kept, and the edit ends when its question left the path', () => {
   const s = tree();
   const e = beginEdit(s, s.messages[2] as ViewMessage, 'half typed');
-  assert.deepEqual(e, { messageId: 12, draft: 'half typed' });
+  assert.deepEqual(e, { messageId: 12, draft: 'half typed', text: s.messages[2]?.content });
   assert.equal(beginEdit(s, s.messages[3] as ViewMessage, ''), null, 'an answer is not edited');
   assert.equal(beginEdit({ ...s, running: true }, s.messages[2] as ViewMessage, ''), null);
   assert.equal(editValid(s, e as NonNullable<typeof e>), true);
@@ -831,4 +832,103 @@ test('composerLayout: compact for one fitting line, expanded for a newline or a 
 test('drawerUsesHistory: a browser tab pushes / pops an entry, installed app mode neither', () => {
   assert.equal(drawerUsesHistory(false), true);
   assert.equal(drawerUsesHistory(true), false);
+});
+
+// ---------------------------------------------------------------- v3.8: a chat that went on elsewhere
+
+test('isStale: another time or number of messages, another branch, or an answer running elsewhere; after an own message it is read once', () => {
+  const row = (o: Partial<AiChatDetail['chat']> = {}) => ({ ...detail(false, tree().messages).chat, ...o });
+  const s = chatOf(detail(false, tree().messages));
+  assert.equal(isStale(s, row()), false);
+  assert.equal(isStale(s, row({ updatedAt: NOW + 5 })), true);
+  assert.equal(isStale(s, row({ messageCount: 6 })), true);
+  assert.equal(isStale(s, row({ running: true })), true);
+  assert.equal(isStale(s, row({ leafId: 11 })), false, 'only one side names the leaf');
+  assert.equal(isStale(chatOf({ ...detail(false, tree().messages), chat: row({ leafId: 13 }) }), row({ leafId: 11 })), true, 'another version was switched to');
+  const own = run(localSend(s, 'mine'), startOf3({ mode: 'send', userMessageId: 16, assistantMessageId: 17, userParentId: 13 }), { event: 'done', data: {} });
+  assert.equal(isStale(own, row()), true);
+  assert.equal(isStale(pollResult(own, detail(false, own.messages)), row({ messageCount: 6 })), false);
+  assert.equal(lastRealId(s), 13);
+});
+
+test('a send into a chat that went on elsewhere: noticed at the start event, and the missing turns come in before the question', () => {
+  const before = localSend(tree(), 'mine');
+  const ev = startOf3({ mode: 'send', userMessageId: 16, assistantMessageId: 17, userParentId: 15 });
+  assert.equal(missedTurns(before, ev), true);
+  assert.equal(missedTurns(before, startOf3({ mode: 'send', userMessageId: 16, assistantMessageId: 17, userParentId: 13 })), false);
+  assert.equal(missedTurns(before, startOf3({ mode: 'send', userMessageId: 16, assistantMessageId: 17 })), false, 'a server that names no parent');
+  assert.equal(missedTurns(localSend(emptyChat(), 'q'), startOf3({ mode: 'send', userMessageId: 16, assistantMessageId: 17, userParentId: null })), false);
+  assert.equal(missedTurns(before, startOf3({ mode: 'edit', userMessageId: 16, assistantMessageId: 17, userParentId: 11 })), false);
+  assert.equal(missedTurns(before, startOf3({ mode: 'regenerate', userMessageId: 12, assistantMessageId: 17, parentId: 12 })), false);
+
+  let s = applyEvent(before, ev, NOW);
+  assert.equal(s.messages[4]?.parentId, 15, 'the question hangs under the real last message');
+  s = applyEvent(s, { event: 'delta', data: { text: 'So far' } }, NOW);
+  const server = detail(true, [...tree().messages, msg({ id: 14, role: 'user', content: 'from the phone' }), msg({ id: 15, role: 'assistant', content: 'its answer' }),
+    msg({ id: 16, role: 'user', content: 'mine' }), msg({ id: 17, role: 'assistant', content: 'So', status: 'streaming' })]);
+  const full = mergeEarlier(s, server, 16);
+  assert.deepEqual(full.messages.map((m) => m.id), [10, 11, 12, 13, 14, 15, 16, 17]);
+  assert.equal(full.messages[7]?.content, 'So far', 'the text on the page is newer than the read');
+  assert.equal(full.streamingId, 17);
+  assert.equal(mergeEarlier(s, detail(false, []), 16), s, 'the question is not in the read');
+  assert.equal(mergeEarlier(s, detail(true, server.messages, 99), 16), s, 'another chat');
+});
+
+test('pollChange: nothing, only the text of the running answer, or more', () => {
+  const shown = (content: string, o: Partial<AiMessage> = {}, running = true): ChatView =>
+    chatOf(detail(running, [msg({ id: 21, role: 'user', content: 'q' }), msg({ id: 22, role: 'assistant', content, status: running ? 'streaming' : 'done', ...o })]));
+  assert.equal(pollChange(shown('a'), shown('a')), 'none');
+  assert.equal(pollChange(shown('a'), shown('a b')), 'text');
+  assert.equal(pollChange(shown(''), shown('', { reasoning: 'hm' })), 'text');
+  assert.equal(pollChange(shown('a'), shown('a', {}, false)), 'all');
+  assert.equal(pollChange(shown('a', {}, false), shown('a', {}, false)), 'none');
+  assert.equal(pollChange(shown('a', {}, false), shown('a', { versions: [22, 24] }, false)), 'all');
+  assert.equal(pollChange(shown('a', {}, false), shown('b', {}, false)), 'all');
+});
+
+test('an edit survives its own request: not lost while it is on its way nor after a refusal; Stop before the start brings the question back', () => {
+  const s = tree();
+  const e = beginEdit(s, s.messages[2] as ViewMessage, 'half typed');
+  assert.ok(e);
+  const sentEdit = localEdit(s, 12, 'q2 edited');
+  assert.equal(editValid(sentEdit, e), false);
+  assert.equal(editLost(sentEdit, e), false);
+  assert.equal(editLost(localFail(sentEdit), e), false);
+  const halted = localStop(sentEdit);
+  assert.deepEqual(halted.messages, s.messages);
+  assert.equal(halted.pending, null);
+  assert.equal(editLost(halted, e), false);
+  assert.equal(editLost(chatOf(detail(false, [msg({ id: 10, role: 'user' })])), e), true);
+  assert.equal(afterLostEdit(e, 'rewritten'), 'rewritten');
+  assert.equal(afterLostEdit(e, e.text), 'half typed');
+  assert.equal(afterLostEdit(e, ' '), 'half typed');
+});
+
+test('a busy refusal that nothing on the page explains is shown', () => {
+  assert.equal(busyUnexplained(null, tree()), true);
+  assert.equal(busyUnexplained({ chatId: 5 }, tree()), false, '"another chat is writing" says it');
+  assert.equal(busyUnexplained(null, { ...tree(), running: true }), false);
+  assert.equal(busyUnexplained(null, localSend(tree(), 'x')), false);
+});
+
+test('nextStick: a slow move up lets go, only a move down to the end follows again', () => {
+  const at = (o: Partial<Parameters<typeof nextStick>[0]>) => nextStick({ stick: true, prevTop: 500, top: 500, max: 510, atEnd: true, touching: false, ...o });
+  assert.equal(at({}), true);
+  assert.equal(at({ top: 560 }), true, 'its own move to the end');
+  assert.equal(at({ top: 400, atEnd: false }), false);
+  assert.equal(at({ stick: false, top: 490 }), false, 'a small step up near the end stays let go');
+  assert.equal(at({ stick: false, top: 510 }), true, 'back down to the end');
+  assert.equal(at({ stick: false, top: 510, atEnd: false }), false);
+  assert.equal(at({ top: 480 }), true, 'the content got shorter, or the bounce at the end');
+  assert.equal(at({ touching: true, top: 485 }), true);
+  assert.equal(at({ touching: true, stick: false, top: 510 }), false, 'the finger decides when it lifts');
+  assert.equal(at({ stick: false, top: 120, max: 120 }), true, 'let go, then a shorter version: the browser put it at its end');
+  assert.equal(at({ stick: false, top: 120, max: 120, touching: true }), false);
+});
+
+test('afterTouch: a tap keeps following however much the answer grew under it, a drag counts by where it ends', () => {
+  assert.equal(afterTouch({ stick: true, startTop: 500, top: 500, atEnd: false }), true);
+  assert.equal(afterTouch({ stick: false, startTop: 200, top: 200, atEnd: false }), false, 'reading further up: a tap does not jump');
+  assert.equal(afterTouch({ stick: true, startTop: 500, top: 400, atEnd: false }), false);
+  assert.equal(afterTouch({ stick: false, startTop: 400, top: 500, atEnd: true }), true);
 });

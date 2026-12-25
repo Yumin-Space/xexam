@@ -13,45 +13,50 @@ Steps:
   F. SQLite journal mode (v0.7): the database runs in WAL mode and the log says so once; XEXAM_SQLITE_JOURNAL=delete switches it back to
      DELETE (what an older version does on a rollback) with every record kept, and the next start without it is in WAL mode again.
   G. Only the six-column layout (v0.7): a schema-3 database (as v0.6 wrote it) whose bank holds questions of the old 3-column
-     layout is upgraded (now straight to schema 14) with one backup, and its old-layout questions are retired (records,
+     layout is upgraded (now straight to schema 15) with one backup, and its old-layout questions are retired (records,
      statistics and the bank stay; the log names the bank); the next start retires nothing more. The `import` command refuses
      a 3-column workbook (English message, exit code 1, nothing written) and imports a six-column one into that bank. The
      workbooks are made-up and written by this script (a minimal .xlsx built with zipfile).
   H. Schema 4 to 8 in one step (v0.8 + v0.9 + v1.1 + v1.3): a schema-4 database (as v0.7.5 wrote it: the G database with a second
-     user, the two v0.8, the two v0.9 and the four v1.1 columns dropped again and meta.schema set back to 4) is upgraded to schema 14
+     user, the two v0.8, the two v0.9 and the four v1.1 columns dropped again and meta.schema set back to 4) is upgraded to schema 15
      with a backup named xexam-schema4-*; every user then has ai_enabled = 0 and its own 32-hex uid; the next start
      writes nothing (no second backup, the same uids).
   I. The AI link (v0.8): `serve` creates <data>/link/internal.token (43 base64url characters; mode 600 and a folder of
      mode 700 on POSIX systems) and reads the same token again on the next start; with XEXAM_INTERNAL_TOKEN set no file
      is created; a token shorter than 32 characters turns the link off with a log line and the app still runs.
   J. Schema 5 to 8 (v0.9 + v1.1 + v1.3): a v0.8 database with study records (the H database with the two v0.9 attempts columns and
-     the four v1.1 columns dropped again and meta.schema set back to 5) is upgraded to schema 14 with exactly one backup named
+     the four v1.1 columns dropped again and meta.schema set back to 5) is upgraded to schema 15 with exactly one backup named
      xexam-schema5-*; attempts.session_key, attempts.started_at, attempts.time_limit and attempts.ended exist and are NULL
      for the old records, every record is unchanged, and
      the next start writes nothing (no new backup, no upgrade line, the same rows).
   K. Schema 7 to 8 (v1.3): the J database turned back into what v1.2 wrote (no v1.3 columns, tables or index, a session row with
      only the v1.2 columns) is upgraded with exactly one backup named xexam-schema7-*; users.last_active_at is backfilled with
-     seconds, sessions.started_at is filled, the first activity row is system.migrate {"from": 7, "to": 14}, the sign-in switch
+     seconds, sessions.started_at is filled, the first activity row is system.migrate {"from": 7, "to": 15}, the sign-in switch
      stays off, the next start writes nothing; a fresh database has the same columns and index names as the migrated one; a
      v1.2-style session row (no started_at) still works on v1.3.
-  M. Schema 8 to 14 (v1.4 + v1.6 + v2.0 + v2.6 + v3.1 + v3.7): the database turned back into what v1.3 wrote (no users.last_active_ip / _country / _region / _city /
+  M. Schema 8 to 15 (v1.4 + v1.6 + v2.0 + v2.6 + v3.1 + v3.7 + v3.8): the database turned back into what v1.3 wrote (no users.last_active_ip / _country / _region / _city /
      _ua, no users.can_download_banks) is upgraded with exactly one backup named xexam-schema8-*, the columns exist and are empty,
-     the only system.migrate row says {"from": 8, "to": 14}, and the next start writes nothing.
-  N. Schema 9 to 14 (v1.6 + v2.0 + v2.6 + v3.1 + v3.7): the database turned back into what v1.4 / v1.5 wrote (no users.can_download_banks) is upgraded with
+     the only system.migrate row says {"from": 8, "to": 15}, and the next start writes nothing.
+  N. Schema 9 to 15 (v1.6 + v2.0 + v2.6 + v3.1 + v3.7 + v3.8): the database turned back into what v1.4 / v1.5 wrote (no users.can_download_banks) is upgraded with
      exactly one backup named xexam-schema9-*, the column exists and is 0 for every user, the only system.migrate row says
-     {"from": 9, "to": 14}, and the next start writes nothing.
-  O. Schema 11 -> 14 (v2.0 database clean-up, v2.6 display name, v3.1 devices / push / categories, v3.7 pictures): a handwritten schema-3 file with one planted orphan per relation that can exist in
+     {"from": 9, "to": 15}, and the next start writes nothing.
+  O. Schema 11 -> 15 (v2.0 database clean-up, v2.6 display name, v3.1 devices / push / categories, v3.7 pictures, v3.8 unfinished sessions): a handwritten schema-3 file with one planted orphan per relation that can exist in
      schema 3 (attempts.user_id with its items, attempt_items.attempt_id, sessions / user_stats / user_settings of a missing
      user, a question and an import of a missing bank) plus rows in the legacy tables stats and settings is upgraded by the real
      binary: the log names every removed orphan with its count, the two legacy tables and their row counts; the nine rebuilt
      tables have exactly the expected foreign keys (all ON DELETE NO ACTION), foreign_key_check is empty, stats / settings are
      gone, the kept rows are intact (a detached question and import land in the legacy bank), the system.migrate row says
-     {"from": 3, "to": 14, "orphansRemoved": n}, and the backup xexam-schema3-* still holds every removed row and both legacy
+     {"from": 3, "to": 15, "orphansRemoved": n}, and the backup xexam-schema3-* still holds every removed row and both legacy
      tables. A second file (schema 10, as a v2.0 file taken one step back) with an orphan bank owner and orphan user_banks rows
      shows the owner goes to the first administrator and the access rows are removed (backup xexam-schema10-*). Last, an
      empty stats table created by hand (what an older version does) is dropped again on the next start with no backup and
      nothing else changed (sqlite_master and the rows of the data tables are identical); a stats table with one row is kept and
      the log warns.
+  P. Schema 14 -> 15 (v3.8, the unfinished practice / exam of the account): a database as v3.7 leaves it, with the marker of an
+     unfinished practice, is upgraded with exactly one backup named xexam-schema14-*; the marker stays (no state, not ended),
+     the four new columns and the six indexes of schema 15 exist, the log names the copy before the upgrade line and the only
+     system.migrate row says {"from": 14, "to": 15}. The
+     marker is not listed by GET /api/study/saved; once a page has sent its state it is, also after the next start.
   L. Sign-in info matrix (v1.3, one switch, the eye): closed (default) -> NOTHING is recorded (no IP or location in users,
      sessions or activity_log), every API answers null, the device (User-Agent) is stored; open -> recording starts and is shown
      (the sign-in made while closed has none); a malformed address falls back to the connecting address, a malformed country is
@@ -332,8 +337,8 @@ V13_DEFINITIONS = {
 
 
 def strip_v13(c):
-    """Turns an open schema-14 connection back into the schema-12 shape (what v3.0 wrote): the v14 table and the v13 tables,
-    indexes and columns go. SQLite cannot DROP a column that holds a foreign key, so `banks` and `sessions` are rebuilt (copy, drop, rename)."""
+    """Turns an open schema-15 connection back into the schema-12 shape (what v3.0 wrote): the v14 table and the v13 tables
+    (with the v3.8 columns of saved_sessions), indexes and columns go. SQLite cannot DROP a column that holds a foreign key, so `banks` and `sessions` are rebuilt (copy, drop, rename)."""
     c.execute('PRAGMA foreign_keys = OFF')
     for t in ('bank_figures',) + V13_TABLES:
         c.execute('DROP TABLE IF EXISTS %s' % t)
@@ -522,7 +527,7 @@ try:
     os.makedirs(g)
     write_v3_database(os.path.join(g, 'xexam.db'), admin_hash)
     prog, log = run_once(g, 'g1.log')
-    ok('Upgraded the database to schema 14' in log, 'G. the schema-3 database is upgraded to schema 14')
+    ok('Upgraded the database to schema 15' in log, 'G. the schema-3 database is upgraded to schema 15')
     names = [n for n in os.listdir(os.path.join(g, 'backups')) if n.startswith('xexam-schema')]
     ok(len(names) == 1 and names[0].startswith('xexam-schema3-'),
        'G. one backup of the schema-3 database was written first (xexam-schema3-*). Actual %r' % names)
@@ -567,7 +572,7 @@ try:
     with contextlib.closing(sqlite3.connect(gdb)) as c:
         cols = [r[1] for r in c.execute('PRAGMA table_info(users)')]
         ok('ai_enabled' in cols and 'uid' in cols, 'H. a v0.8 database has users.ai_enabled and users.uid. Actual %r' % cols)
-        ok(c.execute("SELECT value FROM meta WHERE key = 'schema'").fetchone()[0] == '14', 'H. a v2.0 database is schema 14')
+        ok(c.execute("SELECT value FROM meta WHERE key = 'schema'").fetchone()[0] == '15', 'H. a v2.0 database is schema 15')
         # the v2.6 (schema 12) display name goes first: the unique index has to go before the column
         strip_v13(c)  # the v3.7 and v3.1 tables and columns go before everything else
         c.execute('DROP INDEX IF EXISTS idx_users_display_name')
@@ -589,13 +594,13 @@ try:
         c.commit()
     before = set(os.listdir(backups))
     prog, log = run_once(g, 'h2.log')
-    ok('Upgraded the database to schema 14' in log, 'H. the schema-4 database is upgraded to schema 14')
+    ok('Upgraded the database to schema 15' in log, 'H. the schema-4 database is upgraded to schema 15')
     added = set(os.listdir(backups)) - before
     ok(len(added) == 1 and next(iter(added)).startswith('xexam-schema4-'), 'H. one backup named xexam-schema4-* was written first. Actual %r' % sorted(added))
     with contextlib.closing(sqlite3.connect(gdb)) as c:
         users = c.execute('SELECT username, ai_enabled, uid FROM users ORDER BY id').fetchall()
         schema = c.execute("SELECT value FROM meta WHERE key = 'schema'").fetchone()[0]
-    ok(schema == '14' and len(users) == 2, 'H. schema 14 with both users. Actual %r, %d users' % (schema, len(users)))
+    ok(schema == '15' and len(users) == 2, 'H. schema 15 with both users. Actual %r, %d users' % (schema, len(users)))
     ok(all(u[1] == 0 for u in users), 'H. every user starts with AI+ off (ai_enabled = 0)')
     ok(all(re.fullmatch(r'[0-9a-f]{32}', u[2] or '') for u in users) and len({u[2] for u in users}) == len(users),
        'H. every user has its own 32-hex uid')
@@ -614,8 +619,8 @@ try:
                     [r[1] for r in c.execute('PRAGMA table_info(attempts)')])
 
     rows_before, schema, cols = attempts_state()
-    ok(schema == '14' and 'session_key' in cols and 'started_at' in cols and len(rows_before) >= 1,
-       'J. the upgraded database is schema 14 with attempts.session_key and attempts.started_at and holds records. Actual %r %r' % (schema, cols))
+    ok(schema == '15' and 'session_key' in cols and 'started_at' in cols and len(rows_before) >= 1,
+       'J. the upgraded database is schema 15 with attempts.session_key and attempts.started_at and holds records. Actual %r %r' % (schema, cols))
     with contextlib.closing(sqlite3.connect(gdb)) as c:
         strip_v13(c)
         c.execute('DROP INDEX IF EXISTS idx_attempts_session')  # v1.3 index on session_key
@@ -630,19 +635,19 @@ try:
         c.commit()
     before5 = set(os.listdir(backups))
     prog, log = run_once(g, 'j1.log')
-    ok('Upgraded the database to schema 14' in log, 'J. the schema-5 database is upgraded to schema 14')
+    ok('Upgraded the database to schema 15' in log, 'J. the schema-5 database is upgraded to schema 15')
     added5 = set(os.listdir(backups)) - before5
     ok(len(added5) == 1 and next(iter(added5)).startswith('xexam-schema5-'), 'J. exactly one backup named xexam-schema5-* was written first. Actual %r' % sorted(added5))
     rows_after, schema, cols = attempts_state()
-    ok(schema == '14' and all(k in cols for k in ('session_key', 'started_at', 'time_limit', 'ended')),
-       'J. meta.schema is 14 and the v0.9 and v1.1 attempts columns exist. Actual %r %r' % (schema, cols))
+    ok(schema == '15' and all(k in cols for k in ('session_key', 'started_at', 'time_limit', 'ended')),
+       'J. meta.schema is 15 and the v0.9 and v1.1 attempts columns exist. Actual %r %r' % (schema, cols))
     ok(rows_after == rows_before, 'J. every record is unchanged by the upgrade')
     with contextlib.closing(sqlite3.connect(gdb)) as c:
         tags = c.execute('SELECT COUNT(*), COUNT(session_key), COUNT(started_at), COUNT(time_limit), COUNT(ended) FROM attempts').fetchone()
     ok(tags[0] >= 1 and tags[1:] == (0, 0, 0, 0), 'J. session_key, started_at, time_limit and ended are NULL for the old records. Actual %r' % (tags,))
     ok(prog is not None and len(prog['history']) == 1, 'J. the records are still served')
     prog, log = run_once(g, 'j2.log')
-    ok('Upgraded the database' not in log and set(os.listdir(backups)) == before5 | added5 and attempts_state() == (rows_after, '14', cols),
+    ok('Upgraded the database' not in log and set(os.listdir(backups)) == before5 | added5 and attempts_state() == (rows_after, '15', cols),
        'J. the next start writes nothing: no upgrade line, no new backup, the same rows')
 
     # K: schema 7 -> 8. The J database is turned back into what v1.2 wrote, then upgraded
@@ -665,7 +670,7 @@ try:
         c.commit()
     before7 = set(os.listdir(backups))
     prog, log = run_once(g, 'k1.log')
-    ok('Upgraded the database to schema 14' in log, 'K. the schema-7 database is upgraded to schema 14')
+    ok('Upgraded the database to schema 15' in log, 'K. the schema-7 database is upgraded to schema 15')
     added7 = set(os.listdir(backups)) - before7
     ok(len(added7) == 1 and next(iter(added7)).startswith('xexam-schema7-'), 'K. exactly one backup named xexam-schema7-* was written first. Actual %r' % sorted(added7))
     with contextlib.closing(sqlite3.connect(os.path.join(backups, next(iter(added7))))) as c:
@@ -681,7 +686,7 @@ try:
         ok(c.execute('SELECT COUNT(*) FROM sessions WHERE started_at IS NULL').fetchone()[0] == 0, 'K. sessions.started_at is filled by the backfill')
         ok(c.execute('SELECT remember FROM sessions').fetchone()[0] == 1, 'K. an old session row reads remember = 1')
         mig = c.execute("SELECT actor, result, detail FROM activity_log WHERE action = 'system.migrate'").fetchall()
-        ok(len(mig) == 1 and mig[0][0] == 'system' and json.loads(mig[0][2]) == {'from': 7, 'to': 14}, 'K. the only log row is system.migrate from 7 to 14. Actual %r' % (mig,))
+        ok(len(mig) == 1 and mig[0][0] == 'system' and json.loads(mig[0][2]) == {'from': 7, 'to': 15}, 'K. the only log row is system.migrate from 7 to 15. Actual %r' % (mig,))
         ok(c.execute("SELECT COUNT(*) FROM system_settings WHERE key = 'users.signin_info' AND value <> '0'").fetchone()[0] == 0, 'K. the sign-in info switch is off after the upgrade')
         ok(c.execute("SELECT 1 FROM sqlite_master WHERE name = 'idx_attempts_session'").fetchone() is not None, 'K. the idempotent-save index exists')
     prog, log = run_once(g, 'k2.log')
@@ -712,7 +717,7 @@ try:
         ok(st == 200 and 'user' in j, 'K. a v1.2-style session row (no started_at) is still signed in on v1.3. Actual %d %r' % (st, j))
     run_once(g, 'k3.log', check=old_row_works)
 
-    # M: schema 8 -> 14 (v1.4 + v1.6 + v2.0 + v2.6 + v3.1 + v3.7). The K database is turned back into what v1.3 wrote, then upgraded
+    # M: schema 8 -> 15 (v1.4 + v1.6 + v2.0 + v2.6 + v3.1 + v3.7 + v3.8). The K database is turned back into what v1.3 wrote, then upgraded
     with contextlib.closing(sqlite3.connect(gdb)) as c:
         strip_v13(c)
         for col in V10_USER_COLS + V9_USER_COLS:
@@ -722,20 +727,20 @@ try:
         c.commit()
     before8 = set(os.listdir(backups))
     prog, log = run_once(g, 'm1.log')
-    ok('Upgraded the database to schema 14' in log, 'M. the schema-8 database is upgraded to schema 14')
+    ok('Upgraded the database to schema 15' in log, 'M. the schema-8 database is upgraded to schema 15')
     added8 = set(os.listdir(backups)) - before8
     ok(len(added8) == 1 and next(iter(added8)).startswith('xexam-schema8-'), 'M. exactly one backup named xexam-schema8-* was written first. Actual %r' % sorted(added8))
     with contextlib.closing(sqlite3.connect(gdb)) as c:
         ucols = [r[1] for r in c.execute('PRAGMA table_info(users)')]
         ok(all(k in ucols for k in V9_USER_COLS + V10_USER_COLS), 'M. the v1.4 and v1.6 columns exist. Actual %r' % ucols)
-        ok(c.execute("SELECT value FROM meta WHERE key = 'schema'").fetchone()[0] == '14', 'M. meta.schema is 14')
+        ok(c.execute("SELECT value FROM meta WHERE key = 'schema'").fetchone()[0] == '15', 'M. meta.schema is 15')
         mig = c.execute("SELECT detail FROM activity_log WHERE action = 'system.migrate'").fetchall()
-        ok(len(mig) == 1 and json.loads(mig[0][0]) == {'from': 8, 'to': 14}, 'M. the only log row is system.migrate from 8 to 14. Actual %r' % (mig,))
+        ok(len(mig) == 1 and json.loads(mig[0][0]) == {'from': 8, 'to': 15}, 'M. the only log row is system.migrate from 8 to 15. Actual %r' % (mig,))
         ok(c.execute('SELECT COUNT(*) FROM users WHERE last_active_ip IS NOT NULL OR last_active_city IS NOT NULL').fetchone()[0] == 0, 'M. nothing is backfilled')
     prog, log = run_once(g, 'm2.log')
     ok('Upgraded the database' not in log and set(os.listdir(backups)) == before8 | added8, 'M. the next start writes no upgrade line and no new backup')
 
-    # N: schema 9 -> 14 (v1.6 + v2.0 + v2.6 + v3.1 + v3.7). The M database is turned back into what v1.4 / v1.5 wrote, then upgraded
+    # N: schema 9 -> 15 (v1.6 + v2.0 + v2.6 + v3.1 + v3.7 + v3.8). The M database is turned back into what v1.4 / v1.5 wrote, then upgraded
     with contextlib.closing(sqlite3.connect(gdb)) as c:
         strip_v13(c)
         for col in V10_USER_COLS:
@@ -745,13 +750,13 @@ try:
         c.commit()
     before9 = set(os.listdir(backups))
     prog, log = run_once(g, 'n1.log')
-    ok('Upgraded the database to schema 14' in log, 'N. the schema-9 database is upgraded to schema 14')
+    ok('Upgraded the database to schema 15' in log, 'N. the schema-9 database is upgraded to schema 15')
     added9 = set(os.listdir(backups)) - before9
     ok(len(added9) == 1 and next(iter(added9)).startswith('xexam-schema9-'), 'N. exactly one backup named xexam-schema9-* was written first. Actual %r' % sorted(added9))
     with contextlib.closing(sqlite3.connect(gdb)) as c:
         ucols = [r[1] for r in c.execute('PRAGMA table_info(users)')]
         ok(all(k in ucols for k in V10_USER_COLS), 'N. the v1.6 column exists. Actual %r' % ucols)
-        ok(c.execute("SELECT value FROM meta WHERE key = 'schema'").fetchone()[0] == '14', 'N. meta.schema is 14')
+        ok(c.execute("SELECT value FROM meta WHERE key = 'schema'").fetchone()[0] == '15', 'N. meta.schema is 15')
         # v2.6: the display name column and its unique case-insensitive index exist; users that were there before have no name yet
         ok('display_name' in [r[1] for r in c.execute('PRAGMA table_info(users)')]
            and c.execute("SELECT 1 FROM sqlite_master WHERE name = 'idx_users_display_name'").fetchone() is not None,
@@ -760,17 +765,17 @@ try:
            'N. no user besides the administrator (who chose a name at sign-in) has a display name')
         ok(c.execute('SELECT COUNT(*) FROM users WHERE can_download_banks <> 0').fetchone()[0] == 0, 'N. no user may download banks after the upgrade')
         mig = c.execute("SELECT detail FROM activity_log WHERE action = 'system.migrate'").fetchall()
-        ok(len(mig) == 1 and json.loads(mig[0][0]) == {'from': 9, 'to': 14}, 'N. the only log row is system.migrate from 9 to 14. Actual %r' % (mig,))
+        ok(len(mig) == 1 and json.loads(mig[0][0]) == {'from': 9, 'to': 15}, 'N. the only log row is system.migrate from 9 to 15. Actual %r' % (mig,))
     prog, log = run_once(g, 'n2.log')
     ok('Upgraded the database' not in log and set(os.listdir(backups)) == before9 | added9, 'N. the next start writes no upgrade line and no new backup')
 
-    # O: v2.0 clean-up (schema 11), reported as schema 14 since v3.7. A schema-3 file with planted orphans and the legacy tables, upgraded by the real binary
+    # O: v2.0 clean-up (schema 11), reported as schema 15 since v3.8. A schema-3 file with planted orphans and the legacy tables, upgraded by the real binary
     o = os.path.join(root, 'o')
     os.makedirs(o)
     odb, obackups = os.path.join(o, 'xexam.db'), os.path.join(o, 'backups')
     write_orphan_database(odb, admin_hash)
     prog, log = run_once(o, 'o1.log')
-    ok('Upgraded the database to schema 14' in log, 'O. the schema-3 file with orphans is upgraded to schema 14 (the upgrade is not stopped by them)')
+    ok('Upgraded the database to schema 15' in log, 'O. the schema-3 file with orphans is upgraded to schema 15 (the upgrade is not stopped by them)')
     names = [n for n in os.listdir(obackups) if n.startswith('xexam-schema')]
     ok(len(names) == 1 and re.fullmatch(r'xexam-schema3-\d{8}-\d{6}\.db', names[0]) is not None,
        'O. exactly one backup named xexam-schema3-<date-time>.db was written first. Actual %r' % names)
@@ -804,9 +809,9 @@ try:
            'O. no import row is deleted: the one of the missing bank is attached to the legacy bank (1)')
         mig = c.execute("SELECT detail FROM activity_log WHERE action = 'system.migrate'").fetchall()
         detail = json.loads(mig[0][0]) if len(mig) == 1 else {}
-        ok(len(mig) == 1 and detail.get('from') == 3 and detail.get('to') == 14 and detail.get('orphansRemoved', 0) >= 5
+        ok(len(mig) == 1 and detail.get('from') == 3 and detail.get('to') == 15 and detail.get('orphansRemoved', 0) >= 5
            and set(detail) <= {'from', 'to', 'orphansRemoved'},
-           'O. the only system.migrate row says from 3 to 14 with orphansRemoved >= 5. Actual %r' % (mig,))
+           'O. the only system.migrate row says from 3 to 15 with orphansRemoved >= 5. Actual %r' % (mig,))
     with contextlib.closing(sqlite3.connect(os.path.join(obackups, names[0]))) as c:
         held = {t: c.execute('SELECT COUNT(*) FROM %s' % t).fetchone()[0]
                 for t in ('stats', 'settings', 'attempts', 'attempt_items', 'sessions', 'user_stats', 'user_settings', 'questions', 'imports')}
@@ -828,7 +833,7 @@ try:
         c.execute("UPDATE meta SET value = '10' WHERE key = 'schema'")
         c.commit()
     prog, log = run_once(o2, 'p2.log')
-    ok('Upgraded the database to schema 14' in log, 'O. the schema-10 file with an orphan owner is upgraded to schema 14')
+    ok('Upgraded the database to schema 15' in log, 'O. the schema-10 file with an orphan owner is upgraded to schema 15')
     names2 = [n for n in os.listdir(o2backups) if n.startswith('xexam-schema')] if os.path.isdir(o2backups) else []
     ok(len(names2) == 1 and names2[0].startswith('xexam-schema10-'), 'O. one backup named xexam-schema10-* was written first. Actual %r' % names2)
     removed = {}
@@ -854,7 +859,7 @@ try:
     ok('stats' not in table_names(odb), 'O. an empty stats table created by hand is dropped again on the next start')
     ok('Upgraded the database' not in log and set(os.listdir(obackups)) == before_o and 'Warning: the legacy table' not in log,
        'O. that start writes no backup and no upgrade line, and warns about nothing')
-    ok(snapshot(odb) == snap, 'O. sqlite_master and the rows of every data table are identical to before (schema stays 14)')
+    ok(snapshot(odb) == snap, 'O. sqlite_master and the rows of every data table are identical to before (schema stays 15)')
     # a stats table that holds a row is kept (it may be something to look at), with a warning
     with contextlib.closing(sqlite3.connect(odb)) as c:
         c.execute(LEGACY_STATS_DDL)
@@ -866,6 +871,56 @@ try:
     with contextlib.closing(sqlite3.connect(odb)) as c:
         ok(c.execute('SELECT COUNT(*) FROM stats').fetchone()[0] == 1, 'O. the row of the kept stats table is still there')
     ok(set(os.listdir(obackups)) == before_o and snapshot(odb) == snap, 'O. keeping it writes no backup and changes nothing else')
+
+    # P: schema 14 -> 15 (v3.8). A new database is turned back into what v3.7 wrote, with the marker of an unfinished practice
+    p15 = os.path.join(root, 'p')
+    os.makedirs(p15)
+    run_once(p15, 'p15a.log')
+    pdb, pbackups = os.path.join(p15, 'xexam.db'), os.path.join(p15, 'backups')
+    skey, v15_cols = '0123456789abcdef' * 2, ('rev', 'state', 'ended', 'ended_at')
+    v15_added = ('idx_saved_sessions_open', 'idx_user_stats_totals', 'idx_activity_placeless', 'idx_activity_anon', 'idx_activity_fail')
+    with contextlib.closing(sqlite3.connect(pdb)) as c:
+        for idx in v15_added + ('idx_questions_bank',):
+            c.execute('DROP INDEX %s' % idx)
+        c.execute('CREATE INDEX idx_questions_bank ON questions(bank_id, active)')
+        for col in reversed(v15_cols):
+            c.execute('ALTER TABLE saved_sessions DROP COLUMN %s' % col)
+        dev, now = c.execute('SELECT id FROM devices WHERE user_id = 1').fetchone()[0], int(time.time())
+        c.execute("INSERT INTO saved_sessions(user_id, session_key, device_id, kind, answered, total, started_at, saved_at, remind_at) "
+                  "VALUES (1, ?, ?, 'practice', 3, 10, ?, ?, ?)", (skey, dev, now - 600, now, now + 10800))
+        c.execute("UPDATE meta SET value = '14' WHERE key = 'schema'")
+        c.commit()
+
+    def send_state(cookie):
+        st, _, j = api('GET', '/api/study/saved', cookie=cookie)
+        ok(st == 200 and j == {'stamp': '', 'sessions': []}, 'P. the marker of a v3.7 page is not listed. Actual %d %r' % (st, j))
+        state = {'v': 1, 'ids': ['h1', 'h2'], 'answers': {'h1': ['A']}, 'flags': [], 'idx': 1, 'elapsed': 30, 'mode': 'all', 'sheets': ['Garden'],
+                 'kind': 'practice', 'checked': [], 'key': skey, 'startedAt': now - 600}
+        st, _, j = api('POST', '/api/study/saved', {'key': skey, 'kind': 'practice', 'answered': 1, 'total': 2, 'startedAt': now - 600,
+                                                    'timeLeft': None, 'base': 0, 'state': state}, cookie)
+        ok(st == 200 and j.get('ok') is True and j.get('rev') == 1, 'P. the page sends its state: revision 1. Actual %d %r' % (st, j))
+    prog, log = run_once(p15, 'p15b.log', check=send_state)
+    said = log.find('Upgrading the database from schema 14 to 15')
+    ok(0 <= said < log.find('Upgraded the database to schema 15'), 'P. the schema-14 database is upgraded to schema 15; the log says so before the copy starts')
+    names = [n for n in os.listdir(pbackups) if n.startswith('xexam-schema')] if os.path.isdir(pbackups) else []
+    ok(len(names) == 1 and names[0].startswith('xexam-schema14-'), 'P. exactly one backup named xexam-schema14-* was written first. Actual %r' % names)
+    with contextlib.closing(sqlite3.connect(os.path.join(pbackups, names[0]))) as c:
+        ok(c.execute('SELECT answered, total FROM saved_sessions').fetchall() == [(3, 10)]
+           and 'state' not in [r[1] for r in c.execute('PRAGMA table_info(saved_sessions)')], 'P. the backup holds the marker as v3.7 wrote it')
+    with contextlib.closing(sqlite3.connect(pdb)) as c:
+        cols = [r[1] for r in c.execute('PRAGMA table_info(saved_sessions)')]
+        indexes = dict(c.execute("SELECT name, sql FROM sqlite_master WHERE type = 'index'"))
+        ok(tuple(cols[-4:]) == v15_cols and all(i in indexes for i in v15_added) and 'seq' in indexes['idx_questions_bank'],
+           'P. the four v3.8 columns and the six indexes exist, idx_questions_bank with seq. Actual %r %r' % (cols, sorted(indexes)))
+        mig = c.execute("SELECT detail FROM activity_log WHERE action = 'system.migrate'").fetchall()
+        ok(len(mig) == 1 and json.loads(mig[0][0]) == {'from': 14, 'to': 15}, 'P. the only log row is system.migrate from 14 to 15. Actual %r' % (mig,))
+
+    def still_there(cookie):
+        st, _, j = api('GET', '/api/study/saved', cookie=cookie)
+        ok(st == 200 and [x['key'] for x in j['sessions']] == [skey] and j['sessions'][0]['state']['answers'] == {'h1': ['A']}
+           and j['sessions'][0]['here'] is False, 'P. after the next start another browser of the account gets the session. Actual %d %r' % (st, j))
+    prog, log = run_once(p15, 'p15c.log', check=still_there)
+    ok('Upgraded the database' not in log and [n for n in os.listdir(pbackups) if n.startswith('xexam-schema')] == names, 'P. the next start writes no upgrade line and no new backup')
 
     # L: the sign-in info matrix on a fresh database
     l = os.path.join(root, 'l')

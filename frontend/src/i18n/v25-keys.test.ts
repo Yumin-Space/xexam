@@ -50,7 +50,7 @@ test('binding texts', () => {
   assert.equal(t('dash.wrong.meta'), '你的错题 · 前 5');
   assert.equal(t('dash.wrong.hint'), '点一下曲线上的点，看看是哪道题');
   assert.equal(t('dash.wrong.empty'), '还没有错题，继续保持！');
-  assert.equal(t('dash.ai.err.daily'), '今天的 AI 学习评估次数已用完，明天再来吧。');
+  assert.equal(t('dash.ai.err.daily'), '今天的评估次数已用完，明天再来吧。');
   assert.equal(t('dash.ai.generate'), '生成评估');
   assert.equal(t('dash.ai.update'), '更新评估');
   setUiLang('en');

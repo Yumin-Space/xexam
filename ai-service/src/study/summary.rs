@@ -2,7 +2,7 @@
 use crate::limits::SUMMARY_PROMPT_CHARS;
 use crate::prompt::Lang;
 use crate::study::language_line;
-use crate::study::model::{Solution, StudyQuestion, UserEntry};
+use crate::study::model::{KeyAnswer, QKind, Solution, StudyQuestion, UserEntry};
 use crate::study::render::{clip, esc, format_key, format_user, question_body};
 
 /// Practice session or exam.
@@ -130,14 +130,99 @@ fn item_content(it: &SummaryItem) -> String {
     s
 }
 
+/// Characters of one option text and of one answer line in a shortened item.
+const SHORT_OPTION: usize = 120;
+const SHORT_ANSWER: usize = 300;
+
+/// A single line of at most `max` characters.
+fn short(text: &str, max: usize) -> String {
+    clip(&text.split_whitespace().collect::<Vec<_>>().join(" "), max)
+}
+
+/// An answer line of a shortened item: `C (the option text)`. The text is there because the options may be cut.
+fn short_answer(q: &StudyQuestion, letters: &str) -> String {
+    if q.kind == QKind::Hotspot {
+        return short(letters, SHORT_ANSWER);
+    }
+    let named: Vec<String> = letters
+        .split(", ")
+        .map(|l| match q.options.iter().find(|o| o.key == l) {
+            Some(o) => format!("{l} ({})", short(&esc(&o.text), SHORT_OPTION)),
+            None => l.to_string(),
+        })
+        .collect();
+    clip(&named.join(", "), SHORT_ANSWER)
+}
+
+/// An item within `max` characters: both answers with their text, then the start of the question, the bank's
+/// explanation and the options the answers did not name.
+fn short_content(it: &SummaryItem, max: usize) -> String {
+    let q = &it.question;
+    let user = format_user(q, &it.answer);
+    let mut s = clip(
+        &format!(
+            "User's answer: {}\nCorrect answer: {}\n",
+            short_answer(q, &user),
+            short_answer(q, &format_key(q, &it.solution))
+        ),
+        max,
+    );
+    let left = |s: &str| max.saturating_sub(s.chars().count());
+    let room = left(&s);
+    let explanation = &it.solution.explanation;
+    let rest: Vec<String> = if q.kind == QKind::Hotspot {
+        q.items
+            .iter()
+            .enumerate()
+            .map(|(i, x)| format!("{}. {}", i + 1, short(&esc(&x.text), SHORT_OPTION)))
+            .collect()
+    } else {
+        let key: &[String] = match &it.solution.answer {
+            KeyAnswer::Letters(l) => l,
+            KeyAnswer::Indexes(_) => &[],
+        };
+        q.options
+            .iter()
+            .filter(|o| !key.contains(&o.key) && !user.split(", ").any(|l| l == o.key))
+            .map(|o| format!("{}. {}", o.key, short(&esc(&o.text), SHORT_OPTION)))
+            .collect()
+    };
+    let rest = rest.join("\n");
+    // The question gets 45 % of the room, and what the other two leave over
+    let others = explanation.chars().count() + rest.chars().count() + 40;
+    let stem_room = (room * 45 / 100).max(room.saturating_sub(others));
+    s.push_str(&clip(&esc(&q.stem), stem_room));
+    for (head, text) in [("\nBank explanation: ", esc(explanation)), ("\n", rest)] {
+        let room = left(&s).saturating_sub(head.len());
+        if !text.is_empty() && room > 1 {
+            s.push_str(head);
+            s.push_str(&clip(&text, room));
+        }
+    }
+    s
+}
+
+/// How many characters each item may keep within `budget`: the small ones keep everything, what they leave over goes to
+/// the larger ones.
+fn fair_shares(sizes: &[usize], budget: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..sizes.len()).collect();
+    order.sort_by_key(|&i| sizes[i]);
+    let mut left = budget;
+    let mut out = vec![0; sizes.len()];
+    for (pos, &i) in order.iter().enumerate() {
+        out[i] = sizes[i].min(left / (sizes.len() - pos));
+        left -= out[i];
+    }
+    out
+}
+
 fn wrap(it: &SummaryItem, content: &str) -> String {
     format!("<item number=\"{}\">\n{}\n</item>", it.seq + 1, content)
 }
 
 /// `(system, user)` for the summary of a record. `items` are in `seq` order; `sample.used` should be `items.len()`.
 ///
-/// When the rendered items exceed [`SUMMARY_PROMPT_CHARS`], each item's content is cut to
-/// `floor(SUMMARY_PROMPT_CHARS / n)` characters; the two answer lines come first, so they survive the cut.
+/// See [`summary_prompt_with`]; the budget is [`SUMMARY_PROMPT_CHARS`].
 pub fn summary_prompt(
     record: &RecordInfo,
     items: &[SummaryItem],
@@ -147,8 +232,9 @@ pub fn summary_prompt(
     summary_prompt_with(record, items, sample, lang, SUMMARY_PROMPT_CHARS)
 }
 
-/// [`summary_prompt`] with the prompt budget of the current limits (`Limits::summary_prompt_chars`, 750 characters per
-/// allowed item): above it every item's content is cut to `floor(budget / n)` characters.
+/// [`summary_prompt`] with the prompt budget of the current limits (`Limits::summary_prompt_chars`, 1000 characters per
+/// allowed item). When the items exceed it, every item gets a fair share: a small one stays whole, a larger one is
+/// shortened so that both answers keep their text (`short_content`).
 pub fn summary_prompt_with(
     record: &RecordInfo,
     items: &[SummaryItem],
@@ -178,19 +264,21 @@ pub fn summary_prompt_with(
         .replace("{GONE}", gone)
         .replace("{LANG_LINE}", &language_line(lang));
 
-    let contents: Vec<String> = items.iter().map(item_content).collect();
-    let rendered: Vec<String> = items
-        .iter()
-        .zip(&contents)
-        .map(|(it, c)| wrap(it, c))
-        .collect();
-    let total: usize = rendered.iter().map(|r| r.chars().count() + 2).sum();
-    let user = if total > budget && !items.is_empty() {
-        let each = budget / items.len();
+    let rendered: Vec<String> = items.iter().map(|it| wrap(it, &item_content(it))).collect();
+    // Two characters for the blank line between items
+    let sizes: Vec<usize> = rendered.iter().map(|r| r.chars().count() + 2).collect();
+    let user = if sizes.iter().sum::<usize>() > budget {
         items
             .iter()
-            .zip(&contents)
-            .map(|(it, c)| wrap(it, &clip(c, each)))
+            .zip(rendered)
+            .zip(sizes.iter().zip(fair_shares(&sizes, budget)))
+            .map(|((it, whole), (size, share))| {
+                if share >= *size {
+                    return whole;
+                }
+                let frame = wrap(it, "").chars().count() + 2;
+                wrap(it, &short_content(it, share.saturating_sub(frame)))
+            })
             .collect::<Vec<_>>()
             .join("\n\n")
     } else {

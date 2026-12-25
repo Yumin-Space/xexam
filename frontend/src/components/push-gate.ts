@@ -8,7 +8,7 @@ import { errorText } from '../i18n/errors.ts';
 import { t } from '../i18n/index.ts';
 import { render, signOut } from '../state/actions.ts';
 import { updateSettings } from '../state/preferences.ts';
-import { enablePush, markGateChoice, pushView } from '../state/push.ts';
+import { enablePush, markGateChoice, pushGateNow, pushView } from '../state/push.ts';
 import { h } from '../utils/dom.ts';
 import { toast } from '../utils/toast.ts';
 import { brand } from './common.ts';
@@ -50,6 +50,11 @@ export function pushGateView(kind: Exclude<PushGate, 'none'>): HTMLElement {
         render();
       }, (e: unknown) => {
         problem = t('guide.notify.failed', { reason: errorText(e) });
+        // This device cannot get notifications at all: the app opens, and this says why there will be none
+        if (pushGateNow() === 'none') {
+          toast(problem, 6000);
+          problem = null;
+        }
         render();
       });
     },

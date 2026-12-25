@@ -54,7 +54,7 @@
 .ais-row2, .ais-keys { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px; align-items: start; }
 .ais-select { width: 100%; min-height: 38px; padding: 6px 10px; font-size: 15px; }
 .ais-remove { display: inline-flex; align-items: center; gap: 6px; justify-self: start; font-size: 13px; color: var(--ink2); cursor: pointer; }
-.ais-remove input { margin: 0; accent-color: var(--danger); }
+.ais-remove input { margin: 0; --ck: var(--danger); }
 .ais-warn { font-size: 12.5px; font-weight: 600; line-height: 1.5; color: var(--warn); }
 .ais-ferr { font-size: 13px; line-height: 1.5; color: var(--danger); }
 .ais-note { font-size: 13px; line-height: 1.55; color: var(--ink3); }
@@ -89,7 +89,6 @@
 @media (hover: hover) { .ais-combo-o:hover { background: var(--hover); } }
 .ais-combo-none { padding: 6px 10px; font-size: 13.5px; color: var(--ink3); }
 .ais-sec > .ais-note { margin-top: 8px; }
-.ais-note + .ais-slots { margin-top: 12px; }
 .ais-enable { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line-soft); }
 .ais-enable-l { font-size: 15px; font-weight: 600; }
 
@@ -121,7 +120,8 @@
 .panel .ais-sechead h2 { margin: 0; }
 .ais-period-pick { display: flex; align-items: center; gap: 8px; }
 .ais-period-pick .ais-select { width: auto; }
-.ais-totals { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 0 0 8px; }
+.ais-totals { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin: 0 0 8px; }
+@media (max-width: 900px) { .ais-totals { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .ais-total { padding: 8px 12px; border-radius: 8px; background: var(--fill); }
 .ais-total dt { font-size: 12px; color: var(--ink3); }
 .ais-total dd { margin: 0; font-size: 20px; font-weight: 700; line-height: 1.3; white-space: nowrap; }
@@ -159,6 +159,14 @@ dialog.dlg-viewer[open] { display: flex; flex-direction: column; gap: 12px; }
 .vw-chat { min-width: 0; }
 .dlg-viewer .vw-pick { margin: 6px 0 0; }
 .btn.vw-back { display: none; margin-bottom: 8px; padding-inline: 6px 10px; }
+/* Two panes: the list and the chat scroll on their own, so the chosen chat stays in sight (one pane: .vw-body scrolls) */
+@media (min-width: 720px) {
+  .vw-body.vw-two { display: flex; overflow: hidden; }
+  .vw-two .vw-panes { flex: 1; min-width: 0; min-height: 0; grid-template-rows: minmax(0, 1fr); align-items: stretch; }
+  .vw-two :is(.vw-list, .vw-chat) { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+}
+/* The name of the user above a question: a long address is cut, the time keeps its width */
+.dlg-viewer .vw-who { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vw-mems li { display: flex; align-items: flex-start; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line-soft); font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
 .vw-mems li:first-child { border-top: 0; }
 .dlg-viewer .ai-msgs p { margin-bottom: 0; color: var(--ink); }
@@ -180,7 +188,6 @@ dialog.dlg-viewer[open] { display: flex; flex-direction: column; gap: 12px; }
 }
 @media (max-width: 720px) {
   .ais-row2, .ais-keys { grid-template-columns: minmax(0, 1fr); }
-  .ais-totals { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (max-width: 400px) {
   /* big exact figures (11,175,340) stay on one line: two columns, a smaller figure */
@@ -198,7 +205,8 @@ dialog.dlg-viewer[open] { display: flex; flex-direction: column; gap: 12px; }
    ever needs more room, never the page */
 .ais-tabs { display: flex; width: fit-content; max-width: 100%; margin: 0 0 16px; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
 .ais-tabs::-webkit-scrollbar { display: none; }
-.ais-tabs button { flex: 0 1 auto; display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; min-height: var(--tab-h, 40px); padding-inline: 14px; font-size: 13.5px; }
+/* flex-shrink 0: a button never gets narrower than its label, so the row really overflows and fitTabs (index.ts) sees it */
+.ais-tabs button { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; min-height: var(--tab-h, 40px); padding-inline: 14px; font-size: 13.5px; }
 .ais-tabs button:focus-visible { outline-offset: -2px; }
 .ais-tab-ic { width: 16px; height: 16px; flex: none; }
 .ais-tl-short { display: none; }
@@ -308,7 +316,7 @@ td.ais-usum { display: none; }
   .ais-tl-short { display: inline; }
   .ais-tl-full { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
   .ais-tabs { width: 100%; }
-  .ais-tabs button { flex: 1 1 auto; min-width: 44px; min-height: var(--tab-h, 44px); gap: 4px; padding-inline: 6px; }
+  .ais-tabs button { flex: 1 0 auto; min-width: 44px; min-height: var(--tab-h, 44px); gap: 4px; padding-inline: 6px; }
   .ais-caps { gap: 8px; }
   .ais-cap { flex: 1 1 0; }
   .ais-cap .ais-num { width: 100%; }
@@ -351,7 +359,8 @@ td.ais-usum { display: none; }
 
 /* ---------- v1.1 (FP-4): the feature boxes of an AI+ user ---------- */
 .ais-featrow > td { padding: 0 8px 10px; border-top: 0; white-space: normal; }
-.ais-users tr:has(+ .ais-featrow) > * { border-bottom: 0; }
+/* th and td by name: "> *" behind :has() made the browser restyle the whole page on every element added anywhere in the app */
+.ais-users tr:has(+ .ais-featrow) > :where(th, td) { border-bottom: 0; }
 .ais-feats { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; font-size: 13px; }
 .ais-feat-t { flex: none; font-size: 12.5px; font-weight: 600; color: var(--ink3); }
 .ais-fg { display: flex; flex-wrap: wrap; /* v2.6: four boxes in the first group may wrap on a 320 px phone */ align-items: center; gap: 0 10px; min-width: 0; }
@@ -363,13 +372,14 @@ td.ais-usum { display: none; }
 .ais-fl:has(input:disabled) { cursor: default; color: var(--ink3); }
 .ais-fl.idle { color: var(--ink3); }
 .ais-free-note { margin-bottom: 10px; }
-.ais-fbox { margin: 0; accent-color: var(--primary); }
+.ais-fbox { margin: 0; }
 .ais-fbox:focus-visible { outline: 2px solid var(--print); outline-offset: 2px; }
 .ais-feat-err { flex-basis: 100%; margin: 0; }
 .ais-feat-saved:empty { display: none; }
 @media (pointer: coarse) { .ais-fl { min-height: 44px; } }
 @media (max-width: 900px) {
-  .ais-users tr.ais-featrow { display: block; padding: 0 12px 10px; margin-top: -6px; }
+  /* the boxes belong to the user above: no line between them */
+  .ais-users tbody tr.ais-featrow { display: block; padding: 0 12px 10px; border-top: 0; }
   .ais-users tr.ais-featrow > td { display: block; padding: 0; }
 }
 @media (max-width: 400px) { .ais-fg { gap: 0 6px; } .ais-fl { gap: 3px; font-size: 12.5px; } }
@@ -383,7 +393,10 @@ td.ais-usum { display: none; }
 .ais-subcard + .ais-subcard { padding-top: 12px; border-top: 1px solid var(--line-soft); }
 .ais-subh { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
 .ais-genrow { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 14px 16px; align-items: start; margin-bottom: 10px; }
+.ais-genrow > .ais-checkrow { margin: 0; }
 .ais-genfld .ais-num { width: 6.5em; max-width: 100%; }
+/* Fields of a group that stand below each other: the same gap as in the grids, so a hint never touches the next label */
+.ais-subgroup > :is(.ais-genfld, .ais-genrow, .ais-checkrow) + :is(.ais-genfld, .ais-note) { margin-top: 14px; }
 .ais-check { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; align-self: center; }
 .ais-comp { margin-bottom: 14px; }
 .ais-comp-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin-bottom: 6px; }
@@ -561,18 +574,18 @@ td.ais-usum { display: none; }
 .ais-conn-http, .ais-slot-n.ais-warn { color: var(--warn); }
 
 /* The six model rows */
-.ais-slots { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.ais-slots { display: grid; gap: 12px; margin: 12px 0 0; padding: 0; list-style: none; }
 .ais-slot { display: grid; grid-template-columns: minmax(120px, 190px) minmax(0, 1fr); align-items: center; gap: 4px 12px; min-width: 0; }
 .ais-slot-l { font-size: 14px; font-weight: 600; }
 /* v1.9: the row label and its feature switch (the default row has none) */
 .ais-slot-h { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
 .ais-slot.off .ais-slot-pick, .ais-slot.off .ais-effort { opacity: .55; }
 /* v1.6 thinking strength: the buttons, the muted model default and the level list, wrapping on narrow screens */
-.ais-effort { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.ais-effort { display: flex; align-items: center; gap: 8px; min-width: 0; }
 /* The family mark of a row: not a button */
 .ais-fam { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; min-height: 24px; color: var(--ink2); }
 .ais-pi { flex: none; width: 16px; height: 16px; }
-.ais-effort-level { margin-left: auto; width: auto; min-width: 110px; max-width: 100%; }
+.ais-effort-level { margin-left: auto; width: auto; min-width: 110px; max-width: 100%; text-overflow: ellipsis; }
 .ais-effort-level:disabled { color: var(--ink3); background: var(--fill); }
 .ais-slot-pick { grid-column: 2; }
 /* Two pickers in one row: the connection (about 35%) and that connection's models (about 65%) */
@@ -594,13 +607,43 @@ td.ais-usum { display: none; }
   .ais-slot { grid-template-columns: minmax(0, 1fr); }
   .ais-slot > :not(.ais-slot-h):not(.ais-slot-pick) { grid-column: 1; }
   .ais-slot-pick { grid-column: 1; }
-  .ais-effort-level { margin-left: 0; flex: 0 1 auto; }
+  /* the family mark and the list share one line (the closed list cuts a long text, the open one shows it) */
+  .ais-effort-level { margin-left: 0; flex: 1 1 0; min-width: 0; }
   /* Phones: the model list is as wide as both pickers (model names are long) */
   .ais-slot-pick { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
   .ais-slot-pick .ais-combo { position: static; }
 }
 /* Up to 520 px the two pickers stack (side by side the connection name and the muted default model would be cut) */
-@media (max-width: 520px) { .ais-slot-pick { grid-template-columns: minmax(0, 1fr); gap: 6px; } }
+@media (max-width: 520px) {
+  .ais-slot-pick { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  /* "Follow the default model" says it all: the greyed field with the default's name is left out */
+  .ais-slot.follows .ais-combo { display: none; }
+}
+/* Up to 900 px the strength line stays above the pickers */
+.ais-slot-pick { order: 1; }
+.ais-slot > :is(p, .ais-manual-row) { order: 2; }
+.ais-slots-head { display: none; }
+/* v3.8, wide screens: one line per row (name and switch, family mark, connection, model, strength) under the column names */
+@media (min-width: 901px) {
+  .ais-slot, .ais-slots-head { display: grid; grid-template-columns: 178px 24px minmax(0, 194px) minmax(0, 1fr) 190px; gap: 4px 8px; }
+  .ais-slot-pick, .ais-effort { display: contents; }
+  .ais-slot > .ais-slot-h, .ais-slot .ais-fam, .ais-slot .ais-slot-conn, .ais-slot .ais-combo, .ais-slot .ais-effort-level { grid-row: 1; }
+  .ais-slot .ais-fam { grid-column: 2; }
+  .ais-slot .ais-slot-conn { grid-column: 3; }
+  .ais-slot .ais-combo { grid-column: 4; }
+  .ais-slot .ais-effort-level { grid-column: 5; width: 100%; min-width: 0; margin: 0; }
+  /* the message lines and the typed model name: below the pickers, not in the narrow column of the family mark */
+  .ais-slot > :not(.ais-slot-h):not(.ais-slot-pick) { grid-column: 3 / -1; }
+  .ais-slot :is(.ais-select, .ais-model) { font-size: 14px; }
+  .ais-slot .ais-select { padding-inline: 6px 2px; }
+  .ais-slot .ais-model { text-overflow: ellipsis; }
+  .ais-slot.off :is(.ais-fam, .ais-slot-conn, .ais-combo, .ais-effort-level) { opacity: .55; }
+  .ais-slots { gap: 8px; }
+  .ais-slots-head { margin: 12px 0 4px; font-size: 12.5px; font-weight: 600; color: var(--ink3); }
+  .ais-slots-head > :first-child { grid-column: 3; }
+  .ais-slots-head > span { padding-left: 2px; }
+  .ais-slots-head + .ais-slots { margin-top: 0; }
+}
 
 /* v1.9: the connection list is two collapsible groups (enabled / not enabled) */
 .ais-cgroup + .ais-cgroup { margin-top: 8px; }

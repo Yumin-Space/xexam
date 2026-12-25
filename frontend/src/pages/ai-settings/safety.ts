@@ -1,14 +1,15 @@
 // AI settings page, Safety tab (v1.9): seven sub-tabs, one limits group each: Limits (per-user caps, administrators exempt, the
 // site-wide daily budget, the one answer length), Chat, Hints and analysis (shared reuse, days, clear), Summary, AI generation,
 // AI import and Server (calls and jobs at once, the provider rate limit, then the chat retention). The sub-tab is in the URL
-// (`&sub=`); without one the last sub-tab of this browser session is shown. One Save sends every changed limit of the whole form
-// (all seven sub-tabs share it); Reset fills the defaults of the shown sub-tab only. The field helpers here are shared with the
+// (`&sub=`); without one the last sub-tab of this browser session is shown. One Save sends every changed limit of all the
+// sub-tabs (never the AI banks tab's, which has its own Save); Reset fills the defaults of the shown sub-tab only. The field helpers here are shared with the
 // AI banks tab (gen.ts).
 import { clearAiData, fetchLimits, saveLimits, saveRetention as saveRetentionApi } from '../../api/ai-admin.ts';
 import { ApiError } from '../../api/client.ts';
 import { infoTip } from '../../components/tooltip.ts';
 import {
-  CAP_KEYS, DEFAULT_LIMITS, genCallLive, hashOfSafety, limitIssue, limitsFormOf, limitsUpdate, LIMIT_KEYS, paceEffective, rangeOf,
+  AS_KEYS, BANK_KEYS, CAP_KEYS, DEFAULT_LIMITS, genCallLive, genCallsShort, hashOfSafety, limitIssue, limitsFormOf, limitsUpdate, LIMIT_KEYS,
+  mergeLimitsForm, paceEffective, rangeOf,
   retentionOf, SAFETY_SUBS, SUB_KEYS, subOfHash, subOfKey, type LimitKey, type LimitRanges, type LimitValues, type SafetySub,
 } from '../../domain/ai-settings.ts';
 import { aiCodeText, errorText } from '../../i18n/errors.ts';
@@ -154,8 +155,10 @@ function retentionSection(): HTMLElement {
 
 export async function loadLimits(): Promise<void> {
   try {
-    A.limits = await fetchLimits();
-    A.limitsForm = limitsFormOf(A.limits.limits);
+    const l = await fetchLimits();
+    // What is typed and not saved yet stays
+    A.limitsForm = mergeLimitsForm(A.limitsForm, A.limits?.limits ?? null, l.limits);
+    A.limits = l;
     A.limitsError = null;
   } catch (e) {
     if (aiDown(e)) return;
@@ -172,12 +175,23 @@ function limitFieldText(key: LimitKey, kind: 'range' | 'order' | 'comp', ranges:
   return t('ai.set.limitBad', { min: num(min), max: num(max) });
 }
 
+/** The page is left: typed limits and days that were not saved are dropped, so an old draft cannot be saved days later */
+export function forgetLimitEdits(): void {
+  A.limitsForm = A.limits ? limitsFormOf(A.limits.limits) : null;
+  A.limitsFieldErr = null;
+  A.limitsSaveError = null;
+  A.retentionText = A.settings ? String(A.settings.retentionDays) : '';
+  A.retentionError = null;
+}
+
 export async function saveLimitsForm(tab: 'safety' | 'gen' = 'safety'): Promise<void> {
   A.limitsTab = tab;
   const l = A.limits;
   const f = A.limitsForm;
   if (!l || !f || A.limitsSaving) return;
-  const issue = limitIssue(f, l.ranges);
+  // Each tab checks and saves its own fields: a wrong value on the other one is not in the page and would block silently
+  const keys = tab === 'gen' ? BANK_KEYS : AS_KEYS;
+  const issue = limitIssue(f, l.ranges, keys);
   if (issue) {
     // The field may sit in another sub-tab (only the shown one is in the page): show that one first, then focus the field
     const sub = tab === 'safety' ? subOfKey(issue.key) : null;
@@ -195,7 +209,7 @@ export async function saveLimitsForm(tab: 'safety' | 'gen' = 'safety'): Promise<
     window.requestAnimationFrame(focusBad);
     return;
   }
-  const u = limitsUpdate(l.limits, f);
+  const u = limitsUpdate(l.limits, f, keys);
   if (!Object.keys(u).length) {
     A.limitsFieldErr = null;
     A.limitsSaveError = null;
@@ -208,8 +222,9 @@ export async function saveLimitsForm(tab: 'safety' | 'gen' = 'safety'): Promise<
   A.limitsSaveError = null;
   redraw();
   try {
-    A.limits = await saveLimits(u);
-    A.limitsForm = limitsFormOf(A.limits.limits);
+    const saved = await saveLimits(u);
+    A.limitsForm = mergeLimitsForm(A.limitsForm, l.limits, saved.limits, keys);
+    A.limits = saved;
     toast(t(A.limitsTab === 'gen' ? 'ai.set.gen.saved' : 'ai.set.limitsSaved'));
     // The administrator's own block follows the new caps at once: force a status read, not the cached one
     void refreshAi(true);
@@ -434,14 +449,26 @@ function subGroups(sub: SafetySub, l: AiLimitsAnswer, f: Record<LimitKey, string
       lengthField.addEventListener('input', (e) => {
         if ((e.target as HTMLElement).id === 'ai-lim-genCallTokens') live.textContent = liveText((e.target as HTMLInputElement).value);
       });
-      return [group('ais-g-gen', 'ai.limits.group.gen',
+      // Says at once when the call limit is too low for the questions of one generation; the question counts are on the AI banks tab
+      const short = h('p', { class: 'ais-warn', id: 'ai-lim-genMaxCalls-short', 'aria-live': 'polite' });
+      const sync = (): void => {
+        const need = A.limitsForm ? genCallsShort(A.limitsForm, l.ranges) : null;
+        const text = need == null ? '' : t('ai.set.limit.genMaxCallsShort', { n: need });
+        if (short.textContent !== text) short.textContent = text;
+        short.hidden = text === '';
+      };
+      sync();
+      const box = group('ais-g-gen', 'ai.limits.group.gen',
         h('div', { class: 'ais-genrow' },
           limitField('genPerDay', l, f, 'ai.set.limit.genPerDayHint'),
           limitCheck('genAdminsExempt', 'ai.set.limit.genAdminsExempt')),
         lengthField,
-        limitField('genMaxCalls', l, f, 'ai.set.limit.genMaxCallsHint', [], 'genUnlimited'),
+        limitField('genMaxCalls', l, f, 'ai.set.limit.genMaxCallsHint', [short], 'genUnlimited'),
         limitField('genMaxChunks', l, f, null),
-        h('p', { class: 'ais-note' }, t('ai.set.imp.shared')))];
+        h('p', { class: 'ais-note' }, t('ai.set.imp.shared')));
+      box.addEventListener('input', sync);
+      box.addEventListener('change', sync);
+      return [box];
     }
     case 'import':
       return [group('ais-g-import', 'ai.limits.group.import',

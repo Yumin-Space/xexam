@@ -172,7 +172,7 @@ function nameSection(): HTMLElement | null {
   if (!u) return null;
   const draft = nm.draft ?? u.displayName ?? '';
   const f = field({
-    id: 'pf-name', label: t('profile.name'), value: draft, autocomplete: 'nickname',
+    id: 'pf-name', label: t('profile.name'), labelHidden: true, value: draft, autocomplete: 'nickname',
     hint: t('profile.name.hint'), disabled: nm.busy,
     onInput: (v) => {
       nm.draft = v;

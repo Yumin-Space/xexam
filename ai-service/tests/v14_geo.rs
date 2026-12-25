@@ -358,9 +358,19 @@ fn ipapico_mapping() -> Value {
            "okPath": "", "okValue": "", "errorPath": "error", "messagePath": "reason"})
 }
 
+/// Lifts the per-minute cap of the test button (5) for a test that presses it more often.
+fn many_tests(t: &TestApp) {
+    t.app
+        .0
+        .knobs
+        .geo_test_per_minute
+        .store(100, std::sync::atomic::Ordering::SeqCst);
+}
+
 #[tokio::test]
 async fn the_test_route_reports_the_place_or_the_exact_failure() {
     let t = start().await;
+    many_tests(&t);
     let stub = geo_stub().await;
     let other = geo_stub().await;
     let admin = t.user("admin", true, false);
@@ -529,7 +539,7 @@ async fn the_per_minute_cap_applies_to_the_test_button() {
     t.app
         .0
         .knobs
-        .geo_per_minute
+        .geo_test_per_minute
         .store(3, std::sync::atomic::Ordering::SeqCst);
     let stub = geo_stub().await;
     let admin = t.user("admin", true, false);
@@ -542,9 +552,27 @@ async fn the_per_minute_cap_applies_to_the_test_button() {
     assert_eq!(s, 200);
     assert_eq!(v["ok"], json!(false));
     assert_eq!(v["failure"]["code"], json!("rateLimited"), "{v}");
+    assert_eq!(
+        v["failure"]["status"],
+        json!(null),
+        "our own cap, not the provider's: {v}"
+    );
     assert_eq!(stub.count(), 3, "the fourth never reached the provider");
+    // the settings show the pace of the lookups, not the cap of the button
     let (_, g) = t.get(GET, &admin).await;
-    assert_eq!(g["perMinute"], json!(3));
+    assert_eq!(g["perMinute"], json!(30));
+}
+
+#[tokio::test]
+async fn a_429_of_the_provider_is_a_rate_limit_and_not_a_failed_address() {
+    let t = start().await;
+    let stub = geo_stub().await;
+    let admin = t.user("admin", true, false);
+    let (s, v) = t.post(TEST, &admin, draft(&stub.template("s429"))).await;
+    assert_eq!(s, 200);
+    assert_eq!(v["ok"], json!(false));
+    assert_eq!(v["failure"]["code"], json!("rateLimited"), "{v}");
+    assert_eq!(v["failure"]["status"], json!(429), "{v}");
 }
 
 #[tokio::test]
@@ -644,6 +672,7 @@ async fn a_failed_test_saves_nothing_and_a_pass_saves_the_settings() {
 #[tokio::test]
 async fn the_key_is_kept_replaced_or_removed() {
     let t = start_with(opts_with_master(MASTER_A)).await;
+    many_tests(&t);
     let stub = geo_stub().await;
     let admin = t.user("admin", true, false);
     let url = format!("{}/ok/{{ip}}?token={{key}}", stub.url);
@@ -1236,7 +1265,8 @@ async fn a_failing_provider_yields_failure_codes_and_one_log_line_without_addres
     );
     let lines: Vec<String> = captured()
         .into_iter()
-        .filter(|l| l.contains("geo lookup via"))
+        // the log is shared by the tests of this file: `(none)` is the one without settings
+        .filter(|l| l.contains("geo lookup via") && !l.contains("via (none)"))
         .collect();
     assert!(!lines.is_empty());
     for l in &lines {
@@ -1244,13 +1274,44 @@ async fn a_failing_provider_yields_failure_codes_and_one_log_line_without_addres
         assert!(!l.contains("1.1.1.1"), "{l}");
         assert!(!l.contains("/s500/"), "{l}");
     }
+    // the provider's quota is used up: the backend gets the code that makes it pause and ask again later
+    t.db()
+        .execute(
+            "UPDATE geo_settings SET url_template = ?1",
+            [stub.template("s429")],
+        )
+        .expect("update");
+    t.app.0.reload_geo().expect("reload");
+    t.backend.st().geo.push_job("ccccccccccccccc2", "1.1.1.1");
+    eventually(|| results(&t).len() == 2).await;
+    assert_eq!(
+        results(&t)[1],
+        json!({"id": "ccccccccccccccc2", "ok": false, "code": "rateLimited"})
+    );
+    // the next jobs get the same answer, but the provider is left alone for a while
+    let asked = stub.count();
+    for (n, id) in ["ccccccccccccccc3", "ccccccccccccccc4"].iter().enumerate() {
+        t.backend.st().geo.push_job(id, "8.8.4.4");
+        eventually(|| results(&t).len() == 3 + n).await;
+        assert_eq!(
+            results(&t)[2 + n],
+            json!({"id": id, "ok": false, "code": "rateLimited"})
+        );
+    }
+    assert_eq!(stub.count(), asked, "no request during the pause");
+    // saved settings are used at once
+    let (_, v) = t.post(SAVE, &admin, draft(&stub.template("ok"))).await;
+    assert_eq!(v["ok"], json!(true), "{v}");
+    t.backend.st().geo.push_job("ccccccccccccccc5", "8.8.4.4");
+    eventually(|| results(&t).len() == 5).await;
+    assert_eq!(results(&t)[4]["ok"], json!(true));
 }
 
 #[tokio::test]
 async fn the_worker_stays_inside_the_per_minute_cap() {
     let stub = geo_stub().await;
     let (t, _admin, _h) = worker_app(&stub, "ok").await;
-    // the save above already used one lookup of this minute; three allow two more (three if the minute just turned)
+    // the save above did not use one of the worker's lookups: three go through (four if the minute just turned)
     t.app
         .0
         .knobs
@@ -1275,7 +1336,7 @@ async fn the_worker_stays_inside_the_per_minute_cap() {
         .iter()
         .filter(|r| r["ok"] == json!(false) && r["code"] == json!("rateLimited"))
         .count();
-    assert!((2..=3).contains(&ok), "{ok}");
+    assert!((3..=4).contains(&ok), "{ok}");
     assert_eq!(ok + capped, 4);
     assert_eq!(
         stub.count() - before,

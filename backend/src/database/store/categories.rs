@@ -225,33 +225,34 @@ impl Store {
     /// `GET /api/auth/state`): administrators every category and every bank's `id:category_id:sort`; everyone else the
     /// categories they are shown and their visible banks.
     pub fn categories_stamp_as(&self, v: &Viewer) -> Result<String, DbError> {
-        let g = self.lock();
-        let mut raw = String::new();
-        for (id, name, sort) in visible_categories(&g, v)? {
-            let _ = write!(raw, "{id}:{name}:{sort};");
-        }
-        raw.push('|');
-        let mut st = g.prepare("SELECT id, category_id, sort FROM banks ORDER BY id")?;
-        let rows = st.query_map([], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, Option<i64>>(1)?,
-                r.get::<_, i64>(2)?,
-            ))
-        })?;
-        for row in rows {
-            let (id, category, sort) = row?;
-            if bank_visible(v, id) {
-                let cat = category.map(|c| c.to_string()).unwrap_or_default();
-                let _ = write!(raw, "{id}:{cat}:{sort};");
+        self.read_small(|g| {
+            let mut raw = String::new();
+            for (id, name, sort) in visible_categories(g, v)? {
+                let _ = write!(raw, "{id}:{name}:{sort};");
             }
-        }
-        let digest = Sha1::digest(raw.as_bytes());
-        let mut out = String::with_capacity(32);
-        for b in digest.iter().take(16) {
-            let _ = write!(out, "{b:02x}");
-        }
-        Ok(out)
+            raw.push('|');
+            let mut st = g.prepare("SELECT id, category_id, sort FROM banks ORDER BY id")?;
+            let rows = st.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, Option<i64>>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (id, category, sort) = row?;
+                if bank_visible(v, id) {
+                    let cat = category.map(|c| c.to_string()).unwrap_or_default();
+                    let _ = write!(raw, "{id}:{cat}:{sort};");
+                }
+            }
+            let digest = Sha1::digest(raw.as_bytes());
+            let mut out = String::with_capacity(32);
+            for b in digest.iter().take(16) {
+                let _ = write!(out, "{b:02x}");
+            }
+            Ok(out)
+        })
     }
 
     /// v3.4: whether the category `id` exists (read only).

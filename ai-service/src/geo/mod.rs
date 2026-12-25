@@ -30,8 +30,18 @@ pub mod worker;
 
 /// The fixed public example address the test button looks up.
 pub const GEO_TEST_IP: &str = "8.8.8.8";
-/// Lookups per wall-clock minute (the test button and the worker share them).
+/// Lookups the backend hands out per wall-clock minute (shown in the settings; the backend keeps the count).
 pub const GEO_PER_MIN: u64 = 30;
+/// The worker's own cap, only a safety net: the 30 of the backend plus one batch of 10 that was handed out at the end of a
+/// minute and is looked up in the next one. A refusal here would pause the lookups of old records for 15 minutes.
+pub const GEO_WORKER_PER_MIN: u64 = 40;
+/// Lookups of the test button and of a save per wall-clock minute, counted apart from the worker's. Together they stay
+/// at 45 a minute, a common limit of free providers.
+pub const GEO_TEST_PER_MIN: u64 = 5;
+/// Seconds the worker leaves the provider alone after it answered HTTP 429. The backend asks again for the address of
+/// every active user each minute (it caches no `rateLimited`), and many providers block a client longer that keeps
+/// asking over the limit. Shorter than the 15 minutes the backend pauses the lookups of old records.
+pub const GEO_LIMITED_PAUSE_SECS: i64 = 300;
 /// Largest provider answer read, in bytes.
 pub const GEO_MAX_BODY: usize = 64 * 1024;
 /// Failure lines written per minute; the rest are summed into one line.
@@ -92,8 +102,8 @@ impl FailureCode {
     }
 }
 
-/// A failed lookup: the code, the HTTP status (`httpStatus` only) and the provider's text (`providerFail` only, cleaned
-/// and without the key).
+/// A failed lookup: the code, the HTTP status (`httpStatus`, and `rateLimited` when the provider said it) and the
+/// provider's text (`providerFail` only, cleaned and without the key).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure {
     pub code: FailureCode,
@@ -108,6 +118,11 @@ impl Failure {
             status: None,
             message: None,
         }
+    }
+
+    /// `rateLimited` by this service itself (the cap of the minute, or the pause after a 429): the provider was not asked.
+    pub fn is_own_limit(&self) -> bool {
+        self.code == FailureCode::RateLimited && self.status.is_none()
     }
 
     /// `{"code", "status", "message"}` of the test answers.
@@ -146,6 +161,15 @@ impl GeoPlace {
             "city": self.city,
         })
     }
+}
+
+/// Who asks for a lookup: each has its own count of the minute.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lane {
+    /// The addresses the backend handed out
+    Worker,
+    /// The test button and a save
+    Test,
 }
 
 /// Counts the lookups of the current wall-clock minute.
@@ -219,7 +243,7 @@ impl FailLog {
     }
 }
 
-/// The state of the lookup feature inside [`App`]: the HTTP client, the saved settings in memory, the per-minute count,
+/// The state of the lookup feature inside [`App`]: the HTTP client, the saved settings in memory, the per-minute counts,
 /// the "one test at a time" flag and the failure-line limiter.
 pub struct GeoState {
     client: reqwest::Client,
@@ -227,6 +251,9 @@ pub struct GeoState {
     pub total: Duration,
     config: RwLock<Option<Arc<GeoRow>>>,
     cap: Mutex<MinuteCap>,
+    test_cap: Mutex<MinuteCap>,
+    /// The settings whose provider answered HTTP 429, and until when (unix s) the worker does not ask it
+    limited: Mutex<Option<(Arc<GeoRow>, i64)>>,
     testing: AtomicBool,
     fails: Mutex<FailLog>,
 }
@@ -247,6 +274,8 @@ impl GeoState {
             total: t.geo_total,
             config: RwLock::new(None),
             cap: Mutex::new(MinuteCap::default()),
+            test_cap: Mutex::new(MinuteCap::default()),
+            limited: Mutex::new(None),
             testing: AtomicBool::new(false),
             fails: Mutex::new(FailLog::default()),
         })
@@ -265,12 +294,31 @@ impl GeoState {
         *self.config.write().unwrap_or_else(|e| e.into_inner()) = row.map(Arc::new);
     }
 
-    /// Takes one of the minute's lookups (`false` = used up).
-    pub fn take_slot(&self, now: i64, limit: u64) -> bool {
-        self.cap
-            .lock()
+    /// Takes one of the lane's lookups of this minute (`false` = used up).
+    pub fn take_slot(&self, lane: Lane, now: i64, limit: u64) -> bool {
+        let cap = match lane {
+            Lane::Worker => &self.cap,
+            Lane::Test => &self.test_cap,
+        };
+        cap.lock()
             .unwrap_or_else(|e| e.into_inner())
             .take(now, limit)
+    }
+
+    /// The provider of these settings answered HTTP 429 at `now`: no worker lookup for [`GEO_LIMITED_PAUSE_SECS`].
+    fn pause(&self, row: &Arc<GeoRow>, now: i64) {
+        *self.limited.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((row.clone(), now + GEO_LIMITED_PAUSE_SECS));
+    }
+
+    /// Whether the pause after a 429 still runs. It belongs to the settings it was noted for: a save loads new ones, and
+    /// they are asked at once.
+    fn paused(&self, row: &Arc<GeoRow>, now: i64) -> bool {
+        self.limited
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|(r, until)| Arc::ptr_eq(r, row) && now < *until)
     }
 
     /// Starts a test or save; `None` while another one runs.
@@ -323,7 +371,7 @@ pub fn saved_key(app: &App, row: &GeoRow) -> Result<Option<Zeroizing<String>>, S
     row.key.as_ref().map(|k| open_key(app, k)).transpose()
 }
 
-/// The lookup of the worker (4.6): reserved address, config, key, cap, request, answer, in this order.
+/// The lookup of the worker (4.6): reserved address, config, key, pause, cap, request, answer, in this order.
 pub async fn lookup_saved(app: &App, ip: IpAddr) -> Result<GeoPlace, Failure> {
     if !filter::is_public(ip) {
         return Err(Failure::code(FailureCode::Refused));
@@ -332,18 +380,30 @@ pub async fn lookup_saved(app: &App, ip: IpAddr) -> Result<GeoPlace, Failure> {
         return Err(Failure::code(FailureCode::NotConfigured));
     };
     let key = saved_key(app, &row).map_err(|_| Failure::code(FailureCode::KeyProblem))?;
-    lookup_with(app, &row.cfg, key.as_ref().map(|k| k.as_str()), ip).await
+    let key = key.as_ref().map(|k| k.as_str());
+    if app.geo.paused(&row, crate::util::unix_now()) {
+        return Err(Failure::code(FailureCode::RateLimited));
+    }
+    let result = lookup_with(app, Lane::Worker, &row.cfg, key, ip).await;
+    if matches!(&result, Err(f) if f.code == FailureCode::RateLimited && !f.is_own_limit()) {
+        app.geo.pause(&row, crate::util::unix_now());
+    }
+    result
 }
 
-/// The part of a lookup that the test button shares with the worker: the per-minute cap, the request, the answer.
+/// The part of a lookup that the test button shares with the worker: the per-minute cap of the lane, the request, the answer.
 pub async fn lookup_with(
     app: &App,
+    lane: Lane,
     cfg: &template::ProviderCfg,
     key: Option<&str>,
     ip: IpAddr,
 ) -> Result<GeoPlace, Failure> {
-    let limit = Knobs::get(&app.knobs.geo_per_minute);
-    if !app.geo.take_slot(crate::util::unix_now(), limit) {
+    let limit = Knobs::get(match lane {
+        Lane::Worker => &app.knobs.geo_per_minute,
+        Lane::Test => &app.knobs.geo_test_per_minute,
+    });
+    if !app.geo.take_slot(lane, crate::util::unix_now(), limit) {
         return Err(Failure::code(FailureCode::RateLimited));
     }
     let built =
@@ -469,6 +529,37 @@ mod tests {
             f.to_json(),
             json!({"code": "httpStatus", "status": 500, "message": null})
         );
+    }
+
+    #[test]
+    fn the_pause_after_a_429_ends_by_time_or_with_new_settings() {
+        let g = GeoState::new("1.4", &Timeouts::default()).expect("state");
+        let row = GeoRow {
+            preset: "custom".into(),
+            cfg: template::ProviderCfg {
+                url_template: "https://geo.example.com/{ip}".into(),
+                key_header_name: String::new(),
+                key_header_value: String::new(),
+                mapping: mapping::Mapping::default(),
+            },
+            key: None,
+            tested_at: 1000,
+            updated_at: 1000,
+            updated_by: None,
+        };
+        g.set_config(Some(row.clone()));
+        let first = g.config().expect("config");
+        assert!(!g.paused(&first, 1000));
+        g.pause(&first, 1000);
+        assert!(g.paused(&first, 1000 + GEO_LIMITED_PAUSE_SECS - 1));
+        assert!(!g.paused(&first, 1000 + GEO_LIMITED_PAUSE_SECS));
+        // saved again, even with the same values: asked at once
+        g.set_config(Some(row));
+        let second = g.config().expect("config");
+        assert!(!g.paused(&second, 1001));
+        // a late 429 for the old settings does not hold the new ones back
+        g.pause(&first, 1001);
+        assert!(!g.paused(&second, 1002));
     }
 
     #[test]

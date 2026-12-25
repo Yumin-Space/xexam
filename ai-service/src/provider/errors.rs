@@ -260,24 +260,29 @@ pub fn from_error_value(v: &Value) -> Option<UpCode> {
         })
 }
 
-/// Maps an error answer: the type / code in the body first (when parsable), else the status.
+/// Maps an error answer: the type / code in the body first (when parsable), else the status. The generic "invalid
+/// request" of a body says less than a clear status (services send it with 401, 402, 404, 429 and 503 too), so the
+/// status wins over it.
 pub fn from_body(status: u16, body: &[u8]) -> UpCode {
+    let by_status = from_status(status);
     if status / 100 == 3 {
-        return UpCode::Protocol;
+        return by_status;
     }
     serde_json::from_slice::<Value>(body)
         .ok()
         .and_then(|v| from_error_value(&v))
-        .unwrap_or_else(|| from_status(status))
+        .filter(|c| *c != UpCode::BadRequest)
+        .unwrap_or(by_status)
 }
 
-/// Maps a transport error of reqwest (only its kind is looked at).
+/// Maps a transport error of reqwest (only its kind is looked at). reqwest reports a body that breaks off as a decode
+/// error; no decompression or JSON feature is on, so here that is always a broken connection.
 pub fn from_reqwest(e: &reqwest::Error) -> UpCode {
     if e.is_timeout() && !e.is_connect() {
         UpCode::Timeout
     } else if e.is_connect() {
         UpCode::Connect
-    } else if e.is_redirect() || e.is_decode() {
+    } else if e.is_redirect() {
         UpCode::Protocol
     } else {
         UpCode::Connect
@@ -350,6 +355,18 @@ mod tests {
             UpCode::Quota
         );
         assert_eq!(from_body(400, b"not json"), UpCode::BadRequest);
+        // the generic "invalid request" never hides a clear status
+        for body in [
+            &br#"{"error":{"type":"invalid_request_error","code":null,"message":"m"}}"#[..],
+            &br#"{"error":{"type":"authentication_error","code":"invalid_request_error"}}"#[..],
+        ] {
+            for s in [401, 402, 404, 429, 500, 503] {
+                assert_eq!(from_body(s, body), from_status(s), "{s}");
+            }
+            for s in [400, 409, 413, 422] {
+                assert_eq!(from_body(s, body), UpCode::BadRequest, "{s}");
+            }
+        }
         assert_eq!(
             from_body(401, br#"{"error":{"type":"unknown"}}"#),
             UpCode::Auth

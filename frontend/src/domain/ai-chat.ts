@@ -9,7 +9,7 @@
 // (frames `reasoning` / `reasoningDone`, fields `reasoning*` of a message) is shown as a collapsible block above the answer:
 // `reasoningView` decides whether it is there, live (open while it streams) and open.
 import { modelRefText, parseModelRef } from '../api/model-ref.ts';
-import type { AiChatDetail, AiChatKind, AiEffortFamily, AiMessage, AiModelList, AiSettings, AiSlot, ModelRef, UiLang } from '../types/api.ts';
+import type { AiChatDetail, AiChatKind, AiChatSummary, AiEffortFamily, AiMessage, AiModelList, AiSettings, AiSlot, ModelRef, UiLang } from '../types/api.ts';
 
 /** A message as the page shows it: `thinking` (view only, never from the server) = a reasoning model thinks, no text yet */
 export type ViewMessage = AiMessage & { thinking?: boolean };
@@ -35,7 +35,13 @@ export interface ChatView {
   pickEffort?: string | null;
   /** The server is still writing an answer of this chat */
   running: boolean;
+  /** v3.8: the chat's row at the moment these messages were read; absent once this page has added to them itself */
+  seen?: ChatMark;
 }
+
+/** What tells in the chat list that a chat went on (`leafId`: only where the server names it) */
+export type ChatMark = Pick<AiChatSummary, 'updatedAt' | 'messageCount' | 'leafId'>;
+const markOf = (c: ChatMark): ChatMark => ({ updatedAt: c.updatedAt, messageCount: c.messageCount, leafId: c.leafId ?? null });
 
 export const emptyChat = (): ChatView => ({ chatId: null, title: '', kind: 'chat', messages: [], streamingId: null, pending: null, pick: null, running: false });
 
@@ -53,7 +59,7 @@ export function chatOf(d: AiChatDetail): ChatView {
   const writing = d.chat.running ? lastWhere(messages, (m) => m.status === 'streaming') : undefined;
   return {
     chatId: d.chat.id, title: d.chat.title, kind: d.chat.kind ?? 'chat', messages, streamingId: writing?.id ?? null,
-    pending: null, pick: d.chat.pick ?? null, pickEffort: d.chat.pickEffort ?? null, running: d.chat.running,
+    pending: null, pick: d.chat.pick ?? null, pickEffort: d.chat.pickEffort ?? null, running: d.chat.running, seen: markOf(d.chat),
   };
 }
 
@@ -193,9 +199,8 @@ export function applyEvent(s: ChatView, ev: { event: string; data: unknown }, no
         // A new version of the answer: everything after its question leaves, the new answer follows the question
         messages = [...cutAfter(s.messages, d.parentId).filter((m) => m.id !== d.assistantMessageId), assistant];
       } else {
-        const last = s.messages[s.messages.length - 1];
         const base = d.mode === 'edit' ? (d.userParentId == null ? [] : cutAfter(s.messages, d.userParentId)) : s.messages;
-        const parent = d.mode === 'edit' ? d.userParentId : (last && last.id > 0 ? last.id : null);
+        const parent = d.mode === 'edit' ? d.userParentId : d.userParentId ?? lastRealId(s);
         const user: AiMessage = {
           id: d.userMessageId, role: 'user', content: s.pending?.text ?? '', status: 'done', error: null, truncated: false, model: null, createdAt: now,
           free: d.free, parentId: parent, ...(d.userVersions ? { versions: d.userVersions } : {}),
@@ -254,6 +259,37 @@ export function applyEvent(s: ChatView, ev: { event: string; data: unknown }, no
   }
 }
 
+/** The id of the last message the server knows (the end of the shown branch), or null */
+export const lastRealId = (s: Pick<ChatView, 'messages'>): number | null => lastWhere(s.messages, (m) => m.id > 0)?.id ?? null;
+
+/**
+ * Whether the chat went on elsewhere (another device, another tab) since this page read it: a message sent here follows one
+ * the page does not show. `before`: the chat before the start event.
+ */
+export function missedTurns(before: ChatView, ev: { event: string; data: unknown }): boolean {
+  const d = ev.event === 'start' ? startOf(ev.data) : null;
+  return d != null && d.mode === 'send' && !d.retry && before.chatId === d.chatId && d.userParentId != null && d.userParentId !== lastRealId(before);
+}
+
+/** The turns before the question `userMessageId` as the server has them; the question and what follows it stay the page's */
+export function mergeEarlier(s: ChatView, d: AiChatDetail, userMessageId: number): ChatView {
+  const at = s.messages.findIndex((m) => m.id === userMessageId);
+  const to = d.messages.findIndex((m) => m.id === userMessageId);
+  if (d.chat.id !== s.chatId || at < 0 || to < 0) return s;
+  return { ...s, messages: [...d.messages.slice(0, to).map((m) => ({ ...m })), ...s.messages.slice(at)] };
+}
+
+/**
+ * Whether an idle chat should be read again, judged by its row in a fresh chat list: an answer is being written, or the row
+ * says something else than when the messages were read. After this page's own message nobody can tell: it is read once.
+ */
+export function isStale(s: ChatView, row: ChatMark & Pick<AiChatSummary, 'running'>): boolean {
+  if (row.running && !s.running) return true;
+  const was = s.seen;
+  if (!was) return true;
+  return row.updatedAt !== was.updatedAt || row.messageCount !== was.messageCount || (row.leafId != null && was.leafId != null && row.leafId !== was.leafId);
+}
+
 /** Whether an event ends the answer (exactly one of them ends every stream) */
 export const isTerminal = (event: string): boolean => event === 'done' || event === 'stopped' || event === 'error';
 
@@ -284,7 +320,8 @@ export function ignoreSendClick(detail: number, stop: boolean, sinceStopMs: numb
 
 /** Stop was pressed: the answer being written shows "Stopped" at once (the server stops it too) */
 export function localStop(s: ChatView): ChatView {
-  if (s.streamingId == null) return { ...s, pending: null, running: false };
+  // Nothing has started yet: as after a refused request, the messages an edit or a Regenerate took away come back
+  if (s.streamingId == null) return { ...localFail(s), running: false };
   return { ...finish(s, { status: 'stopped' }), pending: null };
 }
 
@@ -301,8 +338,26 @@ export function pollResult(s: ChatView, d: AiChatDetail): ChatView {
   return {
     chatId: d.chat.id, title: d.chat.title, kind: d.chat.kind ?? 'chat', messages, streamingId: writing?.id ?? null,
     pending: s.pending, pick: d.chat.pick !== undefined ? d.chat.pick : s.pick,
-    pickEffort: d.chat.pickEffort !== undefined ? d.chat.pickEffort : s.pickEffort ?? null, running: d.chat.running,
+    pickEffort: d.chat.pickEffort !== undefined ? d.chat.pickEffort : s.pickEffort ?? null, running: d.chat.running, seen: markOf(d.chat),
   };
+}
+
+/** What a poll changed: nothing, only the text of the answer being written, or something else (all messages are drawn again) */
+export function pollChange(prev: ChatView, next: ChatView): 'none' | 'text' | 'all' {
+  const rest = (s: ChatView): string => JSON.stringify([
+    s.chatId, s.title, s.kind, s.streamingId, s.running,
+    s.messages.map((m) => {
+      const live = m.id === s.streamingId;
+      return [m.id, m.role, m.status, m.error, m.truncated, m.model ?? null, m.connection ?? null, m.versions ?? null, m.kind ?? 'chat',
+        ...(live ? [] : [m.content, m.reasoning ?? null, m.reasoningMs ?? null, m.reasoningTruncated ?? false])];
+    }),
+  ]);
+  if (rest(prev) !== rest(next)) return 'all';
+  const live = (s: ChatView): unknown => {
+    const m = s.streamingId == null ? undefined : s.messages.find((x) => x.id === s.streamingId);
+    return m && JSON.stringify([m.content, m.reasoning ?? null, m.reasoningMs ?? null, m.reasoningTruncated ?? false]);
+  };
+  return live(prev) === live(next) ? 'none' : 'text';
 }
 
 /**
@@ -369,11 +424,13 @@ export function versionInfo(m: Pick<AiMessage, 'id' | 'versions'>): VersionInfo 
 export interface EditState {
   messageId: number;
   draft: string;
+  /** The question as it was when the edit began */
+  text: string;
 }
 
 /** Starts editing `m`: null when it cannot be edited now */
 export function beginEdit(s: ChatView, m: ViewMessage, composerText: string): EditState | null {
-  return canEdit(s, m) ? { messageId: m.id, draft: composerText } : null;
+  return canEdit(s, m) ? { messageId: m.id, draft: composerText, text: m.content } : null;
 }
 
 /** The edit still makes sense: its question is on the path (a poll or another tab may have changed the chat) */
@@ -381,6 +438,14 @@ export function editValid(s: ChatView, e: EditState): boolean {
   const m = s.messages.find((x) => x.id === e.messageId);
   return m != null && m.role === 'user' && (m.kind ?? 'chat') === 'chat' && m.id > 0;
 }
+
+/** The edit lost its question (another tab, a poll). Not while the edit itself is on its way: the page has only put its own
+ *  text in the question's place, and a refused request brings the question back */
+export const editLost = (s: ChatView, e: EditState): boolean => s.pending == null && !editValid(s, e);
+
+/** What the message box holds after an edit lost its question: the rewritten text (now a message of its own), or the earlier
+ *  draft when nothing was rewritten */
+export const afterLostEdit = (e: EditState, box: string): string => (box.trim() === '' || box === e.text ? e.draft : box);
 
 // ---------------------------------------------------------------- the administrators' model picker (v1.3, v1.9)
 
@@ -676,6 +741,9 @@ export function shouldSend(e: KeyLike, s: ComposerKeys): boolean {
 
 // ---------------------------------------------------------------- times
 
+/** The formatters by language and shape: making one takes longer than using it, and a long history has hundreds of times */
+const timeFormats = new Map<string, Intl.DateTimeFormat>();
+
 /**
  * The time of a chat or an event (unix seconds) for a list: the time only when it is today, else the date and the time,
  * in the interface language (the same formatter is used for "last successful test" and "last used").
@@ -688,7 +756,10 @@ export function fmtAiTime(sec: number, locale: string, nowMs = Date.now()): stri
     ? { hour: '2-digit', minute: '2-digit' }
     : { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' };
   try {
-    return new Intl.DateTimeFormat(locale, opts).format(d);
+    const key = `${locale}|${today}`;
+    let f = timeFormats.get(key);
+    if (!f) timeFormats.set(key, f = new Intl.DateTimeFormat(locale, opts));
+    return f.format(d);
   } catch {
     return d.toISOString().slice(0, 16).replace('T', ' ');
   }
@@ -748,6 +819,23 @@ export const locksDocument = (width: number): boolean => width <= LOCK_MAX_WIDTH
 /** Whether the chat list and the conversation are both shown at this window width (otherwise one at a time) */
 export const showsTwoPanes = (width: number): boolean => width >= TWO_PANES_MIN_WIDTH;
 
+/**
+ * Whether the conversation follows the newest text after it was scrolled. It lets go as soon as the reader moves away from the
+ * end, and follows again only when the list moved DOWN to its end: a small move up inside the last pixels never counts as
+ * "at the end" again. A list that got too short for its old place (`max`: the furthest it scrolls) was moved to its end by the
+ * browser, not by the reader. While a finger is on the list only leaving the end counts (afterTouch decides when it lifts).
+ */
+export function nextStick(o: { stick: boolean; prevTop: number; top: number; max: number; atEnd: boolean; touching: boolean }): boolean {
+  if (!o.atEnd) return false;
+  if (o.touching) return o.stick;
+  return o.stick || o.top > o.prevTop || o.prevTop > o.max + 1;
+}
+
+/** Whether the conversation follows once the finger lifts: a tap that did not move the list changes nothing (the answer may have
+ *  grown under it meanwhile), else the place where the finger left it counts */
+export const afterTouch = (o: { stick: boolean; startTop: number; top: number; atEnd: boolean }): boolean =>
+  (Math.abs(o.top - o.startTop) <= 1 ? o.stick : o.atEnd);
+
 // ---------------------------------------------------------------- the composer (v1.0: CH-7, CH-8, C-6)
 
 /** What the status slot above the composer's input shows (one thing at a time, never more than two lines) */
@@ -766,6 +854,12 @@ export function composerStatus(o: { sendError: string | null; capped: boolean; b
 /** An answer is being written in another chat of this user (a study answer counts too), not in the open one */
 export function isBusyElsewhere(running: { chatId: number } | null | undefined, openChatId: number | null, sendingHere: boolean): boolean {
   return running != null && !sendingHere && running.chatId !== openChatId;
+}
+
+/** A send was refused because another answer runs, and the fresh status names none (a memory note being prepared, an answer
+ *  that has just ended): nothing else on the page would say why, so the refusal itself is shown */
+export function busyUnexplained(running: { chatId: number } | null | undefined, s: Pick<ChatView, 'running' | 'pending' | 'streamingId'>): boolean {
+  return running == null && !s.running && s.pending == null && s.streamingId == null;
 }
 
 /** How many lines the composer's input grows to before it scrolls (v2.3: 8 everywhere; the viewport caps it below) */

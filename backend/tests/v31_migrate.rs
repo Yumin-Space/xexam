@@ -113,7 +113,7 @@ fn a_fresh_file_equals_an_upgraded_v12_file() {
         "a fresh file and an upgraded v12 file have the same schema, SQL text included"
     );
     let c = Connection::open(&fresh).expect("open");
-    assert_eq!(text(&c, "SELECT value FROM meta WHERE key='schema'"), "14");
+    assert_eq!(text(&c, "SELECT value FROM meta WHERE key='schema'"), "15");
     assert_eq!(
         count(
             &c,
@@ -137,7 +137,7 @@ fn a_v12_file_with_data_gets_one_backup_and_one_migrate_row() {
         "{b:?}"
     );
     let c = Connection::open(&db).expect("open");
-    assert_eq!(text(&c, "SELECT value FROM meta WHERE key='schema'"), "14");
+    assert_eq!(text(&c, "SELECT value FROM meta WHERE key='schema'"), "15");
     let rows: Vec<(i64, String)> = c
         .prepare("SELECT ts, detail FROM activity_log WHERE action='system.migrate'")
         .expect("prepare")
@@ -146,7 +146,7 @@ fn a_v12_file_with_data_gets_one_backup_and_one_migrate_row() {
         .map(|r| r.expect("row"))
         .collect();
     assert_eq!(rows.len(), 1, "{rows:?}");
-    assert_eq!(rows[0].1, r#"{"from":12,"to":14}"#);
+    assert_eq!(rows[0].1, r#"{"from":12,"to":15}"#);
     assert_eq!(rows[0].0, fixed(FIXED_NOW).unix(), "the injected clock");
     // The data survived, and the session has no device yet
     assert_eq!(count(&c, "SELECT COUNT(*) FROM questions"), 1);
@@ -193,13 +193,13 @@ fn a_newer_schema_opens_unchanged() {
     drop(open_fixed(&db));
     Connection::open(&db)
         .expect("open")
-        .execute("UPDATE meta SET value='15' WHERE key='schema'", [])
+        .execute("UPDATE meta SET value='16' WHERE key='schema'", [])
         .expect("stamp");
     let before = db_bytes(&db);
     drop(open_fixed(&db));
     assert_eq!(db_bytes(&db), before);
     let c = Connection::open(&db).expect("open");
-    assert_eq!(text(&c, "SELECT value FROM meta WHERE key='schema'"), "15");
+    assert_eq!(text(&c, "SELECT value FROM meta WHERE key='schema'"), "16");
 }
 
 #[test]

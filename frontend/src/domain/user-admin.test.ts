@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  AI_SERVICE_OFF_CODE, MSG_AI_SERVICE_OFF, SEARCH_FROM, aiLineKind, aiSwitchShown, createAi, factPlan, filterUsers, isServiceOff, lockUntilLabel, fullAt,
+  AI_SERVICE_OFF_CODE, MSG_AI_SERVICE_OFF, SEARCH_FROM, aiLineKind, aiSwitchShown, createAi, factPlan, filterUsers, isServiceOff, listKey, lockUntilLabel, fullAt,
 } from './user-admin.ts';
 
 test('aiSwitchShown: only for a plain user while AI+ is available', () => {
@@ -83,4 +83,16 @@ test('factPlan: a never-active user has no activity lines; no device = no device
   assert.deepEqual(factPlan({ lastActiveAt: null, lastActiveIp: '198.51.100.7', lastActiveUa: 'Example/1.0' }, true), ['lastLogin', 'lastActive', 'records']);
   assert.deepEqual(factPlan({ lastActiveAt: '2026-11-15 11:02', lastActiveIp: '198.51.100.7', lastActiveUa: ' ' }, true), ['lastLogin', 'lastActive', 'activeIp', 'activePlace', 'records']);
   assert.deepEqual(factPlan({ lastActiveAt: '2026-11-15 11:02', lastLoginIp: '203.0.113.5' }, true), ['lastLogin', 'loginIp', 'loginPlace', 'lastActive', 'records']);
+});
+
+test('listKey: a running lock alone changes nothing, a role, the online mark or a new lock does', () => {
+  const list = (o: { role?: string; online?: boolean; retryAfter?: number; until?: string }): object => ({
+    aiAvailable: true,
+    users: [{ id: 2, role: o.role ?? 'user', online: o.online ?? false, lock: { round: 2, until: o.until ?? '2026-01-02 10:15:00', retryAfter: o.retryAfter ?? 60, otherRetryAfter: o.retryAfter ?? 60 } }],
+  });
+  const key = listKey(list({}));
+  assert.equal(listKey(list({ retryAfter: 30 })), key);
+  assert.notEqual(listKey(list({ role: 'admin' })), key);
+  assert.notEqual(listKey(list({ online: true })), key);
+  assert.notEqual(listKey(list({ until: '2026-01-02 11:00:00' })), key);
 });

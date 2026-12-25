@@ -697,6 +697,8 @@ async fn ai_in_the_users_api_and_ai_allowed_in_the_signed_in_user() {
             "ownedBanks",
             // v1.3 (tests/v13_db.rs)
             "lastActiveAt",
+            // v3.8 (tests/v13_sessions.rs)
+            "online",
             "lastLoginIp",
             "lastLoginLocation",
             // v1.4 (tests/v14_geo.rs)
@@ -1940,10 +1942,14 @@ async fn the_state_route_says_whether_ai_plus_is_available() {
                         "user",
                         "library",
                         "categories",
+                        "saved",
+                        "study",
+                        "prefs",
                         "aiAvailable",
                         "session",
                         "logVisits",
-                        "push"
+                        "push",
+                        "version"
                     ],
                     "{label}"
                 );
@@ -1957,10 +1963,14 @@ async fn the_state_route_says_whether_ai_plus_is_available() {
                         "user",
                         "library",
                         "categories",
+                        "saved",
+                        "study",
+                        "prefs",
                         "aiAvailable",
                         "session",
                         "logVisits",
                         "push",
+                        "version",
                         "aiService"
                     ],
                     "{label}"
@@ -2072,10 +2082,14 @@ async fn the_state_route_says_whether_ai_plus_is_available() {
             "user",
             "library",
             "categories",
+            "saved",
+            "study",
+            "prefs",
             "aiAvailable",
             "session",
             "logVisits",
-            "push"
+            "push",
+            "version"
         ]
     );
 }

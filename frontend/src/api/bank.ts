@@ -1,12 +1,12 @@
 import type { Bank, BankDeleted, BanksResponse, BankSummary, Info } from '../types/api.ts';
 import { downloadPath, type DownloadFormat, type DownloadLang } from '../domain/bank-download.ts';
-import { getFile, getJson, postJson, type FileDownload } from './client.ts';
+import { READ_MS, getFile, getJson, postJson, type FileDownload } from './client.ts';
 
-export const fetchInfo = (): Promise<Info> => getJson<Info>('/api/info');
-/** All active questions of all banks (each question carries its `bank` id) */
-export const fetchBank = (): Promise<Bank> => getJson<Bank>('/api/bank');
+export const fetchInfo = (): Promise<Info> => getJson<Info>('/api/info', { timeoutMs: READ_MS });
+/** All active questions of all banks (each question carries its `bank` id). Megabytes: a slow line may take its time once the answer has begun */
+export const fetchBank = (): Promise<Bank> => getJson<Bank>('/api/bank', { headersMs: READ_MS, timeoutMs: 180_000 });
 /** v3.1: the bank list together with the categories */
-export const fetchBanksFull = (): Promise<BanksResponse> => getJson<BanksResponse>('/api/banks');
+export const fetchBanksFull = (): Promise<BanksResponse> => getJson<BanksResponse>('/api/banks', { timeoutMs: READ_MS });
 export const fetchBanks = async (): Promise<BankSummary[]> => (await fetchBanksFull()).banks;
 /**
  * Delete a bank. withRecords also deletes its study data (stats, per-question detail, records that only contain this bank).

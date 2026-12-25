@@ -794,13 +794,13 @@ fn schema_13_and_12_files_upgrade_with_one_backup() {
             "from {n}: the schema of a fresh file"
         );
         let c = Connection::open(&db).expect("open");
-        assert_eq!(text(&c, "SELECT value FROM meta WHERE key='schema'"), "14");
+        assert_eq!(text(&c, "SELECT value FROM meta WHERE key='schema'"), "15");
         assert_eq!(
             text(
                 &c,
                 "SELECT group_concat(detail) FROM activity_log WHERE action='system.migrate'"
             ),
-            format!(r#"{{"from":{n},"to":14}}"#)
+            format!(r#"{{"from":{n},"to":15}}"#)
         );
         assert_eq!(
             text(&c, "SELECT data FROM questions"),

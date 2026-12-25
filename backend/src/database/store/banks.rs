@@ -19,7 +19,7 @@
 //!   an Excel import into one is refused ([`DbError::AiBank`]) and the bank list names their source ([`ai_summary`]).
 //! - The `*_as` methods take that viewer: the bank list is limited to the visible banks, and deleting a bank checks the owner
 //!   inside the same transaction as the delete ([`DbError::NotBankOwner`] = nothing written).
-use super::records::snapshot_ids;
+use super::records::{recount_attempt, snapshot_ids};
 use super::{run_tx, users, Store, IN_CHUNK};
 use crate::error::DbError;
 use crate::models::{figure_mime, BankScope, DeletedBank, FigureData, Question, Viewer};
@@ -462,28 +462,32 @@ fn banks_json(c: &Connection, viewer: &Viewer) -> Result<Value, DbError> {
         rows.collect::<Result<_, _>>()?
     };
     // v3.1 (E.2): one aggregate row per (bank, sheet) instead of every question row. A bank's sheets are ordered by their first
-    // `seq`, the rule of `/api/bank` (`sheet_groups`)
+    // active question, sheets with only retired ones last: the rule of `/api/bank` (`sheet_groups`)
     let mut aggs: HashMap<i64, BankAgg> = HashMap::new();
     {
         let mut st = c.prepare(
-            "SELECT bank_id, sheet, COALESCE(SUM(active <> 0), 0), COALESCE(SUM(active = 0), 0), MIN(seq) \
+            "SELECT bank_id, sheet, COALESCE(SUM(active <> 0), 0), COALESCE(SUM(active = 0), 0), \
+             MIN(CASE WHEN active <> 0 THEN seq END), MIN(seq) \
              FROM questions WHERE bank_id IS NOT NULL GROUP BY bank_id, sheet",
         )?;
-        let mut firsts: HashMap<i64, Vec<(i64, String, i64, i64)>> = HashMap::new();
+        // ((no active question, first active seq, first seq), sheet, usable, inactive)
+        type SheetRow = ((bool, Option<i64>, i64), String, i64, i64);
+        let mut firsts: HashMap<i64, Vec<SheetRow>> = HashMap::new();
         let mut rows = st.query([])?;
         while let Some(r) = rows.next()? {
             let bank_id: i64 = r.get(0)?;
             let sheet: String = r.get(1)?;
             let usable: i64 = r.get(2)?;
             let inactive: i64 = r.get(3)?;
-            let first: i64 = r.get(4)?;
+            let active: Option<i64> = r.get(4)?;
+            let first = (active.is_none(), active, r.get(5)?);
             firsts
                 .entry(bank_id)
                 .or_default()
                 .push((first, sheet, usable, inactive));
         }
         for (bank_id, mut sheets) in firsts {
-            // `seq` is unique per bank, so the order is total; the name only keeps the sort deterministic
+            // Rows retired by different imports may share a `seq`; the name then decides, as in `sheet_groups`
             sheets.sort();
             let agg = aggs.entry(bank_id).or_default();
             for (_, sheet, usable, inactive) in sheets {
@@ -580,6 +584,9 @@ fn exec_in_chunks(c: &Connection, sql: &str, ids: &[String]) -> Result<(), DbErr
     Ok(())
 }
 
+/// How many pictures a download reads under one lock.
+const EXPORT_PICTURES: usize = 16;
+
 /// v3.7: one stored picture of bank `id` with its bytes, for a download.
 fn figure_data(
     st: &mut rusqlite::Statement<'_>,
@@ -618,79 +625,97 @@ impl Store {
         if !v.scope.allows(Some(id)) {
             return Ok(None);
         }
-        let g = self.lock();
-        let Some(bank) = bank_by_id(&g, id)? else {
-            return Ok(None);
-        };
-        // Only the pictures these questions name, each read once: retired questions keep theirs, and they can be many
-        let mut picture =
-            g.prepare("SELECT mime, bytes FROM bank_figures WHERE bank_id=?1 AND hash=?2")?;
-        let mut pictures: HashMap<String, Option<Arc<FigureData>>> = HashMap::new();
-        let mut st = g.prepare(
-            "SELECT sheet, row_no, data FROM questions WHERE bank_id=?1 AND active=1 ORDER BY seq",
-        )?;
-        let rows = st.query_map(params![id], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        })?;
-        let mut sheets: Vec<crate::export::ExportSheet> = Vec::new();
-        // Sheet name -> index in `sheets`: the same sheet never appears twice, whatever the order of its rows
-        let mut index: HashMap<String, usize> = HashMap::new();
-        for row in rows {
-            let (sheet, row_no, data) = row?;
-            let mut q: Question = serde_json::from_str(&data)?;
-            q.sheet = sheet.clone();
-            q.row = row_no;
-            q.id = String::new();
-            for f in &mut q.figures {
-                f.data = match pictures.get(&f.hash) {
-                    Some(known) => known.clone(),
-                    None => {
-                        let read = figure_data(&mut picture, id, &f.hash)?;
-                        pictures.insert(f.hash.clone(), read.clone());
-                        read
-                    }
+        // The bank may be replaced while its pictures are read: with one missing, read everything once more
+        for last_try in [false, true] {
+            // The lock is held for the texts, then again for a few pictures at a time: a bank can have 80 MB of them
+            let read = self.read(|c| {
+                let Some(bank) = bank_by_id(c, id)? else {
+                    return Ok(None);
                 };
+                let mut st = c.prepare(
+                    "SELECT sheet, row_no, data FROM questions WHERE bank_id=?1 AND active=1 ORDER BY seq",
+                )?;
+                let rows = st.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+                let rows: Vec<(String, i64, String)> = rows.collect::<Result<_, _>>()?;
+                Ok(Some((bank, rows)))
+            })?;
+            let Some((bank, rows)) = read else {
+                return Ok(None);
+            };
+            let mut questions = Vec::with_capacity(rows.len());
+            for (sheet, row_no, data) in rows {
+                let mut q: Question = serde_json::from_str(&data)?;
+                q.sheet = sheet;
+                q.row = row_no;
+                q.id = String::new();
+                questions.push(q);
             }
-            q.figures.retain(|f| f.data.is_some());
-            let at = *index.entry(sheet.clone()).or_insert_with(|| {
-                sheets.push(crate::export::ExportSheet {
-                    name: sheet,
-                    questions: Vec::new(),
+            // Only the pictures these questions name, each read once: retired questions keep theirs, and they can be many
+            let hashes: BTreeSet<String> = questions
+                .iter()
+                .flat_map(|q| &q.figures)
+                .map(|f| f.hash.clone())
+                .collect();
+            let hashes: Vec<String> = hashes.into_iter().collect();
+            let mut pictures: HashMap<&str, Arc<FigureData>> = HashMap::new();
+            for some in hashes.chunks(EXPORT_PICTURES) {
+                self.read(|c| {
+                    let mut st = c.prepare(
+                        "SELECT mime, bytes FROM bank_figures WHERE bank_id=?1 AND hash=?2",
+                    )?;
+                    for hash in some {
+                        if let Some(data) = figure_data(&mut st, id, hash)? {
+                            pictures.insert(hash, data);
+                        }
+                    }
+                    Ok(())
+                })?;
+            }
+            if pictures.len() < hashes.len() && !last_try {
+                continue;
+            }
+            let mut sheets: Vec<crate::export::ExportSheet> = Vec::new();
+            // Sheet name -> index in `sheets`: the same sheet never appears twice, whatever the order of its rows
+            let mut index: HashMap<String, usize> = HashMap::new();
+            for mut q in questions {
+                for f in &mut q.figures {
+                    f.data = pictures.get(f.hash.as_str()).cloned();
+                }
+                q.figures.retain(|f| f.data.is_some());
+                let at = *index.entry(q.sheet.clone()).or_insert_with(|| {
+                    sheets.push(crate::export::ExportSheet {
+                        name: q.sheet.clone(),
+                        questions: Vec::new(),
+                    });
+                    sheets.len() - 1
                 });
-                sheets.len() - 1
-            });
-            sheets[at].questions.push(q);
+                sheets[at].questions.push(q);
+            }
+            return Ok(Some(crate::export::ExportBank {
+                id: bank.id,
+                name: bank.name,
+                sheets,
+            }));
         }
-        Ok(Some(crate::export::ExportBank {
-            id: bank.id,
-            name: bank.name,
-            sheets,
-        }))
+        Ok(None)
     }
 
     /// `GET /api/banks` as an administrator sees it: `{"banks": [{"id", "name", "filename", "legacy", "createdAt",
     /// "updatedAt", "total", "inactive", "sheets": [{"name", "usable", "inactive"}], "studied", "records", "ownerId", "owner",
     /// "manageable"}]}` (`ownerId` / `owner`: the owner's id and username, null when unknown).
     pub fn banks(&self) -> Result<Value, DbError> {
-        let g = self.lock();
-        banks_json(&g, &Viewer::admin(0))
+        self.banks_as(&Viewer::admin(0))
     }
 
     /// `GET /api/banks` as `viewer` sees it (see [`banks_json`]): only their visible banks; `manageable` says whether they may
     /// update and delete it.
     pub fn banks_as(&self, viewer: &Viewer) -> Result<Value, DbError> {
-        let g = self.lock();
-        banks_json(&g, viewer)
+        self.read(|c| banks_json(c, viewer))
     }
 
     /// The [`Viewer`] of the signed-in user `user` (see [`viewer_of`]).
     pub fn viewer(&self, user: i64) -> Result<Viewer, DbError> {
-        let g = self.lock();
-        viewer_of(&g, user)
+        self.read_small(|c| viewer_of(c, user))
     }
 
     /// Whether `viewer` may write an import into `target`: `Ok(true)` yes, `Ok(false)` the bank does not exist,
@@ -738,40 +763,7 @@ impl Store {
     /// their user names, which only administrators see), the facts of AI banks, and the viewer's own `studied` / `records`
     /// numbers (every user's for an administrator). Use this one, not [`Store::library_stamp_as`], for `/api/banks`.
     pub fn banks_stamp_as(&self, viewer: &Viewer) -> Result<String, DbError> {
-        let base = self.library_stamp_as(viewer)?;
-        let g = self.lock();
-        let banks: String = g.query_row(
-            "SELECT COALESCE(group_concat(id || ':' || name || ':' || filename || ':' || created_at || ':' || \
-             COALESCE(owner_id, '') || ':' || COALESCE(ai_meta, ''), ';'), '') FROM (SELECT * FROM banks ORDER BY id)",
-            [],
-            |r| r.get(0),
-        )?;
-        let owners: String = g.query_row(
-            "SELECT COALESCE(group_concat(id || ':' || username, ';'), '') FROM \
-             (SELECT id, username FROM users WHERE id IN (SELECT owner_id FROM banks) ORDER BY id)",
-            [],
-            |r| r.get(0),
-        )?;
-        // Administrators: every user's numbers; everyone else: their own (two statements each, E.1)
-        let user = (!viewer.admin).then_some(viewer.user);
-        let (attempts_sql, stats_sql) = if viewer.admin {
-            (ATTEMPT_STAMP_ALL_SQL, STATS_STAMP_ALL_SQL)
-        } else {
-            (ATTEMPT_STAMP_USER_SQL, STATS_STAMP_USER_SQL)
-        };
-        let (attempts, last_attempt): (i64, i64) =
-            g.query_row(attempts_sql, rusqlite::params_from_iter(user.iter()), |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })?;
-        let (stats, stat_attempts): (i64, i64) =
-            g.query_row(stats_sql, rusqlite::params_from_iter(user.iter()), |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })?;
-        // v3.1: the categories and where every bank sits (the library stamp does not change for category edits)
-        let placement = super::categories::placement_stamp(&g)?;
-        Ok(stamp_digest(&format!(
-            "{base}|{banks}|{owners}|{attempts}.{last_attempt}.{stats}.{stat_attempts}|{placement}"
-        )))
+        self.read_small(|c| banks_stamp_for(c, viewer))
     }
 
     /// [`Store::library_stamp`] for one viewer: it changes when one of the banks they may see changes, and when the banks they
@@ -779,27 +771,68 @@ impl Store {
     /// open pages re-read the banks. A viewer limited to some banks gets a stamp made only of those banks: it neither reveals
     /// nor follows the size, the question count or the update times of the banks they cannot see.
     pub fn library_stamp_as(&self, viewer: &Viewer) -> Result<String, DbError> {
-        let g = self.lock();
-        // Administrators see and manage every bank (and a viewer with the scope of everything who manages none sees exactly
-        // what they do): their stamp is the shared one. Anyone else's also depends on what they may see and which banks they
-        // own. Since v0.7 a plain user's scope is always their own list of banks.
-        if viewer.admin || (viewer.scope.is_all() && !viewer.can_manage) {
-            return Ok(stamp_digest(&library_stamp_of(&g)?));
-        }
-        let seen = match &viewer.scope {
-            BankScope::All => library_stamp_of(&g)?,
-            BankScope::Only(ids) => visible_banks_stamp(&g, ids)?,
-        };
-        let owned = owned_banks(&g, viewer.user)?;
-        Ok(stamp_digest(&format!(
-            "{seen}|{}|{:?}|{:?}",
-            viewer.can_manage, viewer.scope, owned
-        )))
+        self.read_small(|c| library_stamp_for(c, viewer))
     }
 }
 
+/// [`Store::banks_stamp_as`] on the given connection.
+fn banks_stamp_for(g: &Connection, viewer: &Viewer) -> Result<String, DbError> {
+    let base = library_stamp_for(g, viewer)?;
+    let banks: String = g.query_row(
+        "SELECT COALESCE(group_concat(id || ':' || name || ':' || filename || ':' || created_at || ':' || \
+         COALESCE(owner_id, '') || ':' || COALESCE(ai_meta, ''), ';'), '') FROM (SELECT * FROM banks ORDER BY id)",
+        [],
+        |r| r.get(0),
+    )?;
+    let owners: String = g.query_row(
+        "SELECT COALESCE(group_concat(id || ':' || username, ';'), '') FROM \
+         (SELECT id, username FROM users WHERE id IN (SELECT owner_id FROM banks) ORDER BY id)",
+        [],
+        |r| r.get(0),
+    )?;
+    // Administrators: every user's numbers; everyone else: their own (two statements each, E.1)
+    let user = (!viewer.admin).then_some(viewer.user);
+    let (attempts_sql, stats_sql) = if viewer.admin {
+        (ATTEMPT_STAMP_ALL_SQL, STATS_STAMP_ALL_SQL)
+    } else {
+        (ATTEMPT_STAMP_USER_SQL, STATS_STAMP_USER_SQL)
+    };
+    let (attempts, last_attempt): (i64, i64) =
+        g.query_row(attempts_sql, rusqlite::params_from_iter(user.iter()), |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+    let (stats, stat_attempts): (i64, i64) =
+        g.query_row(stats_sql, rusqlite::params_from_iter(user.iter()), |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+    // v3.1: the categories and where every bank sits (the library stamp does not change for category edits)
+    let placement = super::categories::placement_stamp(g)?;
+    Ok(stamp_digest(&format!(
+        "{base}|{banks}|{owners}|{attempts}.{last_attempt}.{stats}.{stat_attempts}|{placement}"
+    )))
+}
+
+/// [`Store::library_stamp_as`] on the given connection.
+fn library_stamp_for(g: &Connection, viewer: &Viewer) -> Result<String, DbError> {
+    // Administrators see and manage every bank (and a viewer with the scope of everything who manages none sees exactly
+    // what they do): their stamp is the shared one. Anyone else's also depends on what they may see and which banks they
+    // own. Since v0.7 a plain user's scope is always their own list of banks.
+    if viewer.admin || (viewer.scope.is_all() && !viewer.can_manage) {
+        return Ok(stamp_digest(&library_stamp_of(g)?));
+    }
+    let seen = match &viewer.scope {
+        BankScope::All => library_stamp_of(g)?,
+        BankScope::Only(ids) => visible_banks_stamp(g, ids)?,
+    };
+    let owned = owned_banks(g, viewer.user)?;
+    Ok(stamp_digest(&format!(
+        "{seen}|{}|{:?}|{:?}",
+        viewer.can_manage, viewer.scope, owned
+    )))
+}
+
 /// The library stamp as sent: the first 16 bytes of the SHA-1 of `raw`, in hex.
-fn stamp_digest(raw: &str) -> String {
+pub(super) fn stamp_digest(raw: &str) -> String {
     let digest = Sha1::digest(raw.as_bytes());
     let mut out = String::with_capacity(32);
     for b in digest.iter().take(16) {
@@ -860,13 +893,55 @@ fn visible_banks_stamp(g: &Connection, ids: &BTreeSet<i64>) -> Result<String, Db
     Ok(out)
 }
 
+/// Deletes the statistics and the record items of `questions`: of every user, or of `only_user`. By question, not record by
+/// record (the store lock is held until the commit). Returns the records that lost items.
+fn delete_study_data(
+    c: &Connection,
+    questions: &[String],
+    only_user: Option<i64>,
+) -> Result<BTreeSet<i64>, DbError> {
+    let (stats, items) = match only_user {
+        None => (String::new(), String::new()),
+        Some(user) => (
+            format!(" AND user_id={user}"),
+            format!(" AND attempt_id IN (SELECT id FROM attempts WHERE user_id={user})"),
+        ),
+    };
+    exec_in_chunks(
+        c,
+        &format!("DELETE FROM user_stats WHERE question_id IN ({{marks}}){stats}"),
+        questions,
+    )?;
+    let mut touched = BTreeSet::new();
+    for chunk in questions.chunks(IN_CHUNK) {
+        let marks = vec!["?"; chunk.len()].join(",");
+        let mut st = c.prepare(&format!(
+            "SELECT DISTINCT attempt_id FROM attempt_items WHERE question_id IN ({marks}){items}"
+        ))?;
+        let rows = st.query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
+            r.get::<_, i64>(0)
+        })?;
+        for row in rows {
+            touched.insert(row?);
+        }
+    }
+    exec_in_chunks(
+        c,
+        &format!("DELETE FROM attempt_items WHERE question_id IN ({{marks}}){items}"),
+        questions,
+    )?;
+    Ok(touched)
+}
+
 impl Store {
     /// v1.1 (C-B1): deletes the named sheets of bank `id` (questions of those sheets, active or retired), in one transaction.
     /// `Ok(None)` = no such bank, not manageable by the viewer, or a name that is not a sheet of it (nothing written);
     /// [`DbError::SheetsAll`] = every sheet is named (delete the bank instead); [`DbError::AiBankSheets`] = an AI bank (one
-    /// sheet; delete the bank instead). The wrong-answer statistics of the deleted questions are removed for every user (they
-    /// would be orphans); with `with_records` the exam items of those questions go too (the viewer's own when a bank manager,
-    /// everyone's for an administrator) and so do the exams left without any item. Without it the attempts stay as stored.
+    /// sheet; delete the bank instead). Without `with_records` the study data stays, as with [`Store::delete_bank_as`]: the
+    /// records show the questions as deleted, and importing the sheet into the same bank again brings the statistics back to
+    /// life (the ids are the same). With it the statistics and the exam items of those questions go (the viewer's own when a
+    /// bank manager, everyone's for an administrator), the exams left without any item too, and the score of the others is
+    /// worked out again from what is left.
     pub fn delete_sheets_as(
         &self,
         viewer: &Viewer,
@@ -914,47 +989,19 @@ impl Store {
                     del.execute(params![id, name])?;
                 }
             }
-            exec_in_chunks(
-                c,
-                "DELETE FROM user_stats WHERE question_id IN ({marks})",
-                &question_ids,
-            )?;
             if with_records {
                 // Every user (administrator) or only the viewer
-                let whose = if viewer.admin {
-                    String::new()
-                } else {
-                    format!(
-                        " AND attempt_id IN (SELECT id FROM attempts WHERE user_id={})",
-                        viewer.user
-                    )
-                };
-                let mut touched: BTreeSet<i64> = BTreeSet::new();
-                for chunk in question_ids.chunks(IN_CHUNK) {
-                    let marks = vec!["?"; chunk.len()].join(",");
-                    let mut st = c.prepare(&format!(
-                        "SELECT DISTINCT attempt_id FROM attempt_items WHERE question_id IN ({marks}){whose}"
-                    ))?;
-                    let rows = st.query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
-                        r.get::<_, i64>(0)
-                    })?;
-                    for row in rows {
-                        touched.insert(row?);
-                    }
-                }
-                // By question, not exam by exam: the store lock is held until the commit
-                exec_in_chunks(
-                    c,
-                    &format!("DELETE FROM attempt_items WHERE question_id IN ({{marks}}){whose}"),
-                    &question_ids,
-                )?;
+                let only_user = (!viewer.admin).then_some(viewer.user);
+                let touched = delete_study_data(c, &question_ids, only_user)?;
                 // Only the touched exams: one that was empty before stays
                 let mut del = c.prepare(
                     "DELETE FROM attempts WHERE id=?1 \
                      AND NOT EXISTS (SELECT 1 FROM attempt_items WHERE attempt_id=?1)",
                 )?;
                 for attempt in touched {
-                    del.execute(params![attempt])?;
+                    if del.execute(params![attempt])? == 0 {
+                        recount_attempt(c, attempt, &named)?;
+                    }
                 }
             }
             // The pictures only the deleted questions named
@@ -977,7 +1024,7 @@ impl Store {
     /// Deletes bank `id` in one transaction: its questions (active and retired), its import history, who may see it
     /// (`user_banks`), its pictures and the bank row. With `with_records` also its study data: the `user_stats` and `attempt_items` rows of
     /// those questions, and every exam record whose `banks` snapshot names only this bank or banks deleted earlier (with the
-    /// rest of its detail) — of every user when an administrator deletes it, of the viewer only otherwise (other users'
+    /// rest of its detail; the score of a record that also has other questions is worked out again from them) — of every user when an administrator deletes it, of the viewer only otherwise (other users'
     /// records stay; their questions then show as deleted). `Ok(None)` = no such bank; [`DbError::NotBankOwner`] = the viewer
     /// may not delete it (both: nothing written).
     pub fn delete_bank_as(
@@ -1009,38 +1056,7 @@ impl Store {
             c.execute("DELETE FROM bank_figures WHERE bank_id=?1", params![id])?;
             c.execute("DELETE FROM banks WHERE id=?1", params![id])?;
             if with_records {
-                match only_user {
-                    None => {
-                        exec_in_chunks(
-                            c,
-                            "DELETE FROM user_stats WHERE question_id IN ({marks})",
-                            &question_ids,
-                        )?;
-                        exec_in_chunks(
-                            c,
-                            "DELETE FROM attempt_items WHERE question_id IN ({marks})",
-                            &question_ids,
-                        )?;
-                    }
-                    Some(user) => {
-                        let user_sql = user.to_string();
-                        exec_in_chunks(
-                            c,
-                            &format!(
-                                "DELETE FROM user_stats WHERE user_id={user_sql} AND question_id IN ({{marks}})"
-                            ),
-                            &question_ids,
-                        )?;
-                        exec_in_chunks(
-                            c,
-                            &format!(
-                                "DELETE FROM attempt_items WHERE question_id IN ({{marks}}) \
-                                 AND attempt_id IN (SELECT id FROM attempts WHERE user_id={user_sql})"
-                            ),
-                            &question_ids,
-                        )?;
-                    }
-                }
+                let mut touched = delete_study_data(c, &question_ids, only_user)?;
                 // Exams that drew from this bank and from no bank that still exists (an exam mixing this bank with one
                 // deleted earlier would otherwise be left behind as an empty record)
                 let remaining: HashSet<i64> = {
@@ -1073,6 +1089,10 @@ impl Store {
                         params![attempt_id],
                     )?;
                     c.execute("DELETE FROM attempts WHERE id=?1", params![attempt_id])?;
+                    touched.remove(&attempt_id);
+                }
+                for attempt in touched {
+                    recount_attempt(c, attempt, &HashSet::new())?;
                 }
             }
             Ok(Some(DeletedBank {

@@ -4,7 +4,7 @@
 import { fetchUsage, type UsagePeriod } from '../../api/ai-admin.ts';
 import { pagedTable, type PtColumn } from '../../components/paged-table.ts';
 import { usageBarCard, usageLineCard } from '../../components/usage-charts.ts';
-import { barPercent, connLabel, convTotals, todayCell } from '../../domain/ai-settings.ts';
+import { barPercent, callsExempt, connLabel, convTotals, todayCell } from '../../domain/ai-settings.ts';
 import { formatBig, modelRows, parsePeriod, purposeRows, tokenLabel, USAGE_PERIODS } from '../../domain/usage-bars.ts';
 import { errorText } from '../../i18n/errors.ts';
 import { localeTag, t, tn, type MsgKey } from '../../i18n/index.ts';
@@ -16,9 +16,13 @@ import { A, num, redraw, when, writePeriod } from './state.ts';
 const periodLabel = (p: UsagePeriod): string => (p === '12h' ? t('ai.set.last12h') : p === 'today' ? t('ai.set.today') : t('ai.set.days', { n: p }));
 /** The seven features of the usage chart (UC-1), in the order of the bars */
 const PURPOSES = ['chat', 'hint', 'explain', 'summary', 'assess', 'generate', 'import'] as const;
+/** The name of a feature; the server also sends a row "other" (model lists, connection tests) */
+const purposeName = (p: string): string =>
+  t((PURPOSES as readonly string[]).includes(p) ? `ai.set.usage.purpose.${p}` as MsgKey : 'ai.set.uc.other');
 
 export async function loadUsage(): Promise<void> {
   const days = A.usageDays;
+  A.readAt.usage = Date.now();
   try {
     const u = await fetchUsage(days);
     if (days !== A.usageDays) return;
@@ -81,6 +85,9 @@ type UsageUser = AiUsage['byUser'][number];
 function usageUsersTable(rows: UsageUser[], perDay: number | undefined): HTMLElement {
   const nameOf = (r: UsageUser): string => (r.userId == null ? t('ai.set.deletedUsers') : r.username ?? `#${r.userId}`);
   const numCmp = (f: (r: UsageUser) => number) => (a: UsageUser, b: UsageUser): number => f(a) - f(b);
+  // The usage rows have no role: the list of the AI+ users names the administrators
+  const roles = new Map((A.users ?? []).map((u) => [u.id, u.role]));
+  const noLimit = (r: UsageUser): boolean => r.userId != null && callsExempt(roles.get(r.userId), A.limits?.limits);
   const col = (key: string, label: MsgKey, cls: string, text = false): PtColumn => ({ key, label: t(label), cls, text, short: t(`ai.set.short.${key}` as MsgKey) });
   return pagedTable<UsageUser>({
     id: 'usage-users', rows, name: nameOf, cardsAt: 'mini', tableClass: 'ais-table ais-mini',
@@ -97,7 +104,7 @@ function usageUsersTable(rows: UsageUser[], perDay: number | undefined): HTMLEle
     },
     renderRow: (r) => h('tr', null,
       h('th', { scope: 'row', title: cacheLine(r, num) }, nameOf(r)), countsCells(r),
-      h('td', { class: 'n ais-c ais-today' }, todayCell(r.today, perDay)),
+      h('td', { class: 'n ais-c ais-today' }, todayCell(r.today, perDay, noLimit(r))),
       h('td', { class: 'ais-when' }, when(r.lastAt))),
   });
 }
@@ -173,14 +180,14 @@ export function usageSection(): HTMLElement {
         u.byPurpose
           ? usageBarCard({
             pref: 'purpose', kind: 'purpose', exact: num,
-            rows: purposeRows(PURPOSES, u.byPurpose, u.totals, (k) => t(`ai.set.usage.purpose.${k}` as MsgKey), t('ai.set.uc.other')),
+            rows: purposeRows(PURPOSES, u.byPurpose, u.totals, purposeName, t('ai.set.uc.other')),
           })
           : null,
         u.byPurpose
           ? h('div', { class: 'ais-tablewrap sr-only' }, h('table', { class: 'ais-table ais-cards' },
             h('thead', null, h('tr', null, h('th', { scope: 'col' }, t('ai.set.usage.byPurpose')), countsHead())),
             h('tbody', null, u.byPurpose.map((r) => h('tr', null,
-              h('th', { scope: 'row' }, t(`ai.set.usage.purpose.${r.purpose}` as MsgKey)), countsCells(r), sumCell(r))))))
+              h('th', { scope: 'row' }, purposeName(r.purpose)), countsCells(r), sumCell(r))))))
           : null,
         // A-OWNER-63: the same 调用次数 | Token 数 switch as the bar charts
         usageLineCard({ unit: u.unit, from: u.from, to: u.to, rows: u.byPeriod, format: num }),

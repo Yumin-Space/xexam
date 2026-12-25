@@ -1,7 +1,7 @@
 //! Binary entry point: parses arguments and starts the server; the `healthcheck` subcommand is the container self-check.
 //!
 //! Subcommands: `serve` (default) | `healthcheck` | `import <xlsx>` | `migrate-progress [progress.json]` |
-//! `reset-password <username>` (v0.6: locked-out recovery).
+//! `reset-password <username>` (v0.6: locked-out recovery) | `backup` (v3.8: a copy of the database, also while it is in use).
 //! The legacy form `--import <xlsx>` is also accepted.
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -22,6 +22,7 @@ enum Cmd {
     Import(PathBuf),
     MigrateProgress(Option<PathBuf>),
     ResetPassword(String),
+    Backup,
     Help,
     ResetPasswordHelp,
 }
@@ -41,6 +42,7 @@ const USAGE: &str = "Usage:
   xexam-backend import <question-bank.xlsx> [--data DIR]       (also accepts --import <question-bank.xlsx>)
   xexam-backend migrate-progress [progress.json] [--data DIR]
   xexam-backend reset-password <username> [--data DIR]      (see: xexam-backend reset-password --help)
+  xexam-backend backup [--data DIR]                         (copies the database to <data>/backups, also while it is in use)
 Environment variables: XEXAM_DATA XEXAM_HOST XEXAM_PORT XEXAM_ALLOWED_HOSTS XEXAM_ALLOWED_ORIGINS XEXAM_ALLOW_ANY_HOST XEXAM_COOKIE_SECURE XEXAM_PARSE_TIMEOUT_SECS XEXAM_LOG XEXAM_SQLITE_JOURNAL XEXAM_LINK_DIR XEXAM_INTERNAL_TOKEN XEXAM_BEHIND_PROXY XEXAM_FRONTEND_PEERS XEXAM_INTERNAL_TOKEN_REQUIRED XEXAM_PUSH_SUBJECT XEXAM_PUSH_VAPID_KEY";
 
 const RESET_PASSWORD_USAGE: &str = "Usage:
@@ -135,6 +137,12 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
                 return Err("reset-password takes exactly one username".to_string());
             }
             a.cmd = Cmd::ResetPassword(name.clone());
+        }
+        (Some("backup"), None) => {
+            if !positional.is_empty() {
+                return Err("backup takes no argument except --data".to_string());
+            }
+            a.cmd = Cmd::Backup;
         }
         (Some("help"), None) => a.cmd = Cmd::Help,
         (Some(other), None) => return Err(format!("unknown subcommand: {other}")),
@@ -247,15 +255,15 @@ fn open_store(data_dir: &Path, journal: JournalMode) -> Result<Arc<Store>, Strin
             others.join(", ")
         ));
     }
+    let backups = data_dir.join(xexam_backend::database::BACKUP_DIR);
     let opened = Store::open_with(&db_path, Arc::new(SystemClock), journal).map_err(|e| match e {
         DbError::Backup(_) => format!(
             "cannot open database: {e}. The database was NOT upgraded and is unchanged. Make sure {} can be created and written (disk space, permissions), then start again.",
-            data_dir.join(xexam_backend::database::BACKUP_DIR).display()
+            backups.display()
         ),
         DbError::Migration(_) => {
             // The copy written before the upgrade, or the one an earlier failed start kept, is the newest file there
-            let dir = data_dir.join(xexam_backend::database::BACKUP_DIR);
-            match newest_backup(&dir) {
+            match newest_backup(&backups) {
                 Some(copy) => format!(
                     "cannot open database: {e}. Nothing was changed; a copy is kept at {}.",
                     copy.display()
@@ -282,6 +290,11 @@ fn open_store(data_dir: &Path, journal: JournalMode) -> Result<Arc<Store>, Strin
             "Converted the question bank access of a database written by a v0.7 pre-release to the released format.",
         ),
         (None, false) => {}
+    }
+    if store.migration_backup().is_some() {
+        if let Some(line) = old_copies_line(&backups) {
+            say(&line);
+        }
     }
     report_migration(store.migration_report());
     if store.created_default_admin() {
@@ -310,19 +323,34 @@ fn open_store(data_dir: &Path, journal: JournalMode) -> Result<Arc<Store>, Strin
     Ok(store)
 }
 
-/// The most recently written file of the backup directory (the copy of the upgrade that just failed), if any.
-fn newest_backup(dir: &Path) -> Option<std::path::PathBuf> {
-    std::fs::read_dir(dir)
-        .ok()?
-        .filter_map(|e| e.ok())
-        .filter(|e| {
-            e.file_name()
-                .to_str()
-                .is_some_and(|n| n.starts_with("xexam-schema") && n.ends_with(".db"))
-        })
-        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+/// The most recently written complete copy in the backup directory (the one of the upgrade that just failed), if any.
+fn newest_backup(dir: &Path) -> Option<PathBuf> {
+    xexam_backend::database::upgrade_copies(dir)
+        .into_iter()
+        .map(|(path, _)| path)
+        .filter(|p| xexam_backend::database::is_complete_copy(p))
+        .filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p)))
         .max()
         .map(|(_, p)| p)
+}
+
+/// After an upgrade: how much room the copies of all upgrades take (nothing removes them). `None` with a single one.
+fn old_copies_line(dir: &Path) -> Option<String> {
+    let copies = xexam_backend::database::upgrade_copies(dir);
+    let bytes: u64 = copies.iter().map(|(_, size)| size).sum();
+    (copies.len() > 1).then(|| {
+        format!(
+            "{} copies of older versions use {} in {}; you can delete the ones you no longer need.",
+            copies.len(),
+            megabytes(bytes),
+            dir.display()
+        )
+    })
+}
+
+/// A size for a status line: `12.3 MB`.
+fn megabytes(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
 }
 
 /// One log line per non-zero item of the schema-11 upgrade and of the every-open checks (see `MigrationReport`).
@@ -602,6 +630,33 @@ fn run_reset_password(username: &str, data_dir: &Path, journal: JournalMode) -> 
     }
 }
 
+/// `backup`: a copy of the database in `<data>/backups`, also while the server is running.
+fn run_backup(data_dir: &Path) -> i32 {
+    let db_path = data_dir.join("xexam.db");
+    if !db_path.is_file() {
+        let shown = std::path::absolute(&db_path).unwrap_or(db_path);
+        say(&format!(
+            "There is no database at {}. Pass --data <dir> or set XEXAM_DATA to the data directory that serve uses.",
+            shown.display()
+        ));
+        return 1;
+    }
+    match xexam_backend::database::backup_now(&db_path) {
+        Ok(path) => {
+            let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+            say(&format!("Saved {} ({}).", path.display(), megabytes(size)));
+            0
+        }
+        Err(e) => {
+            say(&format!(
+                "No copy was made: {e}. Make sure {} can be written and the disk has room for a second copy of the database.",
+                data_dir.join(xexam_backend::database::BACKUP_DIR).display()
+            ));
+            1
+        }
+    }
+}
+
 fn run_migrate(path: Option<PathBuf>, data_dir: &Path, journal: JournalMode) -> i32 {
     let store = match open_store(data_dir, journal) {
         Ok(s) => s,
@@ -663,6 +718,18 @@ async fn serve(cfg: Config) -> i32 {
             return 1;
         }
     };
+    // Before anybody waits for an answer: it can take a while
+    match store.compact() {
+        Ok(None) => {}
+        Ok(Some((before, after))) => say(&format!(
+            "Gave unused room in the database file back to the disk: {} -> {}.",
+            megabytes(before.unsigned_abs()),
+            megabytes(after.unsigned_abs())
+        )),
+        Err(e) => {
+            tracing::warn!("could not give unused room in the database file back to the disk: {e}")
+        }
+    }
     // Once per start: the journal mode in effect (a refused switch was already logged as a warning)
     if cfg.sqlite_journal == JournalMode::Delete {
         tracing::info!(
@@ -822,6 +889,7 @@ async fn serve(cfg: Config) -> i32 {
     let app = build_router(state.clone());
     // The tail of a burst of refused sign-ins is logged by this timer (the throttle never logs per attempt)
     let refusal_reports = xexam_backend::api::auth::spawn_refusal_reports(state.clone());
+    let preview_purge = xexam_backend::api::spawn_preview_purge(state.clone());
 
     let notify = Arc::new(tokio::sync::Notify::new());
     let n2 = notify.clone();
@@ -858,6 +926,7 @@ async fn serve(cfg: Config) -> i32 {
         }
     }
     refusal_reports.abort();
+    preview_purge.abort();
     push_scheduler.abort();
     for m in monitors {
         m.abort();
@@ -914,6 +983,7 @@ fn main() {
             0
         }
         Cmd::ResetPassword(name) => run_reset_password(&name, &cfg.data_dir, cfg.sqlite_journal),
+        Cmd::Backup => run_backup(&cfg.data_dir),
         Cmd::Healthcheck => i32::from(!healthcheck(cfg.port)),
         Cmd::Import(path) => run_import(&path, &cfg.data_dir, cfg.sqlite_journal),
         Cmd::MigrateProgress(path) => run_migrate(path, &cfg.data_dir, cfg.sqlite_journal),
@@ -1008,6 +1078,66 @@ mod tests {
         assert_eq!(
             p(&["reset-password", "admin", "-h"]).unwrap().cmd,
             Cmd::ResetPasswordHelp
+        );
+    }
+
+    #[test]
+    fn backup_command() {
+        assert_eq!(
+            p(&["backup", "--data", "d"]).unwrap(),
+            Args {
+                cmd: Cmd::Backup,
+                data: Some(PathBuf::from("d")),
+                host: None,
+                port: None,
+                allow_shutdown: false
+            }
+        );
+        assert!(p(&["backup", "out.db"]).is_err());
+        assert_eq!(p(&["backup", "--help"]).unwrap().cmd, Cmd::Help);
+    }
+
+    #[test]
+    fn backup_copies_an_existing_database_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        assert_eq!(run_backup(&data), 1);
+        assert!(!data.exists(), "nothing is created");
+        let store = open_store(&data, JournalMode::Wal).unwrap();
+        assert_eq!(run_backup(&data), 0, "while it is open");
+        let copies: Vec<_> = std::fs::read_dir(data.join("backups"))
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .collect();
+        assert_eq!(copies.len(), 1);
+        assert!(xexam_backend::database::is_complete_copy(&copies[0]));
+        drop(store);
+    }
+
+    #[test]
+    fn old_copies_are_counted_and_the_newest_complete_one_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str, bytes: &[u8]| std::fs::write(dir.path().join(name), bytes).unwrap();
+        assert_eq!(old_copies_line(&dir.path().join("none")), None);
+        drop(open_store(dir.path(), JournalMode::Wal).unwrap());
+        let whole = std::fs::read(dir.path().join("xexam.db")).unwrap();
+        file("xexam-schema13-20260102-030405.db", &whole);
+        assert_eq!(old_copies_line(dir.path()), None, "one is the normal case");
+        // Not copies of an upgrade
+        file("xexam-manual-20260102-030405.db", &whole);
+        file("xexam-schema-notes.db", b"x");
+        file("xexam-schema14-20260102-030405.db.part", b"x");
+        assert_eq!(old_copies_line(dir.path()), None);
+        // A cut-off copy of an older version takes room, but is not the one to restore
+        file("xexam-schema14-20260102-030406.db", &[0; 4096]);
+        let line = old_copies_line(dir.path()).unwrap();
+        assert!(
+            line.starts_with("2 copies of older versions use "),
+            "{line}"
+        );
+        assert_eq!(
+            newest_backup(dir.path()),
+            Some(dir.path().join("xexam-schema13-20260102-030405.db"))
         );
     }
 

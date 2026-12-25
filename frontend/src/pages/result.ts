@@ -5,7 +5,8 @@ import '../styles/review.css';
 import '../styles/records.css';
 import { modeName, pageHead } from '../components/common.ts';
 import { iconButton } from '../components/icon-button.ts';
-import { reviewBlock, reviewItem } from '../components/review.ts';
+import { jumpButton } from '../components/review-jump.ts';
+import { reviewItem, reviewParts } from '../components/review.ts';
 import { resultCounts } from '../domain/exam-timer.ts';
 import { percentOf, shuffle } from '../domain/grading.ts';
 import { t, tn } from '../i18n/index.ts';
@@ -32,7 +33,8 @@ export function renderResult(): HTMLElement {
 
   // startExam asks first when an unsubmitted exam is saved (for example when saving this result failed and the answers were kept)
   // Again / retry start the same kind as this result: a practice continues as a practice
-  const again = (): void => void startExam(shuffle(R.results.map((r) => r.q)), R.mode, R.kind);
+  // (v3.8: again with the same time limit; the few wrong ones have none)
+  const again = (): void => void startExam(shuffle(R.results.map((r) => r.q)), R.mode, R.kind, { limit: R.limit });
   const retryWrong = (): void => void startExam(shuffle(R.results.filter((r) => !r.correct && !r.unanswered).map((r) => r.q)), 'retry', R.kind);
   const practice = R.kind === 'practice';
   const home = (): void => navigate({ name: 'study' });
@@ -55,7 +57,7 @@ export function renderResult(): HTMLElement {
     ? unsaved.state === 'saved'
       ? h('div', { class: 'callout res-unsaved', role: 'status' }, h('p', null, t('result.unsaved.done')))
       : h('div', { class: 'callout warn res-unsaved', role: 'status' },
-        h('p', null, t('result.unsaved')),
+        h('p', null, t(unsaved.auto ? 'result.unsaved.auto' : 'result.unsaved')),
         h('div', { class: 'acts' },
           h('button', {
             class: 'btn primary', type: 'button', disabled: unsaved.state === 'saving', 'aria-busy': unsaved.state === 'saving' ? 'true' : null,
@@ -72,13 +74,16 @@ export function renderResult(): HTMLElement {
     }),
   }));
 
-  // Icon actions (RS-1): the same DOM at every width; the text label shows beside the icon except on phones (CSS, `.lbl`)
+  // The other next steps (RS-1): the same DOM at every width: the label beside the icon, on phones under it (v3.8), only a phone
+  // turned sideways shows the icons alone (CSS, `.lbl`)
   const action = (icon: 'retake' | 'list' | 'study', label: string, onClick: () => void): HTMLElement => {
     const b = iconButton({ icon, label, onClick });
     b.classList.add('res-act');
     b.append(h('span', { class: 'lbl', 'aria-hidden': 'true' }, label));
     return b;
   };
+
+  const parts = reviewParts(`result:${R.key}`, rows, { get: () => S.rvFilter, set: (f) => { S.rvFilter = f; } });
 
   return h('div', { class: 'page page-result' },
     pageHead(t(practice ? 'result.titlePractice' : 'result.title')),
@@ -98,5 +103,6 @@ export function renderResult(): HTMLElement {
         action('retake', t(practice ? 'result.againPractice' : 'result.again'), again),
         recordId != null ? action('list', t('result.viewRecord'), () => navigate({ name: 'record', id: recordId })) : null,
         action('study', t('result.home'), home))),
-    reviewBlock(rows, { get: () => S.rvFilter, set: (f) => { S.rvFilter = f; } }));
+    parts.els,
+    jumpButton(rows, parts));
 }

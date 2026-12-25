@@ -18,8 +18,11 @@ use serde_json::Value;
 
 pub const MSG_BAD_RESULTS: &str = "成绩的格式不对";
 pub const MSG_NO_RESULTS: &str = "没有成绩可保存";
-const MAX_RESULTS: usize = 2000;
-const MAX_SHEETS: usize = 50;
+/// v3.8: more questions than this is an error (400), never a silent cut. The page starts no longer quiz (`MAX_QUIZ`).
+pub const MAX_RESULTS: usize = 10_000;
+pub const MSG_TOO_MANY_RESULTS: &str = "一次最多保存 10000 道题的成绩";
+/// A workbook has at most this many sheets (see `parser::workbook`)
+const MAX_SHEETS: usize = 1000;
 const MAX_SECONDS: i128 = 7 * 86400;
 /// The shortest and the longest time limit of a timed exam, in seconds (`attempts.time_limit`'s CHECK).
 const MIN_LIMIT: i128 = 60;
@@ -70,9 +73,13 @@ fn clean_seconds(v: Option<&PyVal>) -> i64 {
 /// The latest start time `"startedAt"` may name (unix seconds, the year 2100); anything else is stored as NULL.
 const MAX_STARTED_AT: i128 = 4_102_444_800;
 
+/// The longest `"ago"` (30 days).
+const MAX_AGO: i128 = 30 * 86400;
+
 /// v0.9: the optional `"key"` (32 lower-case hex digits) and `"startedAt"` (an integer of unix seconds, 1 to the year 2100)
 /// of a request: the session the record is saved from. Each is looked at on its own and an invalid or missing one is `None`
-/// (stored as NULL): a request is never refused because of them, so older clients keep working.
+/// (stored as NULL): a request is never refused because of them, so older clients keep working. v3.8: the same goes for
+/// `"ago"`, the seconds since the session was finished (0 to 30 days; anything else is 0 = just now).
 pub fn clean_session_tag(d: &PyVal) -> SessionTag {
     let key = match d.get("key") {
         Some(PyVal::Str(s))
@@ -86,7 +93,15 @@ pub fn clean_session_tag(d: &PyVal) -> SessionTag {
         Some(PyVal::Int(i)) if (1..=MAX_STARTED_AT).contains(i) => i64::try_from(*i).ok(),
         _ => None,
     };
-    SessionTag { key, started_at }
+    let ago = match d.get("ago") {
+        Some(PyVal::Int(i)) if (0..=MAX_AGO).contains(i) => i64::try_from(*i).unwrap_or(0),
+        _ => 0,
+    };
+    SessionTag {
+        key,
+        started_at,
+        ago,
+    }
 }
 
 /// v1.1: the time limit of a request: an integer of seconds in `MIN_LIMIT ..= MAX_LIMIT`, else `None` (missing, null, out of
@@ -129,9 +144,12 @@ pub fn clean_attempt_with_answers(d: &PyVal) -> Result<(Attempt, AttemptAnswers)
     let PyVal::List(items) = raw_results else {
         return Err(MSG_BAD_RESULTS.to_string());
     };
+    if items.len() > MAX_RESULTS {
+        return Err(MSG_TOO_MANY_RESULTS.to_string());
+    }
     let mut results = Vec::new();
     let mut answers = Vec::new();
-    for r in items.iter().take(MAX_RESULTS) {
+    for r in items {
         if let (Some(PyVal::Str(id)), Some(PyVal::Bool(correct))) = (r.get("id"), r.get("correct"))
         {
             results.push(AttemptResult {
@@ -201,7 +219,8 @@ mod tests {
             tag(&format!(r#"{{"key":"{key}","startedAt":1780000000}}"#)),
             SessionTag {
                 key: Some(key.to_string()),
-                started_at: Some(1_780_000_000)
+                started_at: Some(1_780_000_000),
+                ago: 0
             }
         );
         // Each one on its own; anything invalid is dropped
@@ -226,6 +245,19 @@ mod tests {
             assert_eq!(tag(bad).started_at, None, "{bad}");
         }
         assert_eq!(tag(r#"{"startedAt":1}"#).started_at, Some(1));
+        for (text, want) in [
+            ("0", 0),
+            ("90", 90),
+            ("2592000", 2_592_000),
+            ("2592001", 0),
+            ("-1", 0),
+            ("1.5", 0),
+            (r#""90""#, 0),
+            ("true", 0),
+            ("null", 0),
+        ] {
+            assert_eq!(tag(&format!(r#"{{"ago":{text}}}"#)).ago, want, "{text}");
+        }
         assert_eq!(
             tag(r#"{"startedAt":4102444800}"#).started_at,
             Some(4_102_444_800)
@@ -293,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn id_truncated_by_chars_and_results_capped() {
+    fn id_truncated_by_chars_and_too_many_results_refused() {
         let long = "令".repeat(100);
         let a = clean(&format!(
             r#"{{"results":[{{"id":"{long}","correct":true}}]}}"#
@@ -302,14 +334,13 @@ mod tests {
         assert_eq!(a.results[0].id.chars().count(), 64);
         let many = vec![r#"{"id":"a","correct":true}"#; 2500].join(",");
         let a = clean(&format!(r#"{{"results":[{many}]}}"#)).unwrap();
-        assert_eq!(a.results.len(), 2000);
-        // Only the first 2000 are taken: valid items after that do not fill in
-        let mut parts = vec!["1"; 2000];
-        parts.push(r#"{"id":"late","correct":true}"#);
-        assert_eq!(
-            clean(&format!(r#"{{"results":[{}]}}"#, parts.join(","))).unwrap_err(),
-            MSG_NO_RESULTS
-        );
+        assert_eq!(a.results.len(), 2500, "nothing is cut");
+        let list = |n: usize| {
+            let items = vec![r#"{"id":"a","correct":true}"#; n].join(",");
+            clean(&format!(r#"{{"results":[{items}]}}"#))
+        };
+        assert_eq!(list(10_000).unwrap().results.len(), 10_000);
+        assert_eq!(list(10_001).unwrap_err(), MSG_TOO_MANY_RESULTS);
     }
 
     #[test]
@@ -324,7 +355,7 @@ mod tests {
             .unwrap();
             assert!(a.sheets.is_empty(), "{v}");
         }
-        let many = (0..60)
+        let many = (0..1100)
             .map(|i| format!("\"s{i}\""))
             .collect::<Vec<_>>()
             .join(",");
@@ -332,7 +363,7 @@ mod tests {
             r#"{{"results":[{{"id":"a","correct":true}}],"sheets":[{many}]}}"#
         ))
         .unwrap();
-        assert_eq!(a.sheets.len(), 50);
+        assert_eq!(a.sheets.len(), 1000);
         let long = "あ".repeat(100);
         let a = clean(&format!(
             r#"{{"results":[{{"id":"a","correct":true}}],"sheets":["{long}"]}}"#

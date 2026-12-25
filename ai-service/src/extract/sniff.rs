@@ -1,5 +1,6 @@
 //! File type detection (IX-2): the extension lists, then the content. Content wins over the extension for the binary
 //! kinds (a PDF named `.docx` is read as a PDF).
+use super::xmlx::XmlBudget;
 use super::{zipx, ExtractError, FileKind, Limits};
 
 /// Old binary Office and similar formats.
@@ -124,21 +125,26 @@ pub fn detect(bytes: &[u8], ext: &str) -> Result<FileKind, ExtractError> {
     detect_with(bytes, ext, &Limits::default())
 }
 
-/// Full detection (`word/document.xml` → DOCX, `xl/workbook.xml` → XLSX, `ppt/presentation.xml` → PPTX, none →
-/// `Corrupt`).
+/// Full detection (`word/document.xml` → DOCX, `xl/workbook.xml` → XLSX, `ppt/presentation.xml` → PPTX; a main part with
+/// another name is found through the package relationships and decided by its folder; none → `Corrupt`).
 pub fn detect_with(bytes: &[u8], ext: &str, limits: &Limits) -> Result<FileKind, ExtractError> {
     let ext = ext.to_ascii_lowercase();
     by_ext(&ext)?;
     if let Magic::Zip = magic(bytes) {
-        let pkg = zipx::ZipPkg::open(bytes, limits)?;
-        return if pkg.has("word/document.xml") {
-            Ok(FileKind::Docx)
+        let mut pkg = zipx::ZipPkg::open(bytes, limits)?;
+        if pkg.has("word/document.xml") {
+            return Ok(FileKind::Docx);
         } else if pkg.has("xl/workbook.xml") {
-            Ok(FileKind::Xlsx)
+            return Ok(FileKind::Xlsx);
         } else if pkg.has("ppt/presentation.xml") {
-            Ok(FileKind::Pptx)
-        } else {
-            Err(ExtractError::Corrupt)
+            return Ok(FileKind::Pptx);
+        }
+        let main = zipx::main_part(&mut pkg, limits, &mut XmlBudget::default())?;
+        return match main.as_deref().and_then(|p| p.split_once('/')) {
+            Some(("word", _)) => Ok(FileKind::Docx),
+            Some(("xl", _)) => Ok(FileKind::Xlsx),
+            Some(("ppt", _)) => Ok(FileKind::Pptx),
+            _ => Err(ExtractError::Corrupt),
         };
     }
     sniff_magic(bytes, &ext)
@@ -242,5 +248,35 @@ mod tests {
         assert_eq!(detect(&plain_zip, "docx"), Err(ExtractError::Corrupt));
         // a PDF named .docx is read as a PDF
         assert_eq!(detect(b"%PDF-1.4 x", "docx"), Ok(FileKind::Pdf));
+    }
+
+    #[test]
+    fn a_main_part_with_another_name_is_found_through_the_package_relationships() {
+        let pkg = |target: &str, part: &str| {
+            testgen::zip_of(&[
+                ("_rels/.rels", testgen::root_rels(target).as_bytes()),
+                (part, b"<x/>"),
+            ])
+        };
+        for (part, kind) in [
+            ("word/document2.xml", FileKind::Docx),
+            ("xl/workbook2.xml", FileKind::Xlsx),
+            ("ppt/presentation2.xml", FileKind::Pptx),
+        ] {
+            assert_eq!(detect(&pkg(part, part), "docx"), Ok(kind));
+            assert_eq!(detect(&pkg(&format!("/{part}"), part), "docx"), Ok(kind));
+        }
+        for bad in [
+            "../word/document2.xml",
+            "https://example.com/word/document2.xml",
+            "word/missing.xml",
+            "other/document2.xml",
+        ] {
+            assert_eq!(
+                detect(&pkg(bad, "word/document2.xml"), "docx"),
+                Err(ExtractError::Corrupt),
+                "{bad}"
+            );
+        }
     }
 }

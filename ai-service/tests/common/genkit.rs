@@ -259,6 +259,7 @@ pub fn answer(s: &mut BackendState, path: &str, body: &Value) -> Result<Value, u
                         "options": seed["options"].as_array()?.iter()
                             .map(|o| json!({"en": o["en"], "zh": o["zh"], "ja": o["ja"]})).collect::<Vec<_>>(),
                         "answer": answer, "explanation": seed["explanation"], "diff": seed["diff"],
+                        "pictures": seed["pictures"],
                     }))
                 })
                 .collect();
@@ -536,11 +537,14 @@ fn convert_with(user: &str, region_of: &dyn Fn(&Value) -> String) -> String {
             let n = COUNTER.fetch_add(1, Ordering::SeqCst);
             let choices = slot["choices"].as_str().unwrap_or("keep");
             let kind = slot["kind"].as_str().unwrap_or("single");
-            // the stated answer
+            // the stated answer (in the text, or named in the slot)
+            let told = slot["answer"].as_array().map(|a| {
+                a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(",")
+            });
             let answer_line = rest.iter().find_map(|l| {
                 let t = l.trim();
                 t.strip_prefix("Answer:").map(|a| a.trim().to_string())
-            });
+            }).or(told);
             let mut options: Vec<(String, bool)> = Vec::new();
             match choices {
                 "keep" => {

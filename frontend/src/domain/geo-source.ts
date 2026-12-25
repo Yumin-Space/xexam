@@ -227,7 +227,8 @@ export function failureText(f: GeoFailure): { key: MsgKey; params: Params } {
     case 'tooLarge': return { key: 'users.geo.err.tooLarge', params: {} };
     case 'noFields': return { key: 'users.geo.err.noFields', params: {} };
     case 'keyProblem': return { key: 'users.geo.err.keyProblem', params: {} };
-    case 'rateLimited': return { key: 'users.geo.err.rateLimited', params: {} };
+    // 429 = the provider's own limit, not the cap of this app
+    case 'rateLimited': return f.status === 429 ? { key: 'users.geo.err.httpStatus', params: { status: 429 } } : { key: 'users.geo.err.rateLimited', params: {} };
     case 'notConfigured': return { key: 'users.geo.err.notConfigured', params: {} };
     case 'refused': return { key: 'users.geo.err.refused', params: {} };
     default: return { key: 'users.geo.err.unreachable', params: {} };

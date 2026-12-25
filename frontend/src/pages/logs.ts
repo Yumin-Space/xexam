@@ -10,29 +10,34 @@
 // v1.0 (phones first, LG-1…5): on a phone the lines have no box of their own, they use the page scroll (a swipe on them moves the
 // page), the toolbar is sticky under the top bar and a floating "Jump to latest" button appears when the end is out of view;
 // the toolbar is one row (level segments with icons and counts, a search icon that expands into the field, the live dot and the
-// Pause / Resume icon); the lead and the note on what is kept are an (i) tip; an entry reads as a level dot + icon, the
-// message and the last segment of its target, a tap opens the full time, target and message, and a date divider row marks a new
-// day. Wider screens keep the framed box and the one-line entries.
+// Pause / Resume icon); the lead and the note on what is kept are an (i) tip; an entry reads as a level dot + icon, a
+// small line with the time and the last segment of its target, and the message; a tap opens the full time, target and message, and a
+// date divider row marks a new day. Wider screens keep the framed box and the one-line entries.
+// At most LOG_WINDOW matching lines are drawn (the newest); "Show earlier lines" above them adds as many again. For a reader
+// who scrolled up, new lines are added and nothing above is taken away until they are back at the end. The counts and the search always
+// use every line the page keeps.
 // The page draws its list itself: a poll never redraws the whole page (the search field keeps its focus and text), and a
 // redraw of the page (another state change) keeps the lines, the filters and the scroll position.
 import '../styles/logs.css';
 import { ApiError } from '../api/client.ts';
 import { fetchLogs } from '../api/logs.ts';
-import { activityLog, type ActivityView } from '../components/activity-log.ts';
+import { activityLog, resetActivityLog, type ActivityView } from '../components/activity-log.ts';
 import { iconButton } from '../components/icon-button.ts';
 import { miniIcon, type MiniIcon } from '../components/mini-icons.ts';
 import { pageHead } from '../components/common.ts';
 import { infoTip } from '../components/tooltip.ts';
 import {
-  EMPTY_LOG, LEVEL_FILTERS, LOG_CAP, atBottom, createPoller, dateOf, endVisible, lastSegment, levelCounts, levelOf, linePasses, mergeChunk,
-  type Level, type LevelFilter, type LogLine, type LogState,
+  EMPTY_LOG, LEVEL_FILTERS, LOG_CAP, LOG_WINDOW, LOG_TABS, atBottom, createPoller, dateOf, endVisible, hashOfLogTab, lastSegment, levelCounts,
+  levelOf, linePasses, logTabOfHash, logWindow, mergeChunk, phoneMessage, type Level, type LevelFilter, type LogLine, type LogState, type LogTab,
 } from '../domain/logs.ts';
 import { errorText } from '../i18n/errors.ts';
 import { localeTag, t, tn, type MsgKey } from '../i18n/index.ts';
+import { goHash, noteUrl } from '../state/app-back.ts';
 import { onRouteChange, onSignedIn, render } from '../state/actions.ts';
 import { S, isAdmin } from '../state/store.ts';
 import { h, keepInView, scrollToY } from '../utils/dom.ts';
 import { PHONE_MQ, matches } from '../utils/media.ts';
+import { afterHold } from '../utils/pointer-hold.ts';
 
 const FILTER_LABEL: Record<LevelFilter, MsgKey> = { all: 'logs.filter.all', warn: 'logs.filter.warn', error: 'logs.filter.error' };
 const FILTER_ICON: Record<LevelFilter, MiniIcon> = { all: 'list', warn: 'warn', error: 'xCircle' };
@@ -54,6 +59,18 @@ let readError: unknown = null;
 let stick = true;
 /** The scroll position of the box while not at the bottom (restored after a redraw of the page; the box is not used on phones) */
 let savedTop = 0;
+/** How many matching lines are drawn at most */
+let shownMax = LOG_WINDOW;
+/** The first drawn line: while the reader is scrolled up, a redraw starts at this one again (more than `shownMax` lines may be drawn) */
+let firstSeq = Infinity;
+/** The newest lines again (another filter or search, the page left) */
+function newWindow(): void {
+  shownMax = LOG_WINDOW;
+  firstSeq = Infinity;
+}
+/** The pause between the last key in the search field and the new list */
+const SEARCH_WAIT_MS = 150;
+let searchTimer: number | undefined;
 /** The page is drawn for a phone (LG-1: no inner box, the page scrolls) */
 let phone = false;
 
@@ -62,6 +79,8 @@ interface View {
   box: HTMLElement;
   list: HTMLOListElement;
   empty: HTMLElement;
+  /** "Show earlier lines" above the list, while matching lines are left out */
+  earlier: HTMLButtonElement;
   count: HTMLElement;
   jump: HTMLButtonElement;
   status: HTMLElement;
@@ -114,9 +133,12 @@ onRouteChange((from, to) => {
     activity?.stop();
     activity = null;
     view = null;
+    resetActivityLog();
+    window.clearTimeout(searchTimer);
     // Next time the page opens at the newest lines
     stick = true;
     savedTop = 0;
+    newWindow();
   }
 });
 // A new sign-in (possibly another user): forget the lines and the error, read again
@@ -124,6 +146,8 @@ onSignedIn(() => {
   log = EMPTY_LOG;
   loaded = false;
   readError = null;
+  newWindow();
+  resetActivityLog();
 });
 
 async function poll(): Promise<void> {
@@ -139,7 +163,9 @@ async function poll(): Promise<void> {
     const wasBroken = readError != null || !loaded;
     loaded = true;
     readError = null;
-    if (r.reset || wasBroken) redrawList();
+    // The numbers start again after a restart of the backend
+    if (r.reset) firstSeq = Infinity;
+    if (r.reset || wasBroken) afterHold(redrawList);
     else appendLines(r.added);
   } catch (e) {
     // Signed out (401) or no longer an administrator (403): the app shows the sign-in or the "Not allowed" page; stop here
@@ -165,29 +191,36 @@ function lineEl(l: LogLine): HTMLLIElement {
 }
 
 /**
- * One entry on a phone (LG-4): a level dot + icon (the level word stays for screen readers), the message, the last segment of
- * the target muted at the end; a tap opens the full time and target under it (the message is then not clamped).
+ * One entry on a phone (LG-4): a level dot + icon (the level word stays for screen readers), a small line with the time of day and
+ * the last segment of the target, and under it the message; a tap opens the full time and target (the message is then whole).
  */
 function phoneLineEl(l: LogLine): HTMLLIElement {
   const lv = levelOf(l.level);
   const ic = LEVEL_ICON[lv];
-  const detail = h('div', { class: 'lg-detail', hidden: true },
-    h('span', { class: 'lg-time' }, l.time),
-    l.target ? h('span', { class: 'lg-target' }, l.target) : null);
+  const msg = h('span', { class: 'lg-msg' }, phoneMessage(l.target, l.message));
+  // Built when it is opened first: most rows never are
+  let detail: HTMLElement | null = null;
   const row = h('button', {
     type: 'button', class: 'lg-row', 'aria-expanded': 'false',
     onclick: () => {
       const open = row.getAttribute('aria-expanded') !== 'true';
       row.setAttribute('aria-expanded', String(open));
+      if (!detail) {
+        detail = h('div', { class: 'lg-detail' }, h('span', { class: 'lg-time' }, l.time), l.target ? h('span', { class: 'lg-target' }, l.target) : null);
+        li.append(detail);
+      }
       detail.hidden = !open;
+      // The opened row shows the line as the server wrote it
+      msg.textContent = open ? l.message : phoneMessage(l.target, l.message);
       li.classList.toggle('open', open);
     },
   },
   h('span', { class: 'lg-ic', 'aria-hidden': 'true' }, ic ? miniIcon(ic, 'lg-ic-i') : null),
   h('span', { class: 'sr-only' }, `${lv.toUpperCase()}: `),
-  h('span', { class: 'lg-msg' }, l.message),
-  l.target ? h('span', { class: 'lg-tail' }, lastSegment(l.target)) : null);
-  const li = h('li', { class: `lg-line lg-phone lv-${lv}`, 'data-seq': String(l.seq) }, row, detail);
+  h('span', { class: 'lg-body' },
+    h('span', { class: 'lg-when' }, h('span', null, dateOf(l.time) ? l.time.slice(11, 19) : l.time), l.target ? h('span', null, lastSegment(l.target)) : null),
+    msg));
+  const li = h('li', { class: `lg-line lg-phone lv-${lv}`, 'data-seq': String(l.seq) }, row);
   return li;
 }
 
@@ -222,8 +255,55 @@ function build(lines: readonly LogLine[], gap: boolean, lastDate: string): { els
   return { els, gap: pending, lastDate: date };
 }
 
+const passes = (l: LogLine): boolean => linePasses(l, level, query);
+
+const firstLine = (v: View): number => Number(v.list.querySelector<HTMLElement>('.lg-line')?.dataset.seq ?? Infinity);
+
+/** Draws the newest `max` matching lines from scratch (for a reader who scrolled up at least the ones drawn before) */
+function fill(v: View, max = shownMax): void {
+  window.clearTimeout(searchTimer);
+  const w = logWindow(log.lines, passes, max, stick ? Infinity : firstSeq);
+  const b = build(w.from ? log.lines.slice(w.from) : log.lines, false, '');
+  v.list.replaceChildren(...b.els);
+  v.gapPending = b.gap;
+  v.lastDate = b.lastDate;
+  firstSeq = firstLine(v);
+}
+
+/** Leaves out the oldest drawn lines over `shownMax` (only while the reader is at the end, so nothing moves under them) */
+function trim(v: View): void {
+  let over = v.list.querySelectorAll('.lg-line').length - shownMax;
+  if (over <= 0) return;
+  let date = '';
+  while (over > 0 && v.list.firstElementChild) {
+    const el = v.list.firstElementChild;
+    if (el.classList.contains('lg-line')) over -= 1;
+    else if (el.classList.contains('lg-day')) date = el.textContent ?? '';
+    el.remove();
+  }
+  const first = v.list.firstElementChild as HTMLElement | null;
+  if (phone && date && first && !first.classList.contains('lg-day')) first.before(dateEl(date, Number(first.dataset.seq)));
+}
+
+/** "Show earlier lines": as many again above the drawn ones, and what was on screen stays where it is */
+function showEarlier(): void {
+  const v = view;
+  if (!v) return;
+  const seq = v.list.querySelector<HTMLElement>('.lg-line')?.dataset.seq;
+  const topOf = (): number => (seq ? v.list.querySelector(`.lg-line[data-seq="${seq}"]`)?.getBoundingClientRect().top ?? 0 : 0);
+  const was = topOf();
+  shownMax += LOG_WINDOW;
+  fill(v, v.list.querySelectorAll('.lg-line').length + LOG_WINDOW);
+  refreshMeta();
+  const moved = topOf() - was;
+  if (phone) scrollToY(window.scrollY + moved, false);
+  else v.box.scrollTop += moved;
+  // The button is gone with the last line it can add: the keyboard goes on at the lines
+  if (v.earlier.hidden) (phone ? v.list.querySelector<HTMLElement>('.lg-row') : v.box)?.focus({ preventScroll: true });
+}
+
 function shownCount(): number {
-  return level === 'all' && !query.trim() ? log.lines.length : log.lines.filter((l) => linePasses(l, level, query)).length;
+  return level === 'all' && !query.trim() ? log.lines.length : log.lines.filter(passes).length;
 }
 
 /** Whether the reader is at the end of the lines (the box's bottom, or on a phone the last line within reach of the viewport) */
@@ -273,6 +353,9 @@ function refreshMeta(): void {
   v.empty.textContent = !loaded ? t('logs.loading') : n ? t('logs.noMatch') : t('logs.empty');
   v.list.hidden = shown === 0;
   v.jump.hidden = stick;
+  const left = shown - v.list.querySelectorAll('.lg-line').length;
+  v.earlier.hidden = left <= 0;
+  v.earlier.textContent = t('logs.earlier', { n: left.toLocaleString(localeTag()) });
   const counts = levelCounts(log.lines);
   for (const s of v.segs) {
     s.n.textContent = String(counts[s.f]);
@@ -292,10 +375,7 @@ function refreshMeta(): void {
 function redrawList(): void {
   const v = view;
   if (!v) return;
-  const b = build(log.lines, false, '');
-  v.list.replaceChildren(...b.els);
-  v.gapPending = b.gap;
-  v.lastDate = b.lastDate;
+  fill(v);
   showError();
   refreshMeta();
   if (stick) toBottom();
@@ -312,6 +392,8 @@ function appendLines(added: readonly LogLine[]): void {
     // Drop the drawn lines the page no longer keeps (over the cap)
     const first = log.lines[0]?.seq ?? Infinity;
     while (v.list.firstElementChild && Number((v.list.firstElementChild as HTMLElement).dataset.seq) < first) v.list.firstElementChild.remove();
+    if (stick) trim(v);
+    firstSeq = firstLine(v);
   }
   showError();
   refreshMeta();
@@ -347,6 +429,7 @@ function renderServiceLog(): HTMLElement {
       onclick: () => {
         if (level === f) return;
         level = f;
+        newWindow();
         for (const s of segs) s.btn.setAttribute('aria-pressed', String(s.f === level));
         redrawList();
       },
@@ -359,7 +442,9 @@ function renderServiceLog(): HTMLElement {
     autocomplete: 'off', spellcheck: 'false',
     oninput: () => {
       query = search.value;
-      redrawList();
+      newWindow();
+      window.clearTimeout(searchTimer);
+      searchTimer = window.setTimeout(redrawList, SEARCH_WAIT_MS);
     },
     onkeydown: (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -388,6 +473,7 @@ function renderServiceLog(): HTMLElement {
     const had = query !== '';
     searchOpen = false;
     query = '';
+    newWindow();
     search.value = '';
     syncSearch();
     if (had) redrawList();
@@ -403,8 +489,9 @@ function renderServiceLog(): HTMLElement {
 
   const list = h('ol', { class: 'lg-list' });
   const empty = h('p', { class: 'lg-empty', hidden: true });
+  const earlier = h('button', { type: 'button', class: 'btn lg-earlier', id: 'lg-earlier', hidden: true, onclick: () => showEarlier() });
   // On a phone the box has no frame, no scroller and no tab stop: the lines use the page scroll (LG-1)
-  const box = h('div', { class: 'lg-box', tabindex: phone ? null : '0', role: 'region', 'aria-label': t('logs.box') }, list, empty);
+  const box = h('div', { class: 'lg-box', tabindex: phone ? null : '0', role: 'region', 'aria-label': t('logs.box') }, earlier, list, empty);
   const jump = iconButton({
     icon: 'down', label: t('logs.jump'), showLabel: !phone, focusKey: 'lg-jump',
     onClick: () => {
@@ -424,11 +511,8 @@ function renderServiceLog(): HTMLElement {
   }, { passive: true });
   const err = h('div', { class: 'err lg-err', role: 'alert', hidden: true });
 
-  view = { box, list, empty, count, jump, status, statusText, runSlot, pausedShown: null, segs, err, gapPending: false, lastDate: '' };
-  const b = build(log.lines, false, '');
-  list.append(...b.els);
-  view.gapPending = b.gap;
-  view.lastDate = b.lastDate;
+  view = { box, list, empty, earlier, count, jump, status, statusText, runSlot, pausedShown: null, segs, err, gapPending: false, lastDate: '' };
+  fill(view);
   showError();
   refreshMeta();
 
@@ -458,33 +542,39 @@ function renderServiceLog(): HTMLElement {
 
 // ---------------------------------------------------------------- tabs (v1.3): Activity | Service log
 
-type Tab = 'activity' | 'service';
-let tab: Tab = 'activity';
+const TAB_LABEL: Record<LogTab, MsgKey> = { activity: 'logs.tab.activity', service: 'logs.tab.service' };
 let activity: ActivityView | null = null;
 
-function tabBar(): HTMLElement {
-  const one = (id: Tab, key: MsgKey): HTMLElement => h('button', {
-    type: 'button', 'aria-pressed': String(tab === id),
-    onclick: () => {
-      if (tab === id) return;
-      tab = id;
-      render();
-    },
-  }, t(key));
-  return h('div', { class: 'seg lg-tabs', role: 'group', 'aria-label': t('logs.title') }, one('activity', 'logs.tab.activity'), one('service', 'logs.tab.service'));
+/** Shows a tab: the hash keeps it (`#/logs?tab=service`), replaced in place, so a reload stays there and Back does not walk through tabs */
+function selectTab(k: LogTab): void {
+  if (logTabOfHash(window.location.hash) === k) return;
+  try {
+    window.history.replaceState(window.history.state, '', hashOfLogTab(k));
+    noteUrl();
+  } catch {
+    goHash(hashOfLogTab(k));
+  }
+  render();
+  document.getElementById(`lg-tab-${k}`)?.focus({ preventScroll: true });
+}
+
+function tabBar(tab: LogTab): HTMLElement {
+  return h('div', { class: 'seg lg-tabs', role: 'group', 'aria-label': t('logs.title') }, LOG_TABS.map((k) =>
+    h('button', { type: 'button', id: `lg-tab-${k}`, 'aria-pressed': String(tab === k), onclick: () => selectTab(k) }, t(TAB_LABEL[k]))));
 }
 
 export function renderLogs(): HTMLElement {
   activity?.stop();
   activity = null;
+  const tab = logTabOfHash(window.location.hash);
   if (tab === 'service') {
     const page = renderServiceLog();
-    page.children[0]?.after(tabBar());
+    page.children[0]?.after(tabBar(tab));
     return page;
   }
   // The service log's poll belongs to its own tab
   poller.stop();
   view = null;
   activity = activityLog();
-  return h('div', { class: 'page page-logs' }, pageHead(t('logs.title')), tabBar(), activity.el);
+  return h('div', { class: 'page page-logs' }, pageHead(t('logs.title')), tabBar(tab), activity.el);
 }

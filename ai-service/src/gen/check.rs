@@ -5,12 +5,12 @@
 
 use std::collections::HashSet;
 
-use crate::gen::dedup::norm;
+use crate::gen::dedup::{norm, option_norm};
 use crate::gen::parse::RawQuestion;
 use crate::gen::plan::Slot;
 use crate::gen::text::{
-    chars, has_letter_ref, has_option_label, has_positional, looks_chinese, looks_english,
-    looks_japanese,
+    chars, has_letter_ref_in, has_positional, labelled_options, looks_chinese, looks_english,
+    looks_japanese, names_letters,
 };
 use crate::gen::Tri;
 
@@ -95,6 +95,11 @@ pub(crate) fn language_rule(t: &Tri) -> Result<(), Reject> {
     }
 }
 
+/// The stem calls things by letters in one of its languages, so "A is right" is about them (see [`names_letters`]).
+fn stem_names_letters(q: &RawQuestion) -> bool {
+    q.stem.all().iter().any(|s| names_letters(s))
+}
+
 /// Repairs what C8 would refuse: option labels ("A. ...") are dropped, and every letter reference in the options and
 /// the explanation becomes the quoted text of that option in the same language. `explanation_only`: the options stay
 /// as they are (the import keeps the source's option texts verbatim).
@@ -120,6 +125,7 @@ pub fn repair_letter_refs(q: &mut crate::gen::parse::RawQuestion, explanation_on
             }
         }
     }
+    let named = stem_names_letters(q);
     for lang in 0..3 {
         let texts: Vec<String> = q
             .options
@@ -127,7 +133,7 @@ pub fn repair_letter_refs(q: &mut crate::gen::parse::RawQuestion, explanation_on
             .map(|o| o.text.all()[lang].to_string())
             .collect();
         let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
-        let fix = |s: &mut String| *s = fix_letter_refs(s, &refs, lang);
+        let fix = |s: &mut String| *s = fix_letter_refs(s, &refs, lang, named);
         match lang {
             0 => fix(&mut q.explanation.en),
             1 => fix(&mut q.explanation.zh),
@@ -140,7 +146,7 @@ pub fn repair_letter_refs(q: &mut crate::gen::parse::RawQuestion, explanation_on
                     1 => &mut o.text.zh,
                     _ => &mut o.text.ja,
                 };
-                *t = fix_letter_refs(t, &refs, lang);
+                *t = fix_letter_refs(t, &refs, lang, named);
             }
         }
     }
@@ -176,7 +182,7 @@ pub fn check(q: &RawQuestion, slot: &Slot) -> Result<(), Reject> {
     for lang in 0..3 {
         let mut seen = HashSet::new();
         for o in &q.options {
-            if !seen.insert(norm(o.text.all()[lang])) {
+            if !seen.insert(option_norm(o.text.all()[lang])) {
                 return Err(Reject::DupOption);
             }
         }
@@ -189,14 +195,18 @@ pub fn check(q: &RawQuestion, slot: &Slot) -> Result<(), Reject> {
         return Err(Reject::PositionalOption);
     }
     // C8: letter references in explanations and options, labelled options.
-    if q.explanation.all().iter().any(|s| has_letter_ref(s))
-        || q.options.iter().any(|o| {
-            o.text
-                .all()
-                .iter()
-                .any(|s| has_letter_ref(s) || has_option_label(s))
-        })
-    {
+    option_letters(q)
+}
+
+/// C8: no text may refer to an option by its letter, and no option set may carry labels (the options are shuffled).
+pub(crate) fn option_letters(q: &RawQuestion) -> Result<(), Reject> {
+    let labelled = |lang: usize| {
+        let texts: Vec<&str> = q.options.iter().map(|o| o.text.all()[lang]).collect();
+        labelled_options(&texts)
+    };
+    let named = stem_names_letters(q);
+    let refers = |t: &Tri| t.all().iter().any(|s| has_letter_ref_in(s, named));
+    if refers(&q.explanation) || q.options.iter().any(|o| refers(&o.text)) || (0..3).any(labelled) {
         return Err(Reject::LetterRef);
     }
     Ok(())
@@ -367,10 +377,101 @@ mod tests {
         assert_eq!(check(&q, &s), Err(Reject::LetterRef));
         let mut q = good(&s);
         q.options[1].text.en = "A. Steam oven".into();
+        q.options[2].text.en = "B. Gas oven".into();
         assert_eq!(check(&q, &s), Err(Reject::LetterRef));
         let mut q = good(&s);
         q.options[1].text.zh = "（C）蒸气".into();
         assert_eq!(check(&q, &s), Err(Reject::LetterRef));
+    }
+
+    #[test]
+    fn letters_that_are_content_pass_the_repair_and_the_check() {
+        let s = slot(4, vec![1]);
+        for (k, text) in [
+            (0usize, "C: drive of the server"),
+            (1, "E. coli in the raw milk"),
+            (3, "C:\\Windows"),
+        ] {
+            let mut q = good(&s);
+            q.options[k].text.en = text.into();
+            repair_letter_refs(&mut q, false);
+            assert_eq!(q.options[k].text.en, text);
+            assert_eq!(check(&q, &s), Ok(()), "{text}");
+        }
+        let mut q = good(&s);
+        q.explanation.zh = "A项目的回收期比B项目短，所以先做它。".into();
+        q.explanation.ja = "ビタミンCが正常に働くためには水が要る。".into();
+        repair_letter_refs(&mut q, false);
+        assert_eq!(check(&q, &s), Ok(()));
+    }
+
+    #[test]
+    fn an_explanation_that_judges_options_by_letter_is_rewritten() {
+        let s = slot(4, vec![1]);
+        let mut q = good(&s);
+        q.explanation = Tri::new(
+            "B is correct because it is sharp. A and C are wrong.",
+            "正确答案是B。A错误，C也不对。",
+            "正解はBです。ほかは違います。",
+        );
+        assert_eq!(check(&q, &s), Err(Reject::LetterRef));
+        let b = q.options[1].text.clone();
+        repair_letter_refs(&mut q, false);
+        assert_eq!(check(&q, &s), Ok(()));
+        assert!(q.explanation.en.starts_with(&format!("\"{}\" is", b.en)));
+        assert!(q.explanation.zh.contains(&format!("“{}”", b.zh)));
+        assert!(q.explanation.ja.contains(&format!("「{}」", b.ja)));
+    }
+
+    #[test]
+    fn a_verdict_on_a_thing_that_the_stem_calls_by_a_letter_stays_as_written() {
+        let s = slot(4, vec![1]);
+        let mut q = good(&s);
+        q.stem.en =
+            "Technician A blames the fuse and technician B blames the relay. Who is right?".into();
+        q.options[2].text.en = "Neither A nor B is correct".into();
+        q.explanation.en = "A is right, because the fuse is open. B is wrong.".into();
+        let before = q.clone();
+        repair_letter_refs(&mut q, false);
+        assert_eq!(q.explanation.en, before.explanation.en);
+        assert_eq!(q.options[2].text.en, before.options[2].text.en);
+        assert_eq!(check(&q, &s), Ok(()));
+    }
+
+    #[test]
+    fn options_that_differ_only_in_symbols_are_different() {
+        let s = slot(4, vec![1]);
+        for set in [
+            ["a == b", "a != b", "a <= b", "a >= b"],
+            ["C", "C++", "C#", "Java"],
+            ["-5", "5", "10", "-10"],
+            ["n", "n!", "n?", "2n"],
+        ] {
+            let mut q = good(&s);
+            for (o, t) in q.options.iter_mut().zip(set) {
+                o.text = Tri::new(t, t, t);
+            }
+            assert_eq!(check(&q, &s), Ok(()), "{set:?}");
+        }
+        let mut q = good(&s);
+        q.options[0].text.en = "Probe.".into();
+        q.options[1].text.en = " probe".into();
+        assert_eq!(check(&q, &s), Err(Reject::DupOption));
+    }
+
+    #[test]
+    fn a_question_about_japanese_may_quote_it() {
+        let s = slot(4, vec![1]);
+        let mut q = good(&s);
+        q.stem = Tri::new(
+            "Which particle fits the blank in the sentence 「私_学生です」?",
+            "下列哪个助词最适合填入「私_学生です」的空格？",
+            "「私_学生です」の空欄に最も合う助詞はどれですか。",
+        );
+        for (o, t) in q.options.iter_mut().zip(["は", "を", "に", "で"]) {
+            o.text = Tri::new(t, t, t);
+        }
+        assert_eq!(check(&q, &s), Ok(()));
     }
 
     #[test]

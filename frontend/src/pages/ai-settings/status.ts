@@ -8,7 +8,7 @@ import { miniIcon, type MiniIcon } from '../../components/mini-icons.ts';
 import { offLabelKeys } from '../../domain/ai-features.ts';
 import { aiServiceOf, connBad, serviceCause, statusCards, type StatusCard, type SvcCause, type SvcProbe } from '../../domain/ai-settings.ts';
 import { aiCodeText } from '../../i18n/errors.ts';
-import { t, uiLang, type MsgKey } from '../../i18n/index.ts';
+import { t, tn, uiLang, type MsgKey } from '../../i18n/index.ts';
 import type { AiService, AiSettings } from '../../types/api.ts';
 import { h } from '../../utils/dom.ts';
 import { A, hooks, listSep, onPage, redraw, RECHECK_MS, setGroupOpen, when } from './state.ts';
@@ -184,7 +184,8 @@ export function cardText(c: StatusCard): string {
     const list = offLabelKeys(c.offFeatures).map((k) => t(k as MsgKey)).join(listSep(uiLang()));
     return t('ai.set.card.features.someOff', { list });
   }
-  return t(c.key as MsgKey, c.params);
+  const n = c.params.n;
+  return typeof n === 'number' ? tn(c.key as MsgKey, n, c.params) : t(c.key as MsgKey, c.params);
 }
 
 export function statusCardsRow(s: AiSettings): HTMLElement {

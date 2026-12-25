@@ -391,8 +391,9 @@ fn json_content_type(h: &HeaderMap) -> bool {
     )
 }
 
-/// Verifies the identity statement; an HMAC failure re-reads the token once (the token may have been rotated).
-fn identify(app: &AppState, headers: &HeaderMap) -> Result<Identity, ApiError> {
+/// Verifies the identity statement; an HMAC failure re-reads the token once (the token may have been rotated). `grace` =
+/// the seconds after its expiry a statement is still accepted (0 on every route but the file upload).
+fn identify(app: &AppState, headers: &HeaderMap, grace: i64) -> Result<Identity, ApiError> {
     let link = &app.0.link;
     let Some(token) = link.token() else {
         link.note_waiting();
@@ -400,17 +401,25 @@ fn identify(app: &AppState, headers: &HeaderMap) -> Result<Identity, ApiError> {
     };
     let raw = headers.get("x-xexam-identity").map(HeaderValue::as_bytes);
     let now = crate::util::unix_now();
-    let mut res = identity::verify(raw, token.as_bytes(), now);
+    let mut res = identity::verify_with_grace(raw, token.as_bytes(), now, grace);
     drop(token);
     if res == Err(VerifyError::BadSignature) && link.note_rejected() {
         if let Some(t) = link.token() {
-            res = identity::verify(raw, t.as_bytes(), now);
+            res = identity::verify_with_grace(raw, t.as_bytes(), now, grace);
         }
     }
     match res {
         Ok(who) => {
             link.note_verified();
             Ok(who)
+        }
+        Err(VerifyError::Expired { off_by }) => {
+            // The token was right, so the line must not blame it
+            link.note_verified();
+            if app.0.clock_log.allow() {
+                tracing::warn!("refused an identity statement because of its time (off by {off_by} s): the clocks of the backend and ai-service machines must agree");
+            }
+            Err(ApiError::backend_down())
         }
         Err(_) => {
             if app.0.identity_log.allow() {
@@ -485,11 +494,16 @@ async fn handle(app: AppState, req: Request) -> Answer {
     let Some(route) = route else {
         return Err(ApiError::method_not_allowed());
     };
-    let who = identify(&app, req.headers())?;
+    let grace = if route == Route::ImportUpload {
+        identity::UPLOAD_GRACE_SECS
+    } else {
+        0
+    };
+    let who = identify(&app, req.headers(), grace)?;
     // The raw upload replaces only the body step of the guard order (method, path, identity, then its own Content-Type
-    // and body rules): the file is not a JSON body and is read by its own reader with the limit of the setting
+    // and body rules): the file is not a JSON body and is read by its own reader with the limit of the setting. Its
+    // statement may be old, so it reconciles the identity itself, after the backend confirmed the session
     if route == Route::ImportUpload {
-        app.0.reconcile_identity(&who).await?;
         return import::upload(app, who, req).await;
     }
     let query = req.uri().query().map(str::to_string);

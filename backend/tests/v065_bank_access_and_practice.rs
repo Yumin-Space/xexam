@@ -1826,7 +1826,7 @@ fn the_store_keeps_the_kind_of_an_attempt() {
 }
 
 #[tokio::test]
-async fn a_duplicate_save_does_not_list_questions_of_a_bank_deleted_later_as_not_counted() {
+async fn a_duplicate_save_after_a_bank_was_deleted_with_its_records_names_its_questions() {
     let a = app();
     let c = admin(&a).await;
     let (b1, herbs) = add_bank(&a.store, "Herbs.xlsx", "Herbs", 1);
@@ -1846,12 +1846,14 @@ async fn a_duplicate_save_does_not_list_questions_of_a_bank_deleted_later_as_not
     )
     .await;
     assert_eq!(r.status, 200, "{}", r.text());
-    // the retry is a duplicate and nothing was left out at the first save
+    // v3.8: the record was worked out again without that question, and the retry says so. It holds no other answers
     let r = post(&a, "/api/attempt", &c, body).await;
     assert_eq!(r.status, 200, "{}", r.text());
     let p = r.json();
     assert_eq!(p["duplicate"], json!(true));
-    assert!(p.get("notCounted").is_none(), "{p}");
+    assert_eq!(p["notCounted"], json!([herbs[0]]));
+    assert!(p.get("differs").is_none(), "{p}");
+    assert_eq!(p["history"][0]["total"], 1);
 }
 
 #[tokio::test]

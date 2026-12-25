@@ -162,7 +162,8 @@ impl Window {
     }
 
     /// The call is over: its real tokens replace the estimate (`None` = the call produced none; the request itself
-    /// still counts against the request limit until it leaves the window).
+    /// still counts against the request limit until it leaves the window). An answer without token figures is not
+    /// settled: its estimate stays.
     pub fn settle(&mut self, id: u64, tokens: Option<i64>) {
         if let Some(e) = self.entries.iter_mut().find(|e| e.id == id) {
             e.tokens = tokens.unwrap_or(0).max(0);

@@ -2,7 +2,8 @@
 //!
 //! Since v0.7 the database runs in WAL mode (`journal_mode=WAL`, which is persistent: it is stored in the file header) with
 //! `synchronous=FULL`, so a commit still waits for one fsync (of the `-wal` file) and nothing that was committed is lost on a
-//! power failure. Readers no longer block the writer and the writer no longer blocks readers.
+//! power failure. Connections that only read (the readers of `store`, another process) do not block the writer, and the writer
+//! does not block them.
 //!
 //! The opt-out `XEXAM_SQLITE_JOURNAL=delete` keeps the old rollback-journal mode (`DELETE`) for storage where the shared
 //! memory file (`xexam.db-shm`) is unreliable: network filesystems, or a Windows folder bind-mounted into Docker Desktop.
@@ -13,6 +14,10 @@
 //! An older Xexam version that opens a WAL database switches it back to `DELETE` itself (it still asks for that mode), so a
 //! rollback needs no extra step.
 use rusqlite::Connection;
+
+/// `PRAGMA journal_size_limit` (bytes): after a large import SQLite reuses the `-wal` file but would leave it as large as that
+/// import until the server stops. With the limit the next write after a checkpoint cuts it back to this size.
+pub const WAL_SIZE_LIMIT: i64 = 16 * 1024 * 1024;
 
 /// Environment variable of the opt-out.
 pub const JOURNAL_ENV: &str = "XEXAM_SQLITE_JOURNAL";

@@ -18,7 +18,7 @@ const good = (o: Partial<Answer> = {}): Answer => ({
   messageId: 1, status: 'done', error: null, truncated: false, content: 'text', lang: 'en', createdAt: 1, finishedAt: 2, sample: null, ...o,
 });
 const START = { type: 'event' as const, ev: { event: 'start', data: { chatId: 7, assistantMessageId: 2, lang: 'en' } }, now: 1 };
-const view = (e: Entry, now?: number) => entryView(e, 'en', now);
+const view = (e: Entry, now = 0) => entryView(e, 'en', now);
 const block: CallBlock = { cap: 'minute', limit: 5, retryAt: 5000 };
 
 describe('pairOf', () => {
@@ -40,43 +40,47 @@ describe('isNotAsked', () => {
   });
 });
 
+/** An answer is there: nothing left to get */
+const asked = { notAsked: false };
+
 describe('pressPlan', () => {
   it('collapsed (idle) + a press: switch, expand, open (memory / saved / one ask), scroll', () => {
-    assert.deepEqual(pressPlan(idle, hint('q1'), true), { switchTo: true, expand: true, action: 'open', scroll: true });
+    assert.deepEqual(pressPlan(idle, hint('q1'), { notAsked: true }), { switchTo: true, expand: true, action: 'open', scroll: true });
   });
   it('another kind switches the one panel', () => {
-    assert.deepEqual(pressPlan(showing(hint('q1')), explain('q1'), false), { switchTo: true, expand: true, action: 'open', scroll: true });
+    assert.deepEqual(pressPlan(showing(hint('q1')), explain('q1'), asked), { switchTo: true, expand: true, action: 'open', scroll: true });
   });
   it('another question or another card switches', () => {
-    assert.equal(pressPlan(showing(hint('q1')), hint('q2'), false).switchTo, true);
-    assert.equal(pressPlan(showing(card('q1', 1)), card('q2', 2), false).switchTo, true);
+    assert.equal(pressPlan(showing(hint('q1')), hint('q2'), asked).switchTo, true);
+    assert.equal(pressPlan(showing(card('q1', 1)), card('q2', 2), asked).switchTo, true);
     // the same pair in another dock is another place
-    assert.equal(pressPlan(showing(card('q1', 1)), { ...card('q1', 1), dock: 'rv-2' }, false).switchTo, true);
+    assert.equal(pressPlan(showing(card('q1', 1)), { ...card('q1', 1), dock: 'rv-2' }, asked).switchTo, true);
   });
-  it('the pressed button again on a filled entry: scroll only, no request, never collapses', () => {
-    const p = pressPlan(showing(hint('q1')), hint('q1'), false);
-    assert.deepEqual(p, { switchTo: false, expand: true, action: 'none', scroll: true });
+  it('the pressed button again on a filled entry: scrolls and checks for a newer answer, never asks, never collapses', () => {
+    const p = pressPlan(showing(hint('q1')), hint('q1'), asked);
+    assert.deepEqual(p, { switchTo: false, expand: true, action: 'peek', scroll: true });
   });
-  it('the pressed button again on a notAsked entry: asks once (like the first press)', () => {
-    assert.deepEqual(pressPlan(showing(hint('q1')), hint('q1'), true), { switchTo: false, expand: true, action: 'ask', scroll: true });
+  it('the pressed button again on a notAsked entry: open, like the first press (another device may have asked meanwhile)', () => {
+    assert.deepEqual(pressPlan(showing(hint('q1')), hint('q1'), { notAsked: true }), { switchTo: false, expand: true, action: 'open', scroll: true });
   });
-  it('the same answer while collapsed: expands and reads through open (no blind ask), or asks when notAsked', () => {
-    assert.deepEqual(pressPlan(showing(hint('q1'), true), hint('q1'), false), { switchTo: false, expand: true, action: 'open', scroll: true });
-    assert.equal(pressPlan(showing(hint('q1'), true), hint('q1'), true).action, 'ask');
+  it('the same answer while collapsed: expands and reads through open', () => {
+    for (const notAsked of [false, true]) {
+      assert.deepEqual(pressPlan(showing(hint('q1'), true), hint('q1'), { notAsked }), { switchTo: false, expand: true, action: 'open', scroll: true });
+    }
+  });
+  it('a failed request: the press tries again through open, expanded or collapsed', () => {
+    for (const collapsed of [false, true]) assert.equal(pressPlan(showing(hint('q1'), collapsed), hint('q1'), { notAsked: false, failed: true }).action, 'open');
   });
   it('a card after a chevron expand follows the same rule', () => {
-    assert.equal(pressPlan(showing(card('q1', 1)), card('q1', 1), true).action, 'ask');
-    assert.equal(pressPlan(showing(card('q1', 1)), card('q1', 1), false).action, 'none');
+    assert.equal(pressPlan(showing(card('q1', 1)), card('q1', 1), { notAsked: true }).action, 'open');
+    assert.equal(pressPlan(showing(card('q1', 1)), card('q1', 1), asked).action, 'peek');
   });
 });
 
 describe('pressPlan while the saved answer is looked up (v3.5)', () => {
   it('expanded or collapsed: the press goes through open, never lost and never a blind ask', () => {
-    assert.deepEqual(pressPlan(showing(hint('q1')), hint('q1'), false, true), { switchTo: false, expand: true, action: 'open', scroll: true });
-    assert.equal(pressPlan(showing(hint('q1'), true), hint('q1'), false, true).action, 'open');
-  });
-  it('expanded with a finished answer still sends nothing', () => {
-    assert.equal(pressPlan(showing(hint('q1')), hint('q1'), false, false).action, 'none');
+    assert.deepEqual(pressPlan(showing(hint('q1')), hint('q1'), { notAsked: false, loading: true }), { switchTo: false, expand: true, action: 'open', scroll: true });
+    assert.equal(pressPlan(showing(hint('q1'), true), hint('q1'), { notAsked: false, loading: true }).action, 'open');
   });
 });
 
@@ -121,6 +125,10 @@ describe('questionChangePlan', () => {
   it('the opener gone, or another kind: forget, never a request', () => {
     assert.deepEqual(questionChangePlan(cur, null), { change: 'forget', peek: false });
     assert.deepEqual(questionChangePlan(cur, { pair: explain('q1').pair, kind: 'explain' }), { change: 'forget', peek: false });
+  });
+  it('the opener is greyed (its feature was switched off): the same question stays readable, the next one is not followed', () => {
+    assert.deepEqual(questionChangePlan(cur, { ...cur, usable: false }), { change: 'keep', peek: false });
+    assert.deepEqual(questionChangePlan(cur, { pair: hint('q2').pair, kind: 'hint', usable: false }), { change: 'forget', peek: false });
   });
   it('nothing chosen: keep (idle stays idle)', () => {
     assert.deepEqual(questionChangePlan(null, { pair: hint('q2').pair, kind: 'hint' }), { change: 'keep', peek: false });

@@ -13,21 +13,22 @@ import { bankPicker } from '../components/bank-picker.ts';
 import { bankName } from '../components/common.ts';
 import { miniIcon } from '../components/mini-icons.ts';
 import { ICONS, icon } from '../components/shell.ts';
-import { assessExtra, controlState, newestRecordAt } from '../domain/ai-plus.ts';
+import { assessExtra, controlState, newestRecordAt, replyLang } from '../domain/ai-plus.ts';
 import type { AskError } from '../domain/ai-study.ts';
-import { assessDay, capsuleAction, capsuleVisible, remainingNote } from '../domain/dash-assess.ts';
+import { assessDay, assessOtherLang, capsuleAction, capsuleVisible, remainingNote } from '../domain/dash-assess.ts';
 import { boardBank, greetName, rankNote, wrongBanks, wrongRows, type BoardChoice, type WrongRow } from '../domain/dash.ts';
 import { studyErrorText } from '../i18n/errors.ts';
-import { t } from '../i18n/index.ts';
+import { t, uiLang } from '../i18n/index.ts';
 import { routeHash, type Route } from '../router.ts';
 import { navigate, onRouteChange } from '../state/actions.ts';
 import { navAllowed } from '../state/bank-access.ts';
 import { aiStatus } from '../state/ai.ts';
 import { assessView, ensureAssess, generateAssess, stopAssess } from '../state/dash-assess.ts';
 import { dashView, ensureDashboard, retryDashboard } from '../state/dashboard.ts';
+import { guideReopened } from '../state/push.ts';
 import { S, bankById, onClearUserData } from '../state/store.ts';
 import { h, type Child } from '../utils/dom.ts';
-import { resumeCard } from './study.ts';
+import { resumeCards } from './study.ts';
 
 const CHEVRON = [{ d: 'M9.5 6l6 6-6 6' }];
 
@@ -109,14 +110,17 @@ function aiCard(): HTMLElement | null {
   // While a new text arrives it takes the place of the old one; an error leaves the old one standing
   const fresh = run.phase === 'streaming' || run.phase === 'done';
   const text = fresh ? run.text : saved?.text ?? '';
+  // Set only when the saved text is not in the language of the settings
+  const other = saved && !fresh ? assessOtherLang(saved, replyLang(uiLang())) : null;
   const body = text
-    ? h('p', { class: 'dash-ai-text' }, text)
+    ? h('p', { class: 'dash-ai-text', lang: other }, text)
     : h('p', { class: 'dash-ai-text dim' }, streaming ? t('dash.ai.writing') : t('dash.ai.sub'));
 
   const meta: string[] = [];
   if (saved && !fresh) {
     const day = assessDay(saved);
     if (day) meta.push(t('dash.ai.dated', { date: day }));
+    if (other) meta.push(t('dash.ai.otherLang', { lang: t(other === 'en' ? 'ai.langName.en' : other === 'ja' ? 'ai.langName.ja' : 'ai.langName.zh') }));
     // Owner: the card never names the model (not even for administrators); only when it was made
   }
   // How many assessments are left today (only a viewer with a limit sees it; none left is said by the disabled button)
@@ -180,9 +184,9 @@ function rankBody(): HTMLElement {
   const noteKey = note === 'noneYou' ? 'dash.rank.noneYou' : 'dash.rank.empty';
   // v2.6 (owner): a hand-drawn rising line on the board (components/rank-board.ts); the viewer's own point follows the top
   // five when they are ranked outside it (v3.2: the board shows the top 5)
-  return h('div', null,
+  return h('div', { class: 'dash-rank-body' },
     top.length > 0
-      ? h('div', null,
+      ? h('div', { class: 'dash-rank-fill' },
         rankBoard(rankPoints(top, me)),
         note ? h('p', { class: 'dim dash-none' }, t(noteKey)) : null)
       : h('p', { class: 'empty' }, t(noteKey)));
@@ -232,18 +236,25 @@ function wrongCard(): HTMLElement {
   });
   const rows = wrongRows(shown.items, source, S.settings.questionLang);
   keepPick(rows.map((r) => r.id));
-  // Every bank's questions keep their room, so the page stands still whichever bank is chosen
-  const others = banks.filter((b) => b !== shown).flatMap((b) => wrongRows(b.items, source, S.settings.questionLang));
+  // Every bank's questions keep their room, so the page stands still whichever bank is chosen. Only with a mouse: on a touch
+  // screen the hidden questions take no room (dashboard.css), so they are not built there at all
+  const reserve = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+  const others = !reserve ? [] : banks.filter((b) => b !== shown).flatMap((b) => wrongRows(b.items, source, S.settings.questionLang));
   return card(picker, rows.length > 0 ? chalkBoard(rows, wrongStats, others) : emptyBoard(t('dash.wrong.none'), wrongStats, others));
 }
 
 export function renderDashboard(): HTMLElement {
   ensureDashboard();
+  // The unfinished quiz and the start tile come first; the phone guide (three drawings high) stands under them, or at the top when
+  // the person asked for it in Settings. Made once per draw: it notes that it was shown
+  const guide = guideCard({ fromSettings: false });
+  const asked = guideReopened();
   return h('div', { class: 'page page-dash' },
     hello(),
-    guideCard({ fromSettings: false }),
-    resumeCard(),
+    asked ? guide : null,
+    resumeCards(),
     tiles(),
+    asked ? null : guide,
     h('section', { class: 'panel dash-rank', 'aria-labelledby': 'dash-rank-h' },
       head('dash-rank-h', t('dash.rank.title'), t('dash.rank.basis')), rankBody()),
     wrongCard(),

@@ -211,9 +211,14 @@ pub(super) fn calls_json(st: &CallState, caps: Option<quota::Caps>) -> Value {
 pub async fn chats(ctx: Ctx) -> Answer {
     let app = &ctx.app.0;
     let rows = app.store.read(|c| data::list_chats(c, ctx.who.id))?;
+    // `leafId` tells a page that shows a chat whether another device went on with it
     let list: Vec<Value> = rows
         .iter()
-        .map(|r| r.to_json(app.chat_running(r.id)))
+        .map(|r| {
+            let mut v = r.to_json(app.chat_running(r.id));
+            v["leafId"] = json!(r.leaf_id);
+            v
+        })
         .collect();
     ok(json!({ "chats": list }))
 }
@@ -592,6 +597,7 @@ pub(super) fn launch(
         }
     };
     drop(target);
+    let est_in = provider::estimate_input(&l.system, &history);
     slot.set_target(l.chat, l.answer);
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let mut start = l.start;
@@ -609,6 +615,7 @@ pub(super) fn launch(
         message: l.answer,
         route: route.clone(),
         plan,
+        est_in,
         frames: tx,
         guard: l.guard,
         purpose: l.purpose,
@@ -904,7 +911,9 @@ fn prepare(
             if t.status == "streaming" {
                 return Err(ApiError::busy());
             }
-            let in_place = t.status == "error" && t.content.is_empty();
+            // Only the last answer is written again in place: with later messages behind it the new answer is a new
+            // version, so the viewed line ends with it and the old line stays reachable
+            let in_place = idx + 1 == path.len() && t.status == "error" && t.content.is_empty();
             let answer = if in_place {
                 data::reset_answer(tx, t.id, model, free)?;
                 tx.execute(
@@ -1358,6 +1367,7 @@ pub async fn memory_suggest(ctx: Ctx) -> Answer {
         .chat_plan(&route, &target, &spec)
         .map_err(|e| ApiError::upstream(e.code))?;
     drop(target);
+    let est_in = provider::estimate_input(&system, &turns);
     // The provider call and its usage row run in one spawned task that owns the slot and the permit: a browser that
     // goes away (the handler future is dropped) neither cancels the call nor loses its row, so the cap still counts it.
     let task = {
@@ -1369,30 +1379,21 @@ pub async fn memory_suggest(ctx: Ctx) -> Answer {
             let t = app.0.timeouts;
             let mut cancel = slot.cancel.clone();
             let mut shutdown = app.0.shutdown.clone();
+            let mut c = provider::Collected::default();
             let result = tokio::select! {
-                r = provider::collect_chat(&app.0.client, plan, t, t.short_total) => Ok(r),
+                r = provider::collect_chat_into(&app.0.client, plan, t, t.short_total, &mut c) => Ok(r),
                 _ = cancel.wait_for(|v| v.is_some()) => Err(slot.stopped().unwrap_or(StopReason::Stop)),
                 _ = shutdown.wait_for(|v| *v) => Err(StopReason::Shutdown),
             };
             let now = unix_now();
-            let (status, code, tin, tout, tcached, tcw) = match &result {
-                Ok(Ok(c)) => (
-                    "ok",
-                    None,
-                    c.tokens_in,
-                    c.tokens_out,
-                    c.tokens_cached,
-                    c.tokens_cache_write,
-                ),
+            let (status, code, (tin, tout)) = match &result {
+                Ok(Ok(())) => ("ok", None, c.finished(est_in)),
                 Ok(Err(e)) => (
                     "error",
                     Some(e.code.short().to_string()),
-                    None,
-                    None,
-                    None,
-                    None,
+                    c.broken_off(Some(e), est_in),
                 ),
-                Err(_) => ("stopped", None, None, None, None, None),
+                Err(_) => ("stopped", None, c.broken_off(None, est_in)),
             };
             let usage = stats::UsageRow {
                 connection_id: Some(route.connection_id),
@@ -1404,8 +1405,8 @@ pub async fn memory_suggest(ctx: Ctx) -> Answer {
                 model: route.model.clone(),
                 tokens_in: tin,
                 tokens_out: tout,
-                tokens_cached: tcached,
-                tokens_cache_write: tcw,
+                tokens_cached: c.tokens_cached,
+                tokens_cache_write: c.tokens_cache_write,
                 latency_ms: provider::ms(started.elapsed()),
                 first_byte_ms: None,
                 status,
@@ -1419,11 +1420,11 @@ pub async fn memory_suggest(ctx: Ctx) -> Answer {
             drop(permit);
             drop(slot);
             match &result {
-                Ok(Ok(_)) => app.0.note_outcome(&route, None),
-                Ok(Err(e)) => app.0.note_outcome(&route, Some(e.code)),
+                Ok(Ok(())) => app.0.note_outcome(&route, None),
+                Ok(Err(e)) => app.0.note_outcome(&route, Some(e)),
                 Err(_) => {}
             }
-            written.map(|()| result)
+            written.map(|()| result.map(|r| r.map(|()| c.text)))
         })
     };
     let result = match task.await {
@@ -1432,9 +1433,9 @@ pub async fn memory_suggest(ctx: Ctx) -> Answer {
         Err(_) => return Err(ApiError::internal()),
     };
     match result {
-        Ok(Ok(c)) => {
+        Ok(Ok(text)) => {
             let max = app.limits().memory_tokens;
-            let suggestion = crate::limits::cut_to_tokens(&collapse_ws(c.text.trim()), max);
+            let suggestion = crate::limits::cut_to_tokens(&collapse_ws(text.trim()), max);
             if suggestion.is_empty() {
                 return Err(ApiError::upstream(UpCode::Protocol));
             }

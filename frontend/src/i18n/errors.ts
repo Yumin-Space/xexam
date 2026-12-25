@@ -105,6 +105,7 @@ export function genCodeText(code: string, args: GenCodeArgs = {}): string | null
   switch (code) {
     case 'ai.genCount': return t('ai.set.gen.totalBad');
     case 'ai.gen.tooBig': return t('aigen.tooBig', { tokens: tokensText(args.tokens ?? 0) });
+    case 'ai.gen.callCap': return t('aigen.err.callCap', { need: args.need ?? 0, limit: args.limit ?? 0 });
     case 'ai.gen.badName': return t('aigen.dlg.nameBad');
     case 'ai.import.nameTaken': return t('aigen.imp.cfm.nameTaken');
     case 'ai.import.nameEmpty': return t('aigen.imp.cfm.nameNeed');
@@ -126,7 +127,7 @@ export function genCodeText(code: string, args: GenCodeArgs = {}): string | null
     case 'ai.connectionOff': return t(connectionOffKey(isAdminForTexts()));
     case 'ai.gen.interrupted': return t('aigen.err.interrupted');
     case 'ai.gen.save': return t('aigen.err.save');
-    case 'ai.import.type': return t('aigen.imp.err.type', { ext: args.ext ? `.${args.ext.replace(/^\./, '')}` : '', types: t('aigen.imp.types') });
+    case 'ai.import.type': return t(args.ext === '' ? 'aigen.imp.err.typeNone' : 'aigen.imp.err.type', { ext: args.ext ? `.${args.ext.replace(/^\./, '')}` : '', types: t('aigen.imp.types') });
     case 'ai.import.legacy': return t('aigen.imp.err.legacy');
     case 'ai.import.image': return t('aigen.imp.err.image');
     case 'ai.import.empty': return t('aigen.imp.err.empty');

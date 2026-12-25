@@ -378,17 +378,22 @@ function notifySection(): HTMLElement | null {
   const acts = checking ? { enable: 'disabled' as const, test: false } : notifyActions(state);
   const admin = S.user?.role === 'admin';
   const busy = enabling || v.busy;
-  const stateText = checking ? t('settings.notify.state.checking') : t(`settings.notify.state.${state}`);
+  // The whole line about this device; one that cannot reach its push service says so instead of "not enabled yet"
+  const deviceLine = !checking && state === 'off' && v.cannotSubscribe ? t('guide.notify.noService')
+    : `${t('settings.notify.device')}${uiLang() === 'en' ? ' ' : ''}${checking ? t('settings.notify.state.checking') : t(`settings.notify.state.${state}`)}`;
+  const off = acts.enable === 'disabled';
   const enable = acts.enable === 'hidden' ? null : h('button', {
     class: 'btn', type: 'button', 'data-focus': 'set-push-enable', id: 'set-push-enable',
-    disabled: acts.enable === 'disabled' || busy || checking,
+    disabled: off,
+    // While it works the button keeps the focus; enableHere() ignores a second press
+    'aria-disabled': !off && busy ? 'true' : null,
     // The state text says why the button is off (owner: the two buttons show the reason and are disabled)
-    'aria-describedby': acts.enable === 'disabled' ? 'set-dev-state' : null,
+    'aria-describedby': off ? 'set-dev-state' : null,
     'aria-busy': busy || checking ? 'true' : null,
-    onclick: enableHere,
+    onclick: () => { if (!busy) enableHere(); },
   }, t(busy ? 'settings.notify.enabling' : 'settings.notify.enable'));
   const test = acts.test ? h('button', {
-    class: 'btn ghost', type: 'button', 'data-focus': 'set-push-test', id: 'set-push-test', disabled: testing, 'aria-busy': testing ? 'true' : null,
+    class: 'btn ghost', type: 'button', 'data-focus': 'set-push-test', id: 'set-push-test', 'aria-disabled': testing ? 'true' : null, 'aria-busy': testing ? 'true' : null,
     onclick: () => void testHere(),
   }, t('settings.notify.test')) : null;
   return section('set-notify', t('settings.notify'), null, 'notify',
@@ -405,8 +410,8 @@ function notifySection(): HTMLElement | null {
     h('span', { class: 'set-switch-ctl' },
       h('span', { class: 'set-track', 'aria-hidden': 'true' }, h('span', { class: 'set-knob' })),
       h('span', { class: 'set-switch-state', 'aria-hidden': 'true' }, t(on ? 'settings.on' : 'settings.off')))),
-    h('p', { class: 'set-dev-state', id: 'set-dev-state' }, t('settings.notify.device'), uiLang() === 'en' ? ' ' : '', stateText),
-    (devLive.textContent = `${t('settings.notify.device')}${uiLang() === 'en' ? ' ' : ''}${stateText}`, devLive),
+    h('p', { class: 'set-dev-state', id: 'set-dev-state' }, deviceLine),
+    (devLive.textContent = deviceLine, devLive),
     enable || test ? h('div', { class: 'set-notify-acts' }, enable, test) : null,
     // The sending windows follow the Profile time zone: a link there instead of a page name to look for
     h('p', { class: 'set-note set-quiet' }, t('settings.notify.quiet'), ' ',
@@ -531,7 +536,8 @@ export function renderSettings(): HTMLElement {
       isDefault: code === DEFAULT_SETTINGS.uiLang,
       name: h('span', { lang: localeTag(code) }, t(LANG_NATIVE[code])),
       onPick: () => {
-        if (S.settings.uiLang !== code) void save({ uiLang: code });
+        // (once more when its texts could not be loaded before)
+        if (S.settings.uiLang !== code || uiLang() !== code) void save({ uiLang: code });
       },
     }))),
     // v2.6: the language questions start in (the exam page can switch it for one session only)

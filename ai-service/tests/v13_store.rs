@@ -412,6 +412,7 @@ fn every_column_and_table_of_schema_7_exists_in_a_fresh_file() {
         "idx_connections_name",
         "idx_study_shared_key",
         "idx_study_shared_used",
+        "idx_study_shared_stats",
     ] {
         let present: bool = c
             .query_row(
@@ -817,6 +818,7 @@ fn study_asks_append_at_the_viewed_end_and_move_the_leaf() {
             source: Some("practice"),
             lang: "en",
             sample: None,
+            answer_key: None,
             user_content: "Stem?",
             model: "demo-model",
             now,

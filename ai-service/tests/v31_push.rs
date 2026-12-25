@@ -56,6 +56,10 @@ struct BState {
     results: Vec<Value>,
     batches: Vec<usize>,
     next_404: bool,
+    /// The next result posts are answered with HTTP 500
+    result_500: usize,
+    /// Every `push/result` call, the refused ones included
+    result_calls: usize,
     /// Every `push/next` call that arrived with the right token, even a refused one
     next_calls: usize,
 }
@@ -161,6 +165,11 @@ async fn backend_handler(State(st): State<Arc<Mutex<BState>>>, req: Request) -> 
                 return answer(400, &[], "bad");
             }
             let mut s = st.lock().unwrap_or_else(|e| e.into_inner());
+            s.result_calls += 1;
+            if s.result_500 > 0 {
+                s.result_500 -= 1;
+                return answer(500, &[], "boom");
+            }
             s.batches.push(list.len());
             s.results.extend(list);
             answer(
@@ -614,7 +623,7 @@ async fn a_job_the_courier_does_not_trust_is_rejected_and_never_sent() {
 }
 
 #[tokio::test]
-async fn an_unreachable_push_service_is_a_retry_with_status_zero() {
+async fn an_unreachable_push_service_defers_every_job_of_its_host() {
     let t = rig().await;
     // a port nobody listens on
     let l = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -624,13 +633,129 @@ async fn an_unreachable_push_service_is_a_retry_with_status_zero() {
     drop(l);
     *t.app.0.knobs.push_target.lock().expect("lock") = Some(dead);
     t.start_courier();
-    t.backend.hand_out(vec![job(1, "s201")]);
-    t.backend.wait_results(1).await;
-    let r = t.backend.result_of(1);
-    assert_eq!(
-        (r["outcome"].clone(), r["status"].clone()),
-        (json!("retry"), json!(0))
+    t.backend
+        .hand_out((1..=6).map(|i| job(i, "s201")).collect());
+    t.backend.wait_results(6).await;
+    // nothing was sent: no try is used up, and all wait the same first minute
+    let mut tried = 0;
+    for id in 1..=6 {
+        let r = t.backend.result_of(id);
+        assert_eq!(
+            (r["outcome"].clone(), r["retryAfter"].clone()),
+            (json!("deferred"), json!(60)),
+            "{r}"
+        );
+        if r["status"] == json!(0) {
+            tried += 1;
+        } else {
+            assert_eq!(r["status"], json!(null), "{r}");
+        }
+    }
+    assert!(
+        (1..=2).contains(&tried),
+        "{tried} requests ran into the dead host, the rest was held"
     );
+    // still down with the next batch: the wait doubles
+    t.backend.hand_out(vec![job(7, "s201")]);
+    t.backend.wait_results(7).await;
+    assert_eq!(t.backend.result_of(7)["retryAfter"], json!(120));
+}
+
+/// A push service that takes the connection and the request and then breaks off for paths that end in `drop`.
+async fn breaking_svc() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = l.local_addr().expect("addr");
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let log = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            let log = log.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let mut n = 0;
+                // the 64 body bytes may come in a second piece: read until the headers are complete
+                while !buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut buf[n..]).await {
+                        Ok(k) if k > 0 => n += k,
+                        _ => return,
+                    }
+                }
+                let line = String::from_utf8_lossy(&buf[..n])
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                let broken = line.contains("/drop ");
+                log.lock().unwrap_or_else(|e| e.into_inner()).push(line);
+                if !broken {
+                    let _ = s
+                        .write_all(b"HTTP/1.1 201 Created\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                        .await;
+                    // let the client read the answer before the connection goes away
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            });
+        }
+    });
+    (addr, seen)
+}
+
+#[tokio::test]
+async fn a_connection_that_breaks_after_the_request_counts_a_try_and_holds_its_host_only() {
+    let t = rig().await;
+    let (addr, seen) = breaking_svc().await;
+    *t.app.0.knobs.push_target.lock().expect("lock") = Some(addr);
+    t.start_courier();
+    let mut jobs: Vec<Value> = (1..=5).map(|i| job(i, "drop")).collect();
+    jobs.push(job_at(6, "web.push.apple.com", "fine"));
+    t.backend.hand_out(jobs);
+    t.backend.wait_results(6).await;
+    let (mut retried, mut held) = (0, 0);
+    for id in 1..=5 {
+        let r = t.backend.result_of(id);
+        match r["outcome"].as_str() {
+            // the message may have arrived, so this try counts, with the backend's own back-off
+            Some("retry") => {
+                retried += 1;
+                assert_eq!((&r["status"], &r["retryAfter"]), (&json!(0), &json!(null)));
+            }
+            Some("deferred") => {
+                held += 1;
+                assert_eq!((&r["status"], &r["retryAfter"]), (&json!(null), &json!(60)));
+            }
+            _ => panic!("{r}"),
+        }
+    }
+    assert!((1..=2).contains(&retried), "{retried}");
+    assert_eq!(retried + held, 5);
+    assert_eq!(t.backend.result_of(6)["outcome"], json!("sent"));
+    let drops = seen
+        .lock()
+        .expect("lock")
+        .iter()
+        .filter(|l| l.contains("/drop "))
+        .count();
+    assert_eq!(drops, retried, "a held job is never sent");
+}
+
+#[tokio::test]
+async fn results_the_backend_did_not_take_are_posted_again() {
+    let t = rig().await;
+    t.backend.st().result_500 = 1;
+    t.start_courier();
+    t.backend.hand_out(vec![job(1, "s201"), job(2, "s410")]);
+    t.backend.wait_results(2).await;
+    assert_eq!(t.backend.result_of(1)["outcome"], json!("sent"));
+    assert_eq!(t.backend.result_of(2)["outcome"], json!("gone"));
+    assert_eq!(t.backend.st().result_calls, 2);
+    assert_eq!(t.push.seen().len(), 2, "each message went out once");
+    // taken: not posted a third time, and the courier goes on
+    t.backend.hand_out(vec![job(3, "s201")]);
+    t.backend.wait_results(3).await;
+    assert_eq!(t.backend.st().result_calls, 3);
 }
 
 #[tokio::test]

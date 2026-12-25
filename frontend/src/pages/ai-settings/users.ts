@@ -14,7 +14,7 @@ import { roleName } from '../../components/shell.ts';
 import { ALL_ON, FEATURE_GROUPS, featureLabelKey, freeModeIdle, itemOn, offList, readFeatures, withItem, type FeatureKey } from '../../domain/ai-features.ts';
 import { createLatest } from '../../domain/ai-reads.ts';
 import { badgeState, serviceReason } from '../../domain/badge-state.ts';
-import { blockTag, callsFigures, jobTime } from '../../domain/ai-settings.ts';
+import { blockTag, callsExempt, callsFigures, jobTime } from '../../domain/ai-settings.ts';
 import { errorText } from '../../i18n/errors.ts';
 import { localeTag, t, uiLang, type MsgKey } from '../../i18n/index.ts';
 import { waitText } from '../../i18n/wait.ts';
@@ -25,15 +25,19 @@ import type { AiAdminUserRow, AiSettings } from '../../types/api.ts';
 import { h, type Child } from '../../utils/dom.ts';
 import { toast } from '../../utils/toast.ts';
 import { aiDown } from './status.ts';
-import { A, num, redraw, when } from './state.ts';
+import { A, num, redraw, restoreFocus, when } from './state.ts';
 import { loadUsage } from './usage.ts';
 import { openViewer } from './viewer.ts';
 
 const userReads = createLatest();
+/** Reads of the list that have not been answered yet */
+let reading = 0;
 
 /** Only the newest read counts: an older one that ends later must not bring back a user's state from before a change */
 export async function loadUsers(): Promise<void> {
   const newest = userReads.begin();
+  A.readAt.users = Date.now();
+  reading += 1;
   try {
     const users = await fetchAiUsers();
     if (!newest()) return;
@@ -42,6 +46,8 @@ export async function loadUsers(): Promise<void> {
   } catch (e) {
     if (!newest() || aiDown(e)) return;
     A.usersError = e;
+  } finally {
+    reading -= 1;
   }
   redraw();
 }
@@ -67,7 +73,7 @@ async function setFunction(u: AiAdminUserRow, suspend: boolean): Promise<void> {
   if (down) return;
   await loadUsers();
   void refreshAi(true);
-  document.getElementById(`ais-fn-${u.id}`)?.focus();
+  restoreFocus(`ais-fn-${u.id}`);
 }
 
 /** The badge of a listed user (one rule for every badge, domain/badge-state.ts): this page is shown only while ai-service is
@@ -94,15 +100,16 @@ function blockedText(name: string, q: { cap: 'minute' | 'hour' | 'day'; limit: n
 /**
  * C-7: "AI requests 1 min 2/5 · 1 h 7/20 · today 37/100" and, while a cap blocks, a warn tag ("Used up · back at 14:05" /
  * "Used up today") that shows the cap text when tapped. The label in front is only for the card layout (the table has the
- * column name).
+ * column name). Administrators without a limit have the counts alone and "no limit".
  */
 function callsCell(u: AiAdminUserRow): HTMLElement {
   const td = h('td', { role: 'cell', class: 'ais-calls', 'data-l': t('ai.set.col.calls') });
-  const fig = u.exists ? callsFigures(u.calls, A.limits?.limits) : null;
+  const exempt = callsExempt(u.role, A.limits?.limits);
+  const fig = u.exists ? callsFigures(u.calls, A.limits?.limits, exempt) : null;
   if (!fig || !u.calls) return td;
   td.append(h('span', { class: 'ais-callsline' },
     h('span', { class: 'ais-calls-lbl' }, `${t('ai.set.calls.lbl')} `),
-    ...[t('ai.set.calls.min', { v: fig.minute }), t('ai.set.calls.hour', { v: fig.hour }), t('ai.set.calls.today', { v: fig.day })]
+    ...[t('ai.set.calls.min', { v: fig.minute }), t('ai.set.calls.hour', { v: fig.hour }), t('ai.set.calls.today', { v: fig.day }), ...(exempt ? [t('ai.set.calls.noLimit')] : [])]
       .flatMap((x, i): Child[] => [i ? ' · ' : '', h('span', { class: 'ais-calls-fig' }, x)])));
   const tag = blockTag(u.calls);
   const q = u.calls.blocked;
@@ -123,7 +130,7 @@ const globalOff = (k: FeatureKey): boolean => A.settings != null && !itemOn(A.se
 function featuresLine(u: AiAdminUserRow): HTMLElement {
   const admin = u.role === 'admin';
   const f = admin ? ALL_ON : readFeatures(u.features);
-  const busy = A.featBusy === u.id;
+  const busy = A.featBusy.has(u.id);
   const box = (k: FeatureKey): HTMLElement => {
     const full = t(featureLabelKey(k) as MsgKey);
     const input = h('input', {
@@ -173,49 +180,56 @@ function tidyFeatureGroups(row: HTMLElement): void {
 function freeSwitch(u: AiAdminUserRow): HTMLElement {
   const on = u.freeMode === true;
   const input = h('input', {
-    type: 'checkbox', role: 'switch', class: 'ais-fbox', id: `ais-free-${u.id}`, checked: on, disabled: A.featBusy != null,
+    type: 'checkbox', role: 'switch', class: 'ais-fbox', id: `ais-free-${u.id}`, checked: on, disabled: A.featBusy.has(u.id),
     'aria-label': `${t('ai.set.free')}: ${u.username}`, onchange: () => void setFree(u, input.checked),
   });
   const idle = freeModeIdle(u, A.settings?.featureSwitches ?? {});
   return h('div', { class: 'ais-fg ais-fg-free' }, h('label', { class: 'ais-fl' + (idle ? ' idle' : ''), title: (idle ? t('ai.set.free.idle') + '\n' : '') + t(u.role === 'admin' ? 'ai.set.free.tip' : 'ai.set.free.tipUser') }, input, h('span', null, t('ai.set.free'))));
 }
 
+/** The saved row of one user goes into the list. A list asked for before the save may still hold the old row: it is read again */
+function mergeRow(id: number, row: Partial<AiAdminUserRow>): void {
+  if (!A.users) return;
+  A.users = A.users.map((x) => (x.id === id ? { ...x, ...row } : x));
+  if (reading > 0) void loadUsers();
+}
+
 async function setFree(u: AiAdminUserRow, on: boolean): Promise<void> {
-  if (A.featBusy != null) return;
-  A.featBusy = u.id;
+  if (A.featBusy.has(u.id)) return;
+  A.featBusy.add(u.id);
   A.featErr.delete(u.id);
   redraw();
   try {
     const row = await setAiAdminFree(u.id, on);
-    if (A.users) A.users = A.users.map((x) => (x.id === u.id ? { ...x, ...row } : x));
+    mergeRow(u.id, row);
     A.featSaved = t('ai.set.free.saved', { name: u.username, state: t(row.freeMode ? 'settings.on' : 'settings.off') });
     if (u.username === S.user?.username) setAiFreeMode(row.freeMode === true);
   } catch (e) {
     if (!aiDown(e)) A.featErr.set(u.id, t('ai.set.feat.failed', { reason: errorText(e) }));
   }
-  A.featBusy = null;
+  A.featBusy.delete(u.id);
   redraw();
-  document.getElementById(`ais-free-${u.id}`)?.focus();
+  restoreFocus(`ais-free-${u.id}`);
 }
 
 /** One box changed: all six values go to the server at once; a failure puts the box back and shows the error under the line */
 async function setFeature(u: AiAdminUserRow, key: FeatureKey, on: boolean): Promise<void> {
-  if (A.featBusy != null) return;
+  if (A.featBusy.has(u.id)) return;
   const next = withItem(readFeatures(u.features), key, on);
-  A.featBusy = u.id;
+  A.featBusy.add(u.id);
   A.featErr.delete(u.id);
   redraw();
   try {
     const row = await setAiUserFeatures(u.id, next);
-    if (A.users) A.users = A.users.map((x) => (x.id === u.id ? { ...x, ...row } : x));
+    mergeRow(u.id, row);
     A.featSaved = t('ai.set.feat.saved', { name: u.username });
     void refreshAi(true);
   } catch (e) {
     if (!aiDown(e)) A.featErr.set(u.id, t('ai.set.feat.failed', { reason: errorText(e) }));
   }
-  A.featBusy = null;
+  A.featBusy.delete(u.id);
   redraw();
-  document.getElementById(`ais-feat-${u.id}-${key}`)?.focus();
+  restoreFocus(`ais-feat-${u.id}-${key}`);
 }
 
 /**

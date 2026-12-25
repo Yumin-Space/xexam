@@ -8,6 +8,9 @@ import type { Mode, Progress, Question, QuestionStat } from '../types/api.ts';
 /** An answer. Single / multiple choice: the selected letters; hotspot question: the index of the choice picked for each item (null if none). */
 export type Answer = Array<string | number | null> | undefined | null;
 
+/** The longest quiz: the server takes this many answers of one result (a larger scope is drawn from at random) */
+export const MAX_QUIZ = 10_000;
+
 /** 0 unanswered; 1 partial (hotspot questions only); 2 fully answered */
 export type AnswerState = 0 | 1 | 2;
 

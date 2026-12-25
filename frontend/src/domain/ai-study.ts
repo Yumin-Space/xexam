@@ -27,6 +27,44 @@ export interface Answer {
   thinking?: boolean;
   /** Study assessment (v2.5): the local day it was written (`YYYY-MM-DD`) */
   date?: string | null;
+  /** The answer came from the shared store (the start event says so; the saved route does not) */
+  shared?: boolean;
+  /** Explanations: the answer key the text was written for; absent = not known (older answers, hints) */
+  answerKey?: AnswerKey;
+}
+
+/** The answer key of a question: letters (single / multiple choice) or one choice index per statement (`Question.answer`) */
+export type AnswerKey = ReadonlyArray<string | number>;
+
+/** Two keys say the same; the order counts only for statements (letters are a set) */
+export function sameAnswerKey(a: AnswerKey, b: AnswerKey): boolean {
+  const norm = (k: AnswerKey): string => JSON.stringify(k.every((x) => typeof x === 'string') ? [...k].sort() : k);
+  return norm(a) === norm(b);
+}
+
+/**
+ * The answer keys of now. The page's own data can be older than the server's (a key corrected while a practice is open), but the
+ * start event of an explanation names the server's key. It counts until the page has another key than it had then.
+ */
+export interface KeyBook {
+  /** A start event named the key of a question; `page` = the key the page has for it */
+  heard(questionId: string, key: AnswerKey, page: AnswerKey | null): void;
+  /** The newest key known, given the page's */
+  now(questionId: string, page: AnswerKey | null): AnswerKey | null;
+}
+
+export function createKeyBook(): KeyBook {
+  const newer = new Map<string, { page: AnswerKey; key: AnswerKey }>();
+  return {
+    heard(id, key, page) {
+      if (page && !sameAnswerKey(page, key)) newer.set(id, { page, key });
+      else newer.delete(id);
+    },
+    now(id, page) {
+      const n = newer.get(id);
+      return n && page && sameAnswerKey(page, n.page) ? n.key : page;
+    },
+  };
 }
 
 /** The answer of GET /api/ai/study/saved and /api/ai/summary/saved, normalised */
@@ -88,6 +126,10 @@ export interface Entry {
   failure: AskError | null;
 }
 
+/** The last request got no answer from the server (offline, a proxy's 502 / 503 / 504): what it asked for may be saved all the same */
+export const lostTouch = (e: Entry | undefined): boolean =>
+  e?.failure != null && !e.requesting && (e.failure.status === 0 || e.failure.status >= 502);
+
 export const emptyEntry = (): Entry => ({ chatId: null, chatTitle: null, shown: null, attempt: null, loading: false, requesting: false, polling: false, failure: null });
 
 // ---------------------------------------------------------------- keys
@@ -145,10 +187,16 @@ function sampleOf(v: unknown): Sample | null {
   return used == null || usable == null || wrong == null ? null : { used, usable, wrong };
 }
 
+/** An answer key out of any value; null when it is none */
+export function answerKeyOf(v: unknown): AnswerKey | null {
+  return Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === 'string' || typeof x === 'number') ? (v as AnswerKey) : null;
+}
+
 /** One StudyAnswer / SummaryAnswer; null when it does not have the shape */
 export function answerOf(v: unknown): Answer | null {
   const o = obj(v);
   if (typeof o.status !== 'string' || !STATUSES.has(o.status)) return null;
+  const key = answerKeyOf(o.answerKey);
   return {
     messageId: numOrNull(o.messageId),
     status: o.status as AnswerStatus,
@@ -160,6 +208,7 @@ export function answerOf(v: unknown): Answer | null {
     finishedAt: numOrNull(o.finishedAt),
     sample: sampleOf(o.sample) ?? basisSample(o.basis),
     ...(typeof o.date === 'string' && o.date ? { date: o.date } : {}),
+    ...(key ? { answerKey: key } : {}),
   };
 }
 
@@ -226,7 +275,12 @@ export function reduce(e: Entry, a: Action): Entry {
     case 'loading':
       return { ...e, loading: true, failure: null };
     case 'saved': {
-      const { chatId, latest, lastGood } = a.saved;
+      const { chatId } = a.saved;
+      // The saved route does not say that an answer is shared: what the start event said stays with the same answer
+      const wasShared = (x: Answer | null): boolean => x?.messageId != null && [e.attempt, e.shown].some((o) => o?.shared === true && o.messageId === x.messageId);
+      const keep = (x: Answer | null): Answer | null => (x && wasShared(x) ? { ...x, shared: true } : x);
+      const latest = keep(a.saved.latest);
+      const lastGood = keep(a.saved.lastGood);
       const chatTitle = chatId == null ? null : a.saved.chatTitle || (chatId === e.chatId ? e.chatTitle : null);
       // Nothing saved: the chat may exist (other questions) but this answer does not
       // (a chat that is gone too: a deleted chat must not keep its link)
@@ -245,17 +299,17 @@ export function reduce(e: Entry, a: Action): Entry {
     case 'askFailed':
       return { ...e, requesting: false, loading: false, failure: a.error };
     case 'loadFailed':
-      return { ...e, loading: false, polling: false, failure: a.error };
-    case 'localStop': {
-      const at = e.attempt;
-      const stopped = at && at.status === 'streaming' ? { ...at, status: 'stopped' as const } : at;
-      return { ...e, requesting: false, polling: false, attempt: stopped };
-    }
+      // Nobody follows a running answer any more: it must not stay "streaming", or nothing could be read or asked again
+      return { ...e, loading: false, polling: false, attempt: notRunning(e.attempt), failure: a.error };
+    case 'localStop':
+      return { ...e, requesting: false, polling: false, attempt: notRunning(e.attempt) };
     case 'lost':
       // The stream broke while the server may still be writing: keep the text, ask the saved route
       return e.attempt && e.attempt.status === 'streaming' ? { ...e, polling: true } : { ...e, requesting: false };
   }
 }
+
+const notRunning = (at: Answer | null): Answer | null => (at && at.status === 'streaming' ? { ...at, status: 'stopped' } : at);
 
 function onEvent(e: Entry, ev: StreamEvent, now: number | null): Entry {
   const d = obj(ev.data);
@@ -264,7 +318,10 @@ function onEvent(e: Entry, ev: StreamEvent, now: number | null): Entry {
       const chatId = numOrNull(d.chatId);
       const lang = typeof d.lang === 'string' && LANGS.has(d.lang) ? (d.lang as ReplyLang) : null;
       const sample = sampleOf(d.sample) ?? basisSample(d.basis);
-      const at: Answer = { ...blank(numOrNull(d.assistantMessageId), now), lang, sample };
+      const key = answerKeyOf(d.answerKey);
+      const at: Answer = {
+        ...blank(numOrNull(d.assistantMessageId), now), lang, sample, ...(d.shared === true ? { shared: true } : {}), ...(key ? { answerKey: key } : {}),
+      };
       // Without a title in the event, the known one stays only while the chat is the same one
       const chatTitle = strOrNull(d.chatTitle) ?? (chatId == null || chatId === e.chatId ? e.chatTitle : null);
       return { ...e, chatId: chatId ?? e.chatId, chatTitle, attempt: at, requesting: false, polling: false, failure: null };
@@ -313,6 +370,7 @@ export type Note =
   | { kind: 'withheld' }
   | { kind: 'withheldPrev' }
   | { kind: 'failedPrev'; reason: ReasonKind; code: string | null }
+  | { kind: 'keyChanged' }
   | { kind: 'otherLang'; lang: ReplyLang };
 
 export interface EntryView {
@@ -327,15 +385,21 @@ export interface EntryView {
   truncated: boolean;
   /** Streaming, but still thinking (a reasoning model, no text yet) */
   thinking?: boolean;
+  /** A new answer was asked for and has no text yet: `text` is still the previous one */
+  waiting?: boolean;
+  /** The text came from the shared store */
+  shared?: boolean;
 }
 
 /**
  * What the window paints for an entry. `settingsLang` = the current Settings language (a shown answer in another one gets
- * the otherLang note). One note at most; busy and request errors beat failed-regenerate notes beat the language note.
+ * the otherLang note); `nowSec` = unix seconds; `answerKey` = the question's answer key now (an explanation written for
+ * another one gets the keyChanged note). One note at most; busy and request errors beat failed-regenerate notes beat the
+ * key note beats the language note.
  */
-export function entryView(entry: Entry, settingsLang: ReplyLang, nowSec?: number): EntryView {
+export function entryView(entry: Entry, settingsLang: ReplyLang, nowSec: number, answerKey: AnswerKey | null = null): EntryView {
   // A call-cap refusal expires by itself (spec 3.6): the saved answer or the "not asked" prompt shows again
-  const e = nowSec != null && entry.failure?.code === CALL_LIMIT && entry.failure.quota != null && entry.failure.quota.retryAt <= nowSec
+  const e = entry.failure?.code === CALL_LIMIT && entry.failure.quota != null && entry.failure.quota.retryAt <= nowSec
     ? { ...entry, failure: null }
     : entry;
   const base = { sample: null as Sample | null, truncated: false, savedAt: null as number | null };
@@ -354,23 +418,27 @@ export function entryView(entry: Entry, settingsLang: ReplyLang, nowSec?: number
         ...(e.failure.limit != null ? { limit: e.failure.limit } : {}), ...(e.failure.quota ? { quota: e.failure.quota } : {}),
       };
     return {
-      text: shown?.content ?? '', phase: shown ? 'done' : 'error', note, canRegenerate: !(e.failure.code === 'ai.busy' && e.failure.running != null), canStop: false,
+      // Without a finished answer the part that was already on screen stays
+      text: shown?.content ?? at?.content ?? '', phase: shown ? 'done' : 'error', note, canRegenerate: !(e.failure.code === 'ai.busy' && e.failure.running != null), canStop: false,
       savedAt: shown?.finishedAt ?? null, sample: shown?.sample ?? null, truncated: shown?.truncated ?? false,
     };
   }
   if (e.requesting && !(at && at.status === 'streaming')) {
     return {
       text: shown?.content ?? '', phase: 'requesting', note: null, canRegenerate: false, canStop: true, savedAt: null,
-      sample: shown?.sample ?? null, truncated: false,
+      sample: shown?.sample ?? null, truncated: false, waiting: isGood(shown),
     };
   }
   if (!at) {
     return { ...base, text: shown?.content ?? '', phase: shown ? 'done' : 'empty', note: null, canRegenerate: true, canStop: false };
   }
   if (at.status === 'streaming') {
+    // Until the first word of the new answer, the previous one stays readable
+    const waiting = at.content.trim() === '' && isGood(shown);
     return {
-      text: at.content, phase: 'streaming', note: null, canRegenerate: false, canStop: e.chatId != null || !e.polling,
-      savedAt: null, sample: at.sample, truncated: false, thinking: at.thinking === true && at.content === '',
+      text: waiting ? shown.content : at.content, phase: 'streaming', note: null, canRegenerate: false, canStop: e.chatId != null || !e.polling,
+      savedAt: null, sample: waiting ? shown.sample : at.sample, truncated: false, thinking: at.thinking === true && at.content === '', waiting,
+      shared: !waiting && at.shared === true,
     };
   }
   // An answer that ended without any text (saved before the service refused those) never hides the previous good one
@@ -381,10 +449,11 @@ export function entryView(entry: Entry, settingsLang: ReplyLang, nowSec?: number
     };
   }
   if (at.status === 'done') {
-    const other = at.lang != null && at.lang !== settingsLang;
+    const note: Note | null = keyChanged(at, answerKey) ? { kind: 'keyChanged' }
+      : isOtherLang(at, settingsLang) ? { kind: 'otherLang', lang: at.lang as ReplyLang } : null;
     return {
-      text: at.content, phase: 'done', note: other ? { kind: 'otherLang', lang: at.lang as ReplyLang } : null, canRegenerate: true,
-      canStop: false, savedAt: at.finishedAt, sample: at.sample, truncated: at.truncated,
+      text: at.content, phase: 'done', note, canRegenerate: true,
+      canStop: false, savedAt: at.finishedAt, sample: at.sample, truncated: at.truncated, shared: at.shared === true,
     };
   }
   // stopped or error
@@ -410,7 +479,11 @@ export function entryView(entry: Entry, settingsLang: ReplyLang, nowSec?: number
 /** A saved answer written in another language than the current Settings language (note: Regenerate to get it in yours) */
 export const isOtherLang = (a: Pick<Answer, 'lang'> | null, settingsLang: ReplyLang): boolean => a != null && a.lang != null && a.lang !== settingsLang;
 
-const REFRESH_CODES = new Set(['ai.disabled', 'ai.notAllowed', 'ai.suspended', 'ai.unavailable']);
+/** An explanation written for another answer key than the question has now (both must be known) */
+export const keyChanged = (a: Pick<Answer, 'answerKey'> | null, now: AnswerKey | null): boolean =>
+  a?.answerKey != null && now != null && now.length > 0 && !sameAnswerKey(a.answerKey, now);
+
+const REFRESH_CODES = new Set(['ai.disabled', 'ai.notAllowed', 'ai.suspended', 'ai.unavailable', 'ai.featureOff', 'ai.connectionOff']);
 
 /** A refusal that means the AI status the page holds is stale: refresh it (forced) and redraw the controls */
 export const refreshesStatus = (e: AskError): boolean =>

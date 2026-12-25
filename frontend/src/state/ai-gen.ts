@@ -4,7 +4,7 @@
 import { cancelGen, dismissGen, fetchGenJob, jobOfError, startGen, type StartBody } from '../api/ai-gen.ts';
 import { confirmImport as confirmImportRequest, uploadImport } from '../api/ai-import.ts';
 import { activeJob, applyItems, emptyItems, finishedBetween, pollInterval, wantsItems, type ItemsState } from '../domain/ai-gen.ts';
-import { awaitsConfirm, type UploadState } from '../domain/ai-import.ts';
+import { awaitsConfirm, pctOf, type UploadState } from '../domain/ai-import.ts';
 import { errorText } from '../i18n/errors.ts';
 import { t, uiLang } from '../i18n/index.ts';
 import type { GenItem, GenJob, ImportFileType } from '../types/api.ts';
@@ -15,11 +15,19 @@ import { onClearUserData, S } from './store.ts';
 
 // ---------------------------------------------------------------- subscriptions of the cards and buttons
 
-const subs = new Set<() => void>();
+const subs = new Map<() => void, Element>();
+let pruning = false;
+
+/** Forgets the elements that are not in the page: a subscription holds its element, and that the whole old page */
+function prune(): void {
+  pruning = false;
+  for (const [run, el] of subs) if (!el.isConnected) subs.delete(run);
+}
 
 /**
- * `fn` runs whenever the job state or the upload changes, for as long as `el` is in the page; the first notification that
- * finds `el` detached drops the subscription (pages redraw their elements, so nothing leaks).
+ * `fn` runs whenever the job state or the upload changes, for as long as `el` is in the page. A page is built and put into the
+ * document in one task, so a moment after a subscription the elements of the pages before are the ones outside it: they are
+ * dropped then, also for somebody who never starts a job (every redraw of a page subscribes again).
  */
 export function subscribeGen(el: Element, fn: () => void): void {
   const run = (): void => {
@@ -29,11 +37,14 @@ export function subscribeGen(el: Element, fn: () => void): void {
     }
     fn();
   };
-  subs.add(run);
+  subs.set(run, el);
+  if (pruning) return;
+  pruning = true;
+  setTimeout(prune, 0);
 }
 
 function notify(): void {
-  for (const fn of [...subs]) fn();
+  for (const fn of [...subs.keys()]) fn();
 }
 
 // ---------------------------------------------------------------- the client-only upload (IM-5)
@@ -55,9 +66,11 @@ export async function startUpload(file: File, type: ImportFileType): Promise<nul
   notify();
   try {
     const a = await uploadImport(file, uiLang(), (loaded, total) => {
+      const before = pctOf(view.loaded, view.total);
       view.loaded = loaded;
       view.total = total;
-      notify();
+      // the browser reports every few KB; the card shows whole percents
+      if (pctOf(loaded, total) !== before) notify();
     }, ctrl.signal);
     upload = null;
     setAiGenJob(a.job, a.gen);
@@ -97,10 +110,13 @@ export async function startGeneration(body: StartBody): Promise<string | null> {
   }
 }
 
-/** Cancels (or declines) a job; the toast says which. Resolves with an error text, or null */
+/**
+ * Cancels (or declines) a job; the toast says which. A decline only ends an import that still waits for its confirmation (one
+ * confirmed on another device meanwhile goes on). Resolves with an error text, or null.
+ */
 export async function cancelJob(job: GenJob, decline = false, keep = false): Promise<string | null> {
   try {
-    const j = await cancelGen(job.id, keep);
+    const j = await cancelGen(job.id, { keep, decline });
     setAiGenJob(j);
     toast(decline ? t('aigen.imp.toast.declined') : keep && j.phase === 'saving' ? t('aigen.toast.keepSaving') : t(job.source === 'file' ? 'aigen.imp.toast.cancelled' : 'aigen.toast.cancelled'), 3000);
     void refreshAi(true);
@@ -131,7 +147,7 @@ export async function dismissJob(job: GenJob): Promise<string | null> {
     const g = aiGenStatus();
     if (g) {
       // drop it from the kept status at once; the next read agrees
-      setAiGenJob(null, { ...g, unseen: g.unseen.filter((j) => j.id !== job.id) });
+      setAiGenJob(g.job, { ...g, unseen: g.unseen.filter((j) => j.id !== job.id) });
     }
     void refreshAi(true);
     return null;
@@ -174,7 +190,10 @@ const confirmDialogShown = new Set<number>();
 const recognisedToastShown = new Set<number>();
 const confirmHooks: Array<(job: GenJob) => void> = [];
 let timer: ReturnType<typeof setTimeout> | null = null;
+/** The running job as last seen; kept while the status cannot be read */
 let lastActive: GenJob | null = null;
+/** The status cannot be read (state/ai.ts reads it again by itself) while a job was running: the job itself most likely goes on */
+const lostSight = (): boolean => lastActive != null && aiStatus().state === 'unavailable';
 let libraryPending = false;
 
 /** The confirm dialog (components/ai-import.ts) registers here; it runs once per job per tab, on Home or Bank management only */
@@ -254,6 +273,11 @@ async function tick(): Promise<void> {
 }
 
 function onStatus(): void {
+  if (lostSight()) {
+    // its end is still told once the status is back
+    notify();
+    return;
+  }
   const gen = aiGenStatus();
   const done = finishedBetween(lastActive, gen);
   lastActive = activeJob(gen);

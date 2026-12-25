@@ -53,7 +53,7 @@ export function readStrikes(raw: unknown, qs: readonly Question[], answers: Reco
   return out;
 }
 
-/** saveSession: drops checked questions; undefined when nothing is struck (the key is then left out of the JSON) */
+/** stateFrom (state/session-storage.ts): drops checked questions; undefined when nothing is struck (the key is then left out of the JSON) */
 export function writeStrikes(s: Strikes, checked: ReadonlySet<string>): Strikes | undefined {
   const out: Strikes = {};
   for (const [qid, keys] of Object.entries(s)) if (!checked.has(qid) && keys.length) out[qid] = [...keys];

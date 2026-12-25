@@ -118,11 +118,13 @@ pub fn merge(found: &mut Vec<Seg>, window_segs: &[Seg], max: usize) -> usize {
     seen
 }
 
-/// The first question whose source text is longer than `max_chars`: its 1-based number.
-pub fn too_long(lines: &[String], segs: &[Seg], max_chars: usize) -> Option<usize> {
+/// The questions whose source text is longer than `max_chars`: their 1-based numbers.
+pub fn too_long(lines: &[String], segs: &[Seg], max_chars: usize) -> Vec<usize> {
     segs.iter()
-        .position(|s| region(lines, s).chars().count() > max_chars)
-        .map(|i| i + 1)
+        .enumerate()
+        .filter(|(_, s)| region(lines, s).chars().count() > max_chars)
+        .map(|(i, _)| i + 1)
+        .collect()
 }
 
 #[cfg(test)]
@@ -273,7 +275,8 @@ mod tests {
             },
         ];
         assert_eq!(region(&l, &segs[1]).chars().count(), 3501);
-        assert_eq!(too_long(&l, &segs, 3000), Some(2));
-        assert_eq!(too_long(&l, &segs[..1], 3000), None);
+        assert_eq!(too_long(&l, &segs, 3000), vec![2]);
+        assert_eq!(too_long(&l, &segs, 0), vec![1, 2]);
+        assert!(too_long(&l, &segs[..1], 3000).is_empty());
     }
 }

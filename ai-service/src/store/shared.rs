@@ -132,16 +132,17 @@ pub fn shared_clear(c: &Connection) -> rusqlite::Result<i64> {
     Ok(i64::try_from(c.execute("DELETE FROM study_shared", [])?).unwrap_or(i64::MAX))
 }
 
+/// The statement of [`shared_stats`]; `idx_study_shared_stats` holds both columns, so the long texts are not read.
+const STATS_SQL: &str = "SELECT COUNT(*), COALESCE(SUM(hits), 0),
+            COALESCE(SUM(CASE WHEN last_hit_at >= ?1 THEN 1 ELSE 0 END), 0)
+     FROM study_shared";
+
 /// `(rows, hits, rows hit today)`: the number of stored answers, the sum of their hits, and how many answers were hit
 /// at or after `today_start` (an answer counts once however often it was hit).
 pub fn shared_stats(c: &Connection, today_start: i64) -> rusqlite::Result<(i64, i64, i64)> {
-    c.query_row(
-        "SELECT COUNT(*), COALESCE(SUM(hits), 0),
-                COALESCE(SUM(CASE WHEN last_hit_at >= ?1 THEN 1 ELSE 0 END), 0)
-         FROM study_shared",
-        [today_start],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )
+    c.query_row(STATS_SQL, [today_start], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    })
 }
 
 /// Retention: deletes the answers last used before `older_than` (`last_hit_at`, else `updated_at`), then the
@@ -158,4 +159,28 @@ pub fn shared_prune(c: &Connection, older_than: i64, cap: i64) -> rusqlite::Resu
         [cap.max(0)],
     )?;
     Ok(i64::try_from(old + over).unwrap_or(i64::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::STATS_SQL;
+    use crate::config::JournalMode;
+    use crate::store::Store;
+
+    #[test]
+    fn the_figures_come_from_the_index_alone() {
+        let dir = tempfile::tempdir().expect("dir");
+        let s = Store::open(dir.path(), JournalMode::Delete).expect("store");
+        let plan: String = s
+            .read(|c| {
+                c.query_row(&format!("EXPLAIN QUERY PLAN {STATS_SQL}"), [0], |r| {
+                    r.get(3)
+                })
+            })
+            .expect("plan");
+        assert!(
+            plan.contains("USING COVERING INDEX idx_study_shared_stats"),
+            "{plan}"
+        );
+    }
 }

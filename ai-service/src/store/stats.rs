@@ -1,5 +1,7 @@
 //! Usage rows and statistics, the audit outbox, retention.
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap};
 
 /// One model call (never content, keys or URLs).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,6 +131,17 @@ pub struct Sums {
     pub errors: i64,
     pub tokens_cached: i64,
     pub tokens_cache_write: i64,
+}
+
+impl Sums {
+    fn add(&mut self, x: &Sums) {
+        self.calls += x.calls;
+        self.tokens_in += x.tokens_in;
+        self.tokens_out += x.tokens_out;
+        self.errors += x.errors;
+        self.tokens_cached += x.tokens_cached;
+        self.tokens_cache_write += x.tokens_cache_write;
+    }
 }
 
 /// The calls a statistics read covers: a range of local calendar days (`usage.day`, both ends included) or every call
@@ -327,25 +340,27 @@ pub const PURPOSES: [&str; 8] = [
     "chat", "hint", "explain", "summary", "assess", "generate", "import", "other",
 ];
 
+/// The [`PURPOSES`] name of a `usage` row and of a `gen_calls` row.
+const USAGE_PURPOSE: &str = "CASE WHEN kind IN ('verify', 'models') THEN 'other'
+     WHEN purpose = 'summary' AND assess = 1 THEN 'assess' ELSE COALESCE(purpose, 'chat') END";
+const GEN_PURPOSE: &str =
+    "CASE WHEN purpose IN ('generate', 'plan') THEN 'generate' WHEN purpose = 'assess' THEN 'assess'
+     WHEN purpose = 'free' THEN 'chat' ELSE 'import' END";
+
 /// Calls of the period per feature, always the eight rows in the order chat, hint, explain, summary, assess, generate, import,
 /// other, zeros kept: the `usage` rows by `COALESCE(purpose, 'chat')` (memory suggestions are AI Chat's; the model list and
 /// connection tests are `other`), then the `gen_calls` rows. The rows add up to the total calls.
 pub fn by_purpose(c: &Connection, w: &Window) -> rusqlite::Result<Vec<(&'static str, Sums)>> {
     let (f, vals) = w.filter();
     let mut st = c.prepare(&format!(
-        "SELECT CASE WHEN kind IN ('verify', 'models') THEN 'other'
-                     WHEN purpose = 'summary' AND assess = 1 THEN 'assess'
-                     ELSE COALESCE(purpose, 'chat') END AS p, {SUMS}
-         FROM usage WHERE {f} GROUP BY p"
+        "SELECT {USAGE_PURPOSE} AS p, {SUMS} FROM usage WHERE {f} GROUP BY p"
     ))?;
     let rows = st.query_map(rusqlite::params_from_iter(vals.clone()), |r| {
         Ok((r.get::<_, String>(0)?, sums_at(r, 1)?))
     })?;
     let mut found: Vec<(String, Sums)> = rows.collect::<rusqlite::Result<_>>()?;
     let mut st = c.prepare(&format!(
-        "SELECT CASE WHEN purpose IN ('generate', 'plan') THEN 'generate' WHEN purpose = 'assess' THEN 'assess'
-                     WHEN purpose = 'free' THEN 'chat' ELSE 'import' END AS p, {SUMS} FROM gen_calls
-         WHERE {f} GROUP BY p"
+        "SELECT {GEN_PURPOSE} AS p, {SUMS} FROM gen_calls WHERE {f} GROUP BY p"
     ))?;
     let rows = st.query_map(rusqlite::params_from_iter(vals), |r| {
         Ok((r.get::<_, String>(0)?, sums_at(r, 1)?))
@@ -356,12 +371,7 @@ pub fn by_purpose(c: &Connection, w: &Window) -> rusqlite::Result<Vec<(&'static 
         .map(|p| {
             let mut s = Sums::default();
             for (_, x) in found.iter().filter(|(k, _)| k == p) {
-                s.calls += x.calls;
-                s.tokens_in += x.tokens_in;
-                s.tokens_out += x.tokens_out;
-                s.errors += x.errors;
-                s.tokens_cached += x.tokens_cached;
-                s.tokens_cache_write += x.tokens_cache_write;
+                s.add(x);
             }
             (*p, s)
         })
@@ -395,14 +405,7 @@ pub fn by_hour(c: &Connection, w: &Window) -> rusqlite::Result<Vec<(String, Sums
         let (at, s) = row?;
         let label = hour_label(at);
         match out.last_mut() {
-            Some((l, acc)) if *l == label => {
-                acc.calls += s.calls;
-                acc.tokens_in += s.tokens_in;
-                acc.tokens_out += s.tokens_out;
-                acc.errors += s.errors;
-                acc.tokens_cached += s.tokens_cached;
-                acc.tokens_cache_write += s.tokens_cache_write;
-            }
+            Some((l, acc)) if *l == label => acc.add(&s),
             _ => out.push((label, s)),
         }
     }
@@ -418,6 +421,149 @@ pub fn hour_label(ts: i64) -> String {
             .to_string(),
         Err(_) => "00:00".to_string(),
     }
+}
+
+/// How the calls of a [`UsageReport`] are grouped in time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeriodKey {
+    /// `HH:00` local (the short windows)
+    Hour,
+    /// `YYYY-MM-DD`
+    Day,
+    /// `YYYY-MM`
+    Month,
+}
+
+/// Everything the usage page shows of a period.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsageReport {
+    /// [`totals`]
+    pub totals: Sums,
+    /// [`by_user`]
+    pub users: Vec<UserUsage>,
+    /// [`by_model_connection`]
+    pub models: Vec<ModelUsage>,
+    /// [`by_hour`] or [`by_period`]
+    pub periods: Vec<(String, Sums)>,
+    /// [`by_purpose`]
+    pub purposes: Vec<(&'static str, Sums)>,
+    /// [`by_connection`]
+    pub connections: Vec<ConnectionUsage>,
+}
+
+/// The six statistics of the usage page in one pass over each of the two tables: the store is locked meanwhile, and a
+/// year of calls read once per statistic would hold up every other AI request. SQL groups by all keys at once, the groups
+/// are added up here. The functions named at [`UsageReport`] give the same answers one by one.
+pub fn usage_report(c: &Connection, w: &Window, key: PeriodKey) -> rusqlite::Result<UsageReport> {
+    let (f, vals) = w.filter();
+    // a minute for the hours (time zones with a half-hour offset, see `by_hour`)
+    let period = match key {
+        PeriodKey::Hour => "at / 60",
+        PeriodKey::Day => "day",
+        PeriodKey::Month => "substr(day, 1, 7)",
+    };
+    let mut totals = Sums::default();
+    let mut users: HashMap<Option<i64>, (Sums, i64)> = HashMap::new();
+    let mut models: HashMap<(Option<i64>, Option<String>, String), Sums> = HashMap::new();
+    let mut connections: HashMap<(Option<i64>, Option<String>), Sums> = HashMap::new();
+    let mut purposes = PURPOSES.map(|p| (p, Sums::default()));
+    let mut minutes: BTreeMap<i64, Sums> = BTreeMap::new();
+    let mut days: BTreeMap<String, Sums> = BTreeMap::new();
+    for (table, model, purpose) in [
+        (
+            "usage",
+            "CASE WHEN kind IN ('verify', 'models') THEN '' ELSE model END",
+            USAGE_PURPOSE,
+        ),
+        ("gen_calls", "model", GEN_PURPOSE),
+    ] {
+        let mut st = c.prepare(&format!(
+            "SELECT user_id, connection_id, connection, {model}, {purpose}, {period}, MAX(at), {SUMS}
+             FROM {table} WHERE {f} GROUP BY 1, 2, 3, 4, 5, 6"
+        ))?;
+        let mut rows = st.query(rusqlite::params_from_iter(vals.iter()))?;
+        while let Some(r) = rows.next()? {
+            let s = sums_at(r, 7)?;
+            let last: i64 = r.get(6)?;
+            totals.add(&s);
+            let u = users.entry(r.get(0)?).or_insert((Sums::default(), last));
+            u.0.add(&s);
+            u.1 = u.1.max(last);
+            let conn: (Option<i64>, Option<String>) = (r.get(1)?, r.get(2)?);
+            models
+                .entry((conn.0, conn.1.clone(), r.get(3)?))
+                .or_default()
+                .add(&s);
+            connections.entry(conn).or_default().add(&s);
+            let name: String = r.get(4)?;
+            if let Some((_, sum)) = purposes.iter_mut().find(|(p, _)| *p == name) {
+                sum.add(&s);
+            }
+            match key {
+                PeriodKey::Hour => minutes.entry(r.get(5)?).or_default().add(&s),
+                PeriodKey::Day | PeriodKey::Month => days.entry(r.get(5)?).or_default().add(&s),
+            }
+        }
+    }
+
+    let mut name_of = c.prepare("SELECT username FROM users WHERE id = ?1")?;
+    let mut users = users
+        .into_iter()
+        .map(|(id, (sums, last))| {
+            let name = match id {
+                Some(id) => name_of.query_row([id], |r| r.get(0)).optional()?,
+                None => None,
+            };
+            Ok((id, name, sums, last))
+        })
+        .collect::<rusqlite::Result<Vec<UserUsage>>>()?;
+    users.sort_by_key(|(id, _, s, _)| (Reverse(s.calls), id.is_none(), *id));
+    let mut models: Vec<ModelUsage> = models
+        .into_iter()
+        .map(|((connection_id, connection, model), sums)| ModelUsage {
+            connection_id,
+            connection,
+            model,
+            sums,
+        })
+        .collect();
+    models.sort_by(|a, b| {
+        let order = |m: &ModelUsage| Reverse(m.sums.calls);
+        (order(a), &a.connection, &a.model, a.connection_id).cmp(&(
+            order(b),
+            &b.connection,
+            &b.model,
+            b.connection_id,
+        ))
+    });
+    let mut connections: Vec<ConnectionUsage> = connections
+        .into_iter()
+        .map(|((connection_id, connection), sums)| ConnectionUsage {
+            connection_id,
+            connection,
+            sums,
+        })
+        .collect();
+    connections.sort_by(|a, b| {
+        let order = |k: &ConnectionUsage| (k.connection_id.is_none(), Reverse(k.sums.calls));
+        (order(a), &a.connection, a.connection_id).cmp(&(order(b), &b.connection, b.connection_id))
+    });
+    let mut periods: Vec<(String, Sums)> = days.into_iter().collect();
+    for (minute, s) in minutes {
+        let label = hour_label(minute * 60);
+        match periods.last_mut() {
+            Some((l, acc)) if *l == label => acc.add(&s),
+            _ => periods.push((label, s)),
+        }
+    }
+    Ok(UsageReport {
+        totals,
+        users,
+        models,
+        periods,
+        purposes: purposes.into(),
+        connections,
+    })
 }
 
 /// Per-user counts for the administrators' list: chats, messages, memories, last usage time, all-time tokens. The time
@@ -454,6 +600,45 @@ pub fn user_counts(c: &Connection, user: i64) -> rusqlite::Result<UserCounts> {
             })
         },
     )
+}
+
+/// [`user_counts`] of every user that has any row, in one pass per table (the administrators' list).
+pub fn user_counts_all(c: &Connection) -> rusqlite::Result<HashMap<i64, UserCounts>> {
+    let mut out: HashMap<i64, UserCounts> = HashMap::new();
+    for table in ["usage", "gen_calls"] {
+        let mut st = c.prepare(&format!(
+            "SELECT user_id, MAX(at), COALESCE(SUM(tokens_in), 0), COALESCE(SUM(tokens_out), 0)
+             FROM {table} WHERE user_id IS NOT NULL GROUP BY user_id"
+        ))?;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            let u = out.entry(r.get(0)?).or_default();
+            u.last_used_at = u.last_used_at.max(r.get(1)?);
+            u.tokens_in += r.get::<_, i64>(2)?;
+            u.tokens_out += r.get::<_, i64>(3)?;
+        }
+    }
+    let mut count = |sql: &str, set: fn(&mut UserCounts, i64)| -> rusqlite::Result<()> {
+        let mut st = c.prepare(sql)?;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            set(out.entry(r.get(0)?).or_default(), r.get(1)?);
+        }
+        Ok(())
+    };
+    count(
+        "SELECT user_id, COUNT(*) FROM chats GROUP BY user_id",
+        |u, n| u.chats = n,
+    )?;
+    count(
+        "SELECT k.user_id, COUNT(*) FROM messages m JOIN chats k ON k.id = m.chat_id GROUP BY k.user_id",
+        |u, n| u.messages = n,
+    )?;
+    count(
+        "SELECT user_id, COUNT(*) FROM memories GROUP BY user_id",
+        |u, n| u.memories = n,
+    )?;
+    Ok(out)
 }
 
 /// The usage kinds that count as an AI model call for the per-user caps (as an SQL list); the administrator's connection
@@ -690,6 +875,172 @@ mod tests {
     fn sorted(mut v: Vec<i64>) -> Vec<i64> {
         v.sort_unstable();
         v
+    }
+
+    /// Many made-up calls of both tables over about 14 months, from a fixed pseudo-random sequence.
+    fn many_calls(c: &Connection) {
+        let mut seed: u64 = 42;
+        let mut pick = |n: u64| -> u64 {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        for i in 0..900 {
+            // a third in the last 14 hours, the rest spread over 420 days
+            let back = if i % 3 == 0 {
+                pick(14 * 3600)
+            } else {
+                pick(420 * 86_400)
+            };
+            // users 1 - 4 exist; 0 stands for a deleted one
+            let user = [Some(1), Some(2), Some(3), Some(4), None][pick(5) as usize];
+            let conn = [
+                (None, None),
+                (Some(1), Some("alpha")),
+                (Some(1), Some("alpha renamed")),
+                (Some(2), Some("beta")),
+            ][pick(4) as usize];
+            let status = ["ok", "ok", "error", "stopped"][pick(4) as usize];
+            let model = ["demo-small", "demo-large"][pick(2) as usize].to_string();
+            let known = pick(4) > 0;
+            let mut tokens = |n: u64| known.then(|| pick(n) as i64);
+            let row = UsageRow {
+                connection_id: conn.0,
+                connection: conn.1.map(str::to_string),
+                user_id: user,
+                at: NOW - back as i64,
+                kind: "chat",
+                provider: "openai",
+                model,
+                tokens_in: tokens(5000),
+                tokens_out: tokens(900),
+                tokens_cached: tokens(300),
+                tokens_cache_write: tokens(100),
+                latency_ms: 1200,
+                first_byte_ms: None,
+                status,
+                error_code: None,
+            };
+            match pick(12) {
+                0 => insert_usage(
+                    c,
+                    &UsageRow {
+                        kind: "verify",
+                        ..row
+                    },
+                ),
+                1 => insert_usage(
+                    c,
+                    &UsageRow {
+                        kind: "models",
+                        ..row
+                    },
+                ),
+                2 => insert_usage(
+                    c,
+                    &UsageRow {
+                        kind: "memory",
+                        ..row
+                    },
+                ),
+                3 => insert_usage_purpose(c, &row, Some("hint")),
+                4 => insert_usage_purpose(c, &row, Some("explain")),
+                5 => insert_usage_purpose(c, &row, Some("summary")).and_then(|()| {
+                    c.execute(
+                        "UPDATE usage SET assess = 1 WHERE id = last_insert_rowid()",
+                        [],
+                    )
+                    .map(|_| ())
+                }),
+                6 => insert_usage_purpose(c, &row, Some("summary")),
+                n @ 7..=9 => {
+                    let purpose = ["generate", "plan", "import"][n as usize - 7];
+                    insert_uncapped(c, &row, purpose)
+                }
+                10 => insert_assess_retry(c, &row),
+                _ => insert_free_chat(c, &row),
+            }
+            .expect("call");
+        }
+    }
+
+    #[test]
+    fn the_report_of_one_pass_equals_the_single_statistics() {
+        let (_d, store) = store();
+        store
+            .write(|tx| {
+                (1..=5).for_each(|id| add_user(tx, id));
+                many_calls(tx);
+                Ok::<_, rusqlite::Error>(())
+            })
+            .expect("rows");
+        let day = |back: i64| crate::util::local_date(NOW - back * 86_400);
+        store
+            .read(|c| {
+                for (w, key) in [
+                    (Window::Since(NOW - 12 * 3600), PeriodKey::Hour),
+                    (
+                        Window::Since(crate::util::day_bounds(NOW).start),
+                        PeriodKey::Hour,
+                    ),
+                    (Window::days(&day(6), &day(0)), PeriodKey::Day),
+                    (Window::days(&day(364), &day(0)), PeriodKey::Month),
+                    // nothing in the period
+                    (Window::days("2001-01-01", "2001-01-31"), PeriodKey::Day),
+                ] {
+                    let got = usage_report(c, &w, key)?;
+                    let periods = match key {
+                        PeriodKey::Hour => by_hour(c, &w)?,
+                        PeriodKey::Day => by_period(c, &w, 10)?,
+                        PeriodKey::Month => by_period(c, &w, 7)?,
+                    };
+                    assert_eq!(got.totals, totals(c, &w)?, "{w:?}");
+                    assert_eq!(got.users, by_user(c, &w)?, "{w:?}");
+                    assert_eq!(got.models, by_model_connection(c, &w)?, "{w:?}");
+                    assert_eq!(got.periods, periods, "{w:?}");
+                    assert_eq!(got.purposes, by_purpose(c, &w)?, "{w:?}");
+                    assert_eq!(got.connections, by_connection(c, &w)?, "{w:?}");
+                    assert_eq!(
+                        got.totals.calls == 0,
+                        w == Window::days("2001-01-01", "2001-01-31")
+                    );
+                }
+                Ok(())
+            })
+            .expect("compare");
+    }
+
+    #[test]
+    fn the_counts_of_all_users_equal_the_counts_of_each() {
+        let (_d, store) = store();
+        store
+            .write(|tx| {
+                (1..=5).for_each(|id| add_user(tx, id));
+                many_calls(tx);
+                // user 1: two chats, three messages, one memory; user 2: an empty chat
+                tx.execute_batch(
+                    "INSERT INTO chats (id, user_id, title, created_at, updated_at) VALUES (1, 1, 'a', 1, 1), (2, 1, 'b', 1, 1), (3, 2, 'c', 1, 1);
+                     INSERT INTO messages (chat_id, role, content, created_at) VALUES (1, 'user', 'q', 1), (1, 'assistant', 'a', 1), (2, 'user', 'q', 1);
+                     INSERT INTO memories (user_id, content, created_at, updated_at) VALUES (1, 'note', 1, 1);",
+                )
+            })
+            .expect("rows");
+        store
+            .read(|c| {
+                let all = user_counts_all(c)?;
+                for id in 1..=5 {
+                    let one = all.get(&id).cloned().unwrap_or_default();
+                    assert_eq!(one, user_counts(c, id)?, "user {id}");
+                }
+                assert_eq!(
+                    (all[&1].chats, all[&1].messages, all[&1].memories),
+                    (2, 3, 1)
+                );
+                assert!(!all.contains_key(&5), "a user without any row");
+                Ok(())
+            })
+            .expect("compare");
     }
 
     #[test]

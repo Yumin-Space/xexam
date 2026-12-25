@@ -57,10 +57,11 @@ fn type_label(kind: QKind) -> &'static str {
     }
 }
 
-/// The `<question>` block of a user turn.
-pub fn question_block(q: &StudyQuestion, no: u32) -> String {
+/// The `<question>` block of a user turn. It has no question number: a shared answer is shown to users for whom the
+/// same question has another number.
+pub fn question_block(q: &StudyQuestion) -> String {
     format!(
-        "<question number=\"{no}\" type=\"{}\" language=\"{}\">\n{}\n</question>",
+        "<question type=\"{}\" language=\"{}\">\n{}\n</question>",
         type_label(q.kind),
         q.lang.question_name(),
         question_body(q)

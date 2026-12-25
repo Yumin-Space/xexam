@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { loadVisit, noteRecordsRead, takeRecordsRead } from './dash-visit.ts';
+import { HOME_STALE_MS, homeStale, loadVisit, noteRecordsRead, takeRecordsRead } from './dash-visit.ts';
 
 const src = (rel: string): string => readFileSync(new URL(rel, import.meta.url), 'utf8');
 
@@ -22,9 +22,17 @@ test('loadVisit: a failed records request does not fail the dashboard, and the o
   assert.deepEqual(await loadVisit({ dashboard: boom, records: async () => 'r' }), { data: null, records: 'r' });
 });
 
-test('the dashboard visit refreshes S.records through loadVisit', () => {
+test('v3.8: Home that comes back into view asks again when it is a minute old, on no other page and not while hidden', () => {
+  const at = (o: Partial<Parameters<typeof homeStale>[0]>): boolean => homeStale({ page: 'home', hidden: false, readAt: 100_000, now: 100_000, ...o });
+  assert.equal(at({ now: 110_000 }), false, '10 s: quick app switching asks nothing');
+  assert.equal(at({ now: 100_000 + HOME_STALE_MS + 1000 }), true, '61 s');
+  assert.equal(at({ now: 99_000 }), true, 'the clock was set back');
+  for (const o of [{ page: 'study' }, { page: null }, { hidden: true }, { readAt: null }]) assert.equal(at({ now: 900_000, ...o }), false, JSON.stringify(o));
+});
+
+test('the dashboard visit refreshes S.records through loadVisit, only when the server does not tell of changes', () => {
   const s = src('./dashboard.ts');
-  assert.match(s, /const records = takeRecordsRead\(\) \? async \(\) => null : fetchRecords;/);
+  assert.match(s, /const records = takeRecordsRead\(\) \|\| studyKnown\(\) \? async \(\) => null : fetchRecords;/);
   assert.match(s, /loadVisit\(\{\s*dashboard:\s*fetchDashboard,\s*records\s*\}\)/);
   assert.match(s, /S\.records = records\.records;/);
 });

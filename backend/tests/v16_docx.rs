@@ -324,6 +324,53 @@ fn sheet_names_in(ps: &[P]) -> Vec<String> {
 // ---------------------------------------------------------------------------------------------------------------------
 // Tests
 
+/// v3.8: every section shows the explanation, the memory aid and the note, each in the language the app would show it in.
+#[test]
+fn each_explanation_field_falls_back_on_its_own() {
+    let q = |explain: serde_json::Value| {
+        question(json!({
+            "kind": "single", "stem": "How is tea made?",
+            "options": [{"key": "A", "text": "Cold"}, {"key": "B", "text": "Hot"}],
+            "answer": ["B"], "explain": explain,
+        }))
+    };
+    let field = |explanation: &str, mnemonic: &str, note: &str| json!({"explanation": explanation, "mnemonic": mnemonic, "note": note});
+    let bank = ExportBank {
+        id: 7,
+        name: "Tea".to_string(),
+        sheets: vec![ExportSheet {
+            name: "Tea".to_string(),
+            questions: vec![
+                q(json!({"zh": field("水要烧开。", "", "")})),
+                q(
+                    json!({"en": field("Water must boil.", "Hot pot.", ""), "zh": field("", "", "把握度：高")}),
+                ),
+            ],
+        }],
+    };
+    let (_, paras) = build(&bank);
+    for (n, labels, first) in [
+        (
+            1,
+            ["Explanation: ", "Memory aid: ", "Note: "],
+            "Water must boil.",
+        ),
+        (2, ["解析：", "记忆口诀：", "备注："], "Water must boil."),
+        (3, ["解説：", "覚え方：", "備考："], "Water must boil."),
+    ] {
+        let s = section(&paras, n);
+        for (label, text, lang) in [
+            (labels[0], "水要烧开。", "zh-CN"),
+            (labels[0], first, "en-US"),
+            (labels[1], "Hot pot.", "en-US"),
+            (labels[2], "把握度：高", "zh-CN"),
+        ] {
+            let p = find(&s, &format!("{label}{text}"));
+            assert_eq!(p.runs[1].lang, lang, "section {n}: {text}");
+        }
+    }
+}
+
 #[test]
 fn package_is_valid_and_complete() {
     let (parts, _) = build(&sample_bank());

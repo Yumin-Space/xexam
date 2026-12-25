@@ -7,14 +7,14 @@
 /* ---------- Username: the field and its Save button side by side, stacked on a phone ---------- */
 .pf-name-row { display: flex; align-items: flex-start; gap: 12px; }
 .pf-name-row .fld { flex: 1 1 auto; min-width: 0; max-width: 28em; }
-.pf-name-save { flex: none; margin-top: 22px; min-height: 40px; }
+.pf-name-save { flex: none; min-height: 40px; }
 .pf-name-err { margin: 12px 0 0; font-size: 14px; }
 .pf-name-err p { margin: 0; }
 .pf-login { overflow-wrap: anywhere; }
 @media (max-width: 480px) {
   .pf-name-row { flex-direction: column; align-items: stretch; }
   .pf-name-row .fld { max-width: none; }
-  .pf-name-save { margin-top: 0; width: 100%; min-height: 44px; }
+  .pf-name-save { width: 100%; min-height: 44px; }
 }
 @media (pointer: coarse) { .pf-name-save { min-height: 44px; } }
 
@@ -27,8 +27,10 @@
 .pf-tz-row:has(> .saved-note:empty) { row-gap: 0; }
 .pf-tz-row > .saved-note:empty { min-height: 0; }
 
-/* ---------- Account: username and role, then "Change password" under a hairline ---------- */
-.set-props { margin-bottom: 20px; }
+/* ---------- Account: the login and the role; under them a line on what is special about this account ---------- */
+.set-props { margin-bottom: 0; }
+.set-props + .set-desc { margin-top: 12px; }
+.pf-sec > .set-desc:last-child { margin-bottom: 0; }
 /* The role and, for a bank manager, the "Bank manager" tag with a line on what it allows (v0.7) */
 .set-role { display: flex; flex-wrap: wrap; gap: 4px; }
 .set-manager { margin-top: -8px; }
@@ -42,8 +44,11 @@
   .set-pw-grid { grid-template-columns: minmax(0, 1fr); max-width: 420px; }
 }
 
-/* ST-1: "Change password >" is one 44 px row; the fields open in place */
-.set-pw-h { margin: 0; font-size: 15px; font-weight: 600; }
+/* ST-1: "Change password >" is one 44 px row; the fields open in place. The closed card is little higher than its row */
+.page-profile .set-pw { padding-block: 8px; }
+.page-profile .set-pw-h { margin: 0; }
+.page-profile .set-pw-form:not([hidden]) { padding-bottom: 12px; }
+.set-pw-h { font-size: 15px; font-weight: 600; }
 .set-pw-toggle {
   display: flex; align-items: center; justify-content: space-between; gap: 12px; width: calc(100% + 24px); min-height: 44px; margin: 0 -12px;
   padding: 8px 12px; border: 0; border-radius: 8px; background: transparent; color: var(--ink); font: inherit; font-size: 15px; font-weight: 600;

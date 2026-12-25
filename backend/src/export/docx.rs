@@ -392,10 +392,17 @@ struct Pictures<'a> {
 }
 
 impl<'a> Pictures<'a> {
-    /// The pictures of one side of `q`, one paragraph each, in the section language, else in English, then Chinese, then
-    /// Japanese. Two or more are numbered as in the app.
-    fn paras(&mut self, q: &'a Question, at: &str, lang: Lang, out: &mut Vec<Para>) {
-        let figures = figures_of(q, at, &[lang.code(), "en", "zh", "ja"]);
+    /// The pictures of one side of `q`, one paragraph each, of the first language in `order` that has any (the order of the
+    /// app: an explanation's pictures follow the language of its text). Two or more are numbered as in the app.
+    fn paras(
+        &mut self,
+        q: &'a Question,
+        at: &str,
+        lang: Lang,
+        order: &[&str],
+        out: &mut Vec<Para>,
+    ) {
+        let figures = figures_of(q, at, order);
         for (i, f) in figures.iter().enumerate() {
             if figures.len() > 1 {
                 out.push(Para {
@@ -549,30 +556,22 @@ fn choices_of(q: &Question, lang: Lang, i: usize) -> Vec<Txt> {
     }
 }
 
-/// Explanation, memory aid and note of the section language, with the language the text is written in.
-fn explain_of(q: &Question, lang: Lang) -> (ExplainText, Lang) {
-    let non_empty = |t: &Option<ExplainText>| t.as_ref().filter(|t| !t.is_empty()).cloned();
-    match &q.explain {
-        Some(e) => {
-            let own = match lang {
-                Lang::En => None,
-                Lang::Zh => non_empty(&e.zh),
-                Lang::Ja => non_empty(&e.ja),
-            };
-            match own {
-                Some(t) => (t, lang),
-                None => (e.en.clone().unwrap_or_default(), Lang::En),
-            }
-        }
-        None => (
-            ExplainText {
-                explanation: q.explanation.clone(),
-                mnemonic: q.mnemonic.clone(),
-                note: q.note.clone(),
-            },
-            lang,
-        ),
-    }
+/// One field of the explanations as the app shows it to a reader of `lang`: that language's own text, else the Chinese, the
+/// Japanese, the English one, with the language it is written in. A question without texts per language has one for all.
+fn explain_field(q: &Question, lang: Lang, field: fn(&ExplainText) -> &String, one: &str) -> Txt {
+    let own = |l: Lang| {
+        let e = q.explain.as_ref()?;
+        let t = match l {
+            Lang::En => e.en.as_ref(),
+            Lang::Zh => e.zh.as_ref(),
+            Lang::Ja => e.ja.as_ref(),
+        };
+        t.map(field).filter(|s| !s.is_empty())
+    };
+    [lang, Lang::Zh, Lang::Ja, Lang::En]
+        .into_iter()
+        .find_map(|l| Some(Txt::new(own(l)?.as_str(), l)))
+        .unwrap_or_else(|| Txt::new(one, lang))
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -632,7 +631,8 @@ fn question_paras<'a>(
         runs: vec![Run::plain(&stem_of(q, lang))],
         ..Para::default()
     });
-    pictures.paras(q, "stem", lang, &mut out);
+    let order = [lang.code(), "en", "zh", "ja"];
+    pictures.paras(q, "stem", lang, &order, &mut out);
 
     let hotspot = q.kind == Kind::Hotspot;
     if hotspot {
@@ -719,19 +719,19 @@ fn question_paras<'a>(
     out.push(label_value(labels.answer, lang, value));
 
     // 6-8. Pictures, explanation, memory aid, note
-    pictures.paras(q, "explain", lang, &mut out);
-    let (ex, ex_lang) = explain_of(q, lang);
+    let explanation = explain_field(q, lang, |t| &t.explanation, &q.explanation);
+    let order = [lang.code(), explanation.lang.code(), "zh", "ja", "en"];
+    pictures.paras(q, "explain", lang, &order, &mut out);
     for (label, text) in [
-        (labels.explanation, &ex.explanation),
-        (labels.memory, &ex.mnemonic),
-        (labels.note, &ex.note),
+        (labels.explanation, explanation),
+        (
+            labels.memory,
+            explain_field(q, lang, |t| &t.mnemonic, &q.mnemonic),
+        ),
+        (labels.note, explain_field(q, lang, |t| &t.note, &q.note)),
     ] {
-        if !text.is_empty() {
-            out.push(label_value(
-                label,
-                lang,
-                vec![Run::plain(&Txt::new(text.as_str(), ex_lang))],
-            ));
+        if !text.s.is_empty() {
+            out.push(label_value(label, lang, vec![Run::plain(&text)]));
         }
     }
 

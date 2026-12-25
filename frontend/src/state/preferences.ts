@@ -2,8 +2,8 @@
 // The server (data directory) is the source of truth; see settings-cache.ts for the browser-side first-paint cache.
 import { fetchSettings, resetSettings as apiResetSettings, saveSettings } from '../api/settings.ts';
 import { barColor } from '../domain/theme-color.ts';
-import { localeTag, setUiLang } from '../i18n/index.ts';
-import type { Settings } from '../types/api.ts';
+import { localeTag, setUiLang, uiTextsReady } from '../i18n/index.ts';
+import type { Settings, SettingsAnswer } from '../types/api.ts';
 import { cacheSettings, DEFAULT_SETTINGS, normalizeSettings } from './settings-cache.ts';
 import { paths, storageOwner } from './storage-keys.ts';
 import { S } from './store.ts';
@@ -84,8 +84,37 @@ function showConfirmed(s: Settings): void {
   adopt(waiting.reduce<Settings>((a, w) => (w.owner === owner ? { ...a, ...w.patch } : a), s));
 }
 
+/** v3.8: whether the user has a stored interface language, as the server said last (undefined: an older server) */
+let langStored: boolean | undefined;
+export const uiLangStored = (): boolean | undefined => langStored;
+
+function noted(a: SettingsAnswer): Settings {
+  langStored = a.uiLangSet;
+  return a;
+}
+
+/** At the start: also waits for the texts of the interface language, so the first page is never drawn without them */
 export async function loadSettings(): Promise<void> {
-  showConfirmed(await fetchSettings());
+  showConfirmed(noted(await fetchSettings()));
+  await uiTextsReady();
+}
+
+/** Counts the changes made on this page: an answer that was asked for before one is older than it */
+let changes = 0;
+
+/**
+ * v3.8: the settings changed on another device: reads them again. 'waiting': a change of this page is on its way (or was made
+ * meanwhile), nothing was taken; 'same': they are what the page shows already.
+ */
+export async function refreshSettings(): Promise<'waiting' | 'same' | 'changed'> {
+  if (waiting.length) return 'waiting';
+  const before = changes;
+  const owner = storageOwner();
+  const s = normalizeSettings(noted(await fetchSettings()));
+  if (changes !== before || waiting.length || storageOwner() !== owner) return 'waiting';
+  if (JSON.stringify(s) === JSON.stringify(normalizeSettings(S.settings))) return 'same';
+  showConfirmed(s);
+  return 'changed';
 }
 
 /**
@@ -98,12 +127,13 @@ export async function updateSettings(patch: Partial<Settings>, rerender: () => v
   const change: WaitingChange = { patch, owner: storageOwner() };
   const mine = (): boolean => storageOwner() === change.owner;
   waiting.push(change);
+  changes += 1;
   adopt({ ...S.settings, ...patch });
   rerender();
   await enqueue(async () => {
     let answer: Settings | null = null;
     try {
-      if (mine()) answer = await saveSettings(patch);
+      if (mine()) answer = noted(await saveSettings(patch));
     } finally {
       waiting = waiting.filter((w) => w !== change);
       if (mine()) {
@@ -120,9 +150,11 @@ export async function updateSettings(patch: Partial<Settings>, rerender: () => v
  */
 export async function resetSettings(rerender: () => void): Promise<void> {
   const owner = storageOwner();
+  changes += 1;
   await enqueue(async () => {
     if (storageOwner() !== owner) return;
-    const answer = await apiResetSettings();
+    const answer = noted(await apiResetSettings());
+    changes += 1;
     if (storageOwner() !== owner) return;
     showConfirmed(answer);
     rerender();
@@ -131,20 +163,22 @@ export async function resetSettings(rerender: () => void): Promise<void> {
 
 /**
  * One-time migration: before v0.5 the question language lived only in this browser. If the server still has the default
- * and this browser remembers another language, move it to the server once, then forget the browser copy.
+ * and this browser remembers another language, move it to the server once, then forget the browser copy. True: it was moved.
  */
-export async function migrateBrowserQuestionLang(): Promise<void> {
+export async function migrateBrowserQuestionLang(): Promise<boolean> {
   let local: string | null = null;
   try {
     local = localStorage.getItem(paths.lang);
   } catch {
-    return;
+    return false;
   }
-  if (local !== 'zh' && local !== 'en' && local !== 'ja') return;
+  if (local !== 'zh' && local !== 'en' && local !== 'ja') return false;
+  const move = local !== S.settings.questionLang && S.settings.questionLang === DEFAULT_SETTINGS.questionLang;
   try {
-    if (local !== S.settings.questionLang && S.settings.questionLang === DEFAULT_SETTINGS.questionLang) await updateSettings({ questionLang: local }, () => {});
+    if (move) await updateSettings({ questionLang: local }, () => {});
     localStorage.removeItem(paths.lang);
   } catch {
     /* try again next time */
   }
+  return move;
 }

@@ -36,9 +36,9 @@ Answer with ONE JSON object and nothing else: {"kind":"questions","language":"zh
 TASK CONVERT
 You convert exam questions of the file into Xexam's format. Xexam shows every question in English ("en"), Simplified Chinese ("zh") and Japanese ("ja"). You get SLOTS. Each slot names the lines ("lines": "L12-L18") that hold the SOURCE TEXT of one question exactly as it appears in the file (it may hold the question number, the question, answer choices, the answer and an explanation, in any layout) and says how to build it.
 Rules:
-1. Keep the question as it is. In the source's own language copy the question text and every answer choice word for word; only leave out the question number, the choice labels (such as "A." or "(B)") and the answer and explanation lines. Do not correct, shorten or reword anything. Translate faithfully into the other two languages (if the source is in none of the three, translate into all three). Product names, commands, numbers, formulas and code stay unchanged.
-2. "keep" slots: give exactly the source's answer choices, in the source's order, no more and no fewer. "make" slots (the source has no choices): write exactly the number of plausible choices the slot names, distinct and similar in length; never "all of the above", "none of the above" or choices that refer to other choices. "truefalse" slots: exactly two choices, first {"en":"True","zh":"正确","ja":"正しい"}, then {"en":"False","zh":"错误","ja":"誤り"}.
-3. Mark the correct choices in one field "answer": an array of letters in choice order (A = the first choice you write, B = the second, ...), e.g. ["B"] or ["A","D"]; every choice carries only its text, never a "correct" flag. If the source gives the answer, mark exactly that answer. If it does not, decide the answer from your knowledge. "single" slots have exactly one correct choice; "multi" slots have two or more.
+1. Keep the question as it is. In the source's own language copy the question text and every answer choice word for word; only leave out the question number, the choice labels (such as "A.", "(B)" or "1.") and the answer and explanation lines. Do not correct, shorten or reword anything. Translate faithfully into the other two languages (if the source is in none of the three, translate into all three). Product names, commands, numbers, formulas and code stay unchanged.
+2. "keep" slots: give exactly the source's answer choices, in the source's order, no more and no fewer (a slot's "count" says how many there are). "make" slots (the source has no choices): write exactly the number of plausible choices the slot names, distinct and similar in length; never "all of the above", "none of the above" or choices that refer to other choices. "truefalse" slots: exactly two choices, first {"en":"True","zh":"正确","ja":"正しい"}, then {"en":"False","zh":"错误","ja":"誤り"}.
+3. Mark the correct choices in one field "answer": an array of letters in choice order (A = the first choice you write, B = the second, ...), e.g. ["B"] or ["A","D"]; every choice carries only its text, never a "correct" flag. If the source gives the answer, mark exactly that answer; a slot's "answer" and a tick (✓) next to a choice are the source's answer too (never copy the tick). If it does not, decide the answer from your knowledge. "single" slots have exactly one correct choice; "multi" slots have two or more.
 4. The explanation says why the correct choice(s) are correct and why the others are not. If the source has an explanation, translate it faithfully and complete it only where it is empty or unclear. In "make" slots refer to choices by their content, never by a letter or a position (they are shuffled afterwards); in "keep" slots letters are allowed because the order is kept.
 5. Use only the lines a slot names. Write exactly one question per slot, with the slot's number.
 6. Answer with ONE JSON object and nothing else (no Markdown, no code fence, no comment), exactly in this shape:
@@ -159,8 +159,11 @@ pub fn convert_user(slots: &[&Slot], specs: &[ConvertSpec], segs: &[Seg]) -> Str
                     Choices::TrueFalse => "truefalse",
                 }),
             );
-            if spec.choices == Choices::Make {
-                m.insert("count".into(), json!(s.opts));
+            if let Some(count) = spec.told_count(s) {
+                m.insert("count".into(), json!(count));
+            }
+            if let Some(answer) = spec.told_answer() {
+                m.insert("answer".into(), json!(answer));
             }
             Value::Object(m)
         })

@@ -31,7 +31,8 @@ pub struct Config {
     /// `XEXAM_FRONTEND_PEERS` (v1.9): the frontend addresses allowed to connect when the services run on different
     /// machines. Unset = any peer (see `security::peers`).
     pub frontend_peers: PeerList,
-    /// Warnings found while reading `XEXAM_FRONTEND_PEERS`, logged once at start.
+    /// Warnings found while reading `XEXAM_FRONTEND_PEERS` (and a `XEXAM_PARSE_TIMEOUT_SECS` above the maximum), logged once at
+    /// start.
     pub peer_warnings: Vec<String>,
     /// `XEXAM_INTERNAL_TOKEN_REQUIRED=1` (v1.9): start only when `XEXAM_INTERNAL_TOKEN` is set and valid.
     pub internal_token_required: bool,
@@ -43,6 +44,9 @@ pub struct Config {
 /// Largest workbook, in bytes (v3.7: 80 MiB, before 20). Nginx has the same limit on this route.
 pub const MAX_UPLOAD: usize = 80 * 1024 * 1024;
 pub const MAX_JSON: usize = 1_000_000;
+/// Longest time for reading one workbook. Nginx ends an upload after 90 s (`proxy_read_timeout` of `/api/upload`), and the
+/// comparison with the bank follows the reading in the same request.
+pub const MAX_PARSE_TIMEOUT_SECS: u64 = 80;
 pub const PENDING_TTL_SECS: u64 = 30 * 60;
 pub const SKIP_SHOWN: usize = 30;
 
@@ -122,7 +126,16 @@ impl Config {
                 .unwrap_or(false)
         };
         let any = flag("XEXAM_ALLOW_ANY_HOST");
-        let (frontend_peers, peer_warnings) = parse_peers(get("XEXAM_FRONTEND_PEERS").as_deref());
+        let (frontend_peers, mut peer_warnings) =
+            parse_peers(get("XEXAM_FRONTEND_PEERS").as_deref());
+        let parse_timeout: u64 = get("XEXAM_PARSE_TIMEOUT_SECS")
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(30);
+        if parse_timeout > MAX_PARSE_TIMEOUT_SECS {
+            peer_warnings.push(format!(
+                "XEXAM_PARSE_TIMEOUT_SECS={parse_timeout} is too long: Nginx ends an upload after 90 seconds, so {MAX_PARSE_TIMEOUT_SECS} is used"
+            ));
+        }
         let mut hosts: HashSet<String> = ["localhost", "127.0.0.1", "::1"]
             .iter()
             .map(|s| s.to_string())
@@ -145,9 +158,7 @@ impl Config {
             allow_any_host: any,
             allow_shutdown: false,
             cookie_secure: flag("XEXAM_COOKIE_SECURE"),
-            parse_timeout_secs: get("XEXAM_PARSE_TIMEOUT_SECS")
-                .and_then(|s| s.trim().parse().ok())
-                .unwrap_or(30),
+            parse_timeout_secs: parse_timeout.clamp(1, MAX_PARSE_TIMEOUT_SECS),
             version,
             sqlite_journal: JournalMode::from_env_value(get(JOURNAL_ENV).as_deref()),
             link_dir: get("XEXAM_LINK_DIR")
@@ -200,6 +211,20 @@ mod link_dir_tests {
         ]);
         assert_eq!(c.frontend_peers.len(), 1);
         assert!(c.internal_token_required);
+    }
+
+    #[test]
+    fn the_parse_timeout_stays_below_the_limit_of_nginx() {
+        let read = |v: &str| {
+            let c = cfg(&[("XEXAM_PARSE_TIMEOUT_SECS", v)]);
+            (c.parse_timeout_secs, c.peer_warnings.len())
+        };
+        assert_eq!(cfg(&[]).parse_timeout_secs, 30);
+        assert_eq!(read("60"), (60, 0));
+        assert_eq!(read("80"), (80, 0));
+        assert_eq!(read("180"), (80, 1));
+        assert_eq!(read("0"), (1, 0));
+        assert_eq!(read("soon"), (30, 0));
     }
 
     #[test]

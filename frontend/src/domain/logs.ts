@@ -195,6 +195,51 @@ export function lastSegment(target: string): string {
   return parts.length ? (parts[parts.length - 1] as string) : target;
 }
 
+/**
+ * A phone row of an activity line starts with what happened: `activity user="…" action=… object="…" result=…` reads as
+ * `action=… result=… user="…" object="…"`. Any other message stays as it is (as do the opened row, the filters and the search).
+ */
+export function phoneMessage(target: string, message: string): string {
+  if (lastSegment(target) !== 'activity') return message;
+  const m = /^activity (?:(user=(?:anonymous|"(?:[^"\\]|\\.)*")) )?(action=\S+) (?:(object="(?:[^"\\]|\\.)*") )?(result=\S+)(?: (.*))?$/s.exec(message);
+  if (!m) return message;
+  return [m[2], m[4], m[1], m[3], m[5]].filter(Boolean).join(' ');
+}
+
+/** The Service log draws this many lines at first; "Show earlier lines" adds as many again */
+export const LOG_WINDOW = 300;
+
+/**
+ * Where drawing starts so that at most `max` of the lines that pass are drawn (the newest): the index in `lines` right after the
+ * last one left out (so a gap marked on a filtered line in between still shows), and how many passing lines are left out.
+ * `keepFrom`: a reader who scrolled up keeps every line from this sequence number on, also when that is more than `max`.
+ */
+export function logWindow(lines: readonly LogLine[], passes: (l: LogLine) => boolean, max: number, keepFrom = Infinity): { from: number; hidden: number } {
+  let from = 0;
+  let hidden = 0;
+  let shown = 0;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const l = lines[i] as LogLine;
+    if (!passes(l)) continue;
+    if (shown < max || l.seq >= keepFrom) {
+      shown += 1;
+      continue;
+    }
+    if (hidden === 0) from = i + 1;
+    hidden += 1;
+  }
+  return { from, hidden };
+}
+
+/** The two tabs of the page; the hash keeps the Service log (`#/logs?tab=service`), anything else is Activity */
+export const LOG_TABS = ['activity', 'service'] as const;
+export type LogTab = (typeof LOG_TABS)[number];
+export function logTabOfHash(hash: string): LogTab {
+  const q = hash.indexOf('?');
+  return q >= 0 && new URLSearchParams(hash.slice(q + 1)).get('tab') === 'service' ? 'service' : 'activity';
+}
+export const hashOfLogTab = (tab: LogTab): string => `#/logs?tab=${tab}`;
+
 /** The date part of a line's time (`2026-01-02 03:04:05` → `2026-01-02`), or '' when it has none (the date dividers, LG-4) */
 export function dateOf(time: string): string {
   return /^(\d{4}-\d{2}-\d{2})[ T]/.exec(time)?.[1] ?? '';

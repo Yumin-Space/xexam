@@ -8,6 +8,30 @@ export function deviceName(d: Pick<Device, 'ua' | 'app'>, appLabel: string, unkn
   return d.app ? `${base} · ${appLabel}` : base;
 }
 
+/**
+ * v3.8: a short name of the device that wrote the unfinished session last: the thing first (`iPhone · Safari`), then its browser,
+ * or that it is the installed app. An unknown User-Agent gives `unknown`.
+ */
+export function placeName(d: Pick<Device, 'ua' | 'app'>, appLabel: string, unknown: string): string {
+  const parts = (deviceLabel(d.ua) ?? '').split(' · ');
+  const browser = parts.length === 2 ? parts[0]! : null;
+  const os = parts.length === 2 ? parts[1]! : null;
+  if (!browser || !os) return deviceName(d, appLabel, unknown);
+  const thing = os === 'iOS' ? /iPhone|iPad|iPod/.exec(d.ua ?? '')?.[0] ?? os : os === 'macOS' ? 'Mac' : os;
+  return `${thing} · ${d.app ? appLabel : browser}`;
+}
+
+export type AgoUnit = 'now' | 'min' | 'hour' | 'day';
+
+/** v3.8: how long ago a server time (unix seconds) was, in one unit; a clock that is a little behind reads "just now" */
+export function agoOf(at: number, nowS: number): { unit: AgoUnit; n: number } {
+  const s = Math.max(0, Math.floor(nowS - at));
+  if (s < 60) return { unit: 'now', n: 0 };
+  if (s < 3600) return { unit: 'min', n: Math.floor(s / 60) };
+  if (s < 86_400) return { unit: 'hour', n: Math.floor(s / 3600) };
+  return { unit: 'day', n: Math.floor(s / 86_400) };
+}
+
 export type DeviceStateKey = 'devices.state.active' | 'devices.state.expired' | 'devices.state.signedOut';
 
 /** The catalog key of the state tag */

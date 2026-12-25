@@ -26,7 +26,7 @@ fn list_sizes_are_pinned() {
     assert_eq!(TRUTH_WORDS.len(), 28);
     assert_eq!(ORDINALS_EN.len(), 8);
     assert_eq!(ORDINALS_EN_10.len(), 10);
-    assert_eq!(CONNECTOR_WORDS.len(), 50);
+    assert_eq!(CONNECTOR_WORDS.len(), 65);
     assert_eq!(HINT_MAX_CHARS, 6_000);
     assert_eq!(LEAD_GAP, 40);
     assert_eq!(TRAIL_PUNCT, 6);

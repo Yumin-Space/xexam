@@ -34,6 +34,10 @@ const INTENTIONAL: &[(&str, &str)] = &[
     ),
 ];
 
+/// Fixtures from which more is read since v3.8, with the number of questions now: a cell and a row without the optional `r`
+/// attribute (f05), and "Strict Open XML Spreadsheet" (f20h). Every question of the old version must still be there, unchanged.
+const READ_MORE: &[(&str, usize)] = &[("f05_missing_cells", 8), ("f20h_strict_ooxml_namespace", 1)];
+
 /// The old error text embeds library text: compare only the Chinese prefix.
 fn prefix_of(msg: &str) -> &str {
     for p in ["文件里的 XML 读不了：", "这个文件缺少 .xlsx 必需的内容（"] {
@@ -99,6 +103,16 @@ fn every_fixture_matches_the_python_oracle() {
             let want_s = outcome.get("sheets").cloned().unwrap_or(Value::Null);
             let got_q = serde_json::to_value(&pw.questions).expect("ser");
             let got_s = serde_json::to_value(&pw.sheets).expect("ser");
+            if let Some((_, count)) = READ_MORE.iter().find(|(n, _)| n == name) {
+                let g = got_q.as_array().cloned().unwrap_or_default();
+                let kept = want_q
+                    .as_array()
+                    .is_some_and(|w| w.iter().all(|q| g.contains(q)));
+                if g.len() != *count || !kept {
+                    failures.push(format!("{name}: {} questions, kept: {kept}", g.len()));
+                }
+                continue;
+            }
             if got_s != want_s {
                 failures.push(format!(
                     "{name}: sheets differ\n  want {want_s}\n  got  {got_s}"

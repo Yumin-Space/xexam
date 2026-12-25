@@ -1,23 +1,23 @@
-//! v1.1: the four token routes the AI service calls to generate a question bank, `POST /internal/ai/gen/source`,
-//! `/gen/seeds`, `/gen/create` and `/gen/lookup` (the reads and the one write themselves are in
+//! v1.1: the five token routes the AI service calls to generate a question bank, `POST /internal/ai/gen/source`,
+//! `/gen/corpus`, `/gen/seeds`, `/gen/create` and `/gen/lookup` (the reads and the one write themselves are in
 //! `database/store/ai_gen.rs`).
 //!
 //! [`super::internal::dispatch`] has already checked the internal token, the method, the content type and the body size (at
-//! most 64 KiB, `MAX_GEN_BODY` = 6 MiB for the create route) and parsed the body as a JSON object; this module validates the
+//! most 64 KiB, `MAX_GEN_BODY` = 10 MiB for the create route) and parsed the body as a JSON object; this module validates the
 //! keys and values, binds the call to the caller and answers.
 //!
 //! - Validation: exactly the listed keys (an unknown or missing key, a wrong type or an out-of-range value is 400
 //!   `MSG_BAD_REQUEST`). The create route validates with the generator's own limits (stem ≤ 800, option ≤ 300, explanation
 //!   ≤ 1 200 characters per language; 3 … 6 options; `answer` sorted letters among the options; exactly `goal` questions, no
 //!   partial banks), so a payload the AI service's checks accepted is never refused here.
-//! - Session binding (source, seeds): `auth::session_user_untouched` like `internal_study.rs` (no refresh): no valid
+//! - Session binding (source, corpus, seeds): `auth::session_user_untouched` like `internal_study.rs` (no refresh): no valid
 //!   session or a pending password change answers `{"ok": false, "reason": "session"}`. The rights (administrator, or AI+ on
 //!   and may manage banks) are checked by the store: `{"ok": false, "reason": "notAllowed"}`.
 //! - The create route has no session (the job may outlive it): the AI service names the user and the identity stamp, the
 //!   backend re-checks both and the account's rights itself (`user` / `notAllowed`), and a user suspended in the last
 //!   heartbeat is `notAllowed` too. Token-guarded like the heartbeat; a browser can never reach `/internal/*`.
 //! - Every refusal is HTTP 200 (the AI client reads an HTTP 404 from `/internal/*` as "token refused").
-//! - source / seeds / lookup write nothing and log nothing; create logs one INFO line (English, username, no question text).
+//! - source / corpus / seeds / lookup write nothing and log nothing; create logs one INFO line (English, username, no question text).
 use super::internal_study::{bad_request, check_keys, is_lower_hex, positive, refused};
 use super::{blocking, AppState};
 use crate::database::store::{

@@ -277,6 +277,80 @@ async fn the_refusals_of_the_upload_in_their_order_write_nothing() {
     e.t.stub.st().head_delay_ms = 0;
 }
 
+/// Nginx signs the statement when an upload starts and passes it on after the last byte: on a slow line it is minutes old.
+#[tokio::test]
+async fn a_slow_upload_is_accepted_although_its_statement_expired() {
+    let e = env().await;
+    let t = &e.t;
+    let now = xexam_ai_service::util::unix_now();
+    let file = docx_of(&six());
+    let old = |who: &Who, secs: i64| t.ident_with(who, now - secs, TOKEN);
+    let send = |ident: String| {
+        let file = file.clone();
+        async move {
+            t.upload_as(ident, "a.docx", file, "application/octet-stream", &[])
+                .await
+        }
+    };
+    // the user has AI data, and the name changed while the file was on its way
+    let (s, _) = t
+        .post(
+            "/api/ai/memories/add",
+            &e.user,
+            json!({"content": "a note"}),
+        )
+        .await;
+    assert_eq!(s, 200);
+    let row = || -> (String, String, i64) {
+        t.db()
+            .query_row(
+                "SELECT stamp, username, (SELECT COUNT(*) FROM memories WHERE user_id = users.id) FROM users WHERE id = ?1",
+                [e.user.id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .expect("user row")
+    };
+    // every other route refuses the same statement, and the log names the clocks
+    let r = t
+        .raw(
+            axum::http::Method::GET,
+            "/api/ai/status",
+            Some(old(&e.user, 300)),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(r.status().as_u16(), 503);
+    assert!(captured_contains(
+        "refused an identity statement because of its time (off by 36"
+    ));
+    // too old for an upload as well
+    let (s, v) = send(old(&e.user, 1000)).await;
+    assert_eq!((s, &v["code"]), (503, &json!("ai.backendDown")));
+    // the session ended in the meantime: refused, and the old statement removes nothing (here it also names a stamp
+    // that no longer fits)
+    let stale = Who {
+        stamp: "ffffffffffffffffffffffffffffffff".into(),
+        ..e.user.clone()
+    };
+    let real = t.backend.st().users.clone();
+    t.delete_backend_user(&e.user);
+    let (s, v) = send(old(&stale, 300)).await;
+    assert_eq!((s, &v["code"]), (403, &json!("ai.notAllowed")));
+    assert_eq!(row(), (e.user.stamp.clone(), e.user.username.clone(), 1));
+    t.backend.st().users = real;
+    // the session is live: accepted, with the name the backend gives now
+    t.backend
+        .st()
+        .users
+        .get_mut(&e.user.id)
+        .expect("user")
+        .username = "alexandra_new".into();
+    let (s, v) = send(old(&e.user, 300)).await;
+    assert_eq!(s, 202, "{v}");
+    assert_eq!(row(), (e.user.stamp.clone(), "alexandra_new".into(), 1));
+}
+
 #[tokio::test]
 async fn a_second_parallel_upload_of_the_same_user_is_busy_with_a_null_job() {
     let e = env().await;
@@ -1076,21 +1150,202 @@ async fn the_recognising_calls_stop_at_the_ceiling() {
     assert!((1..=8).contains(&n), "{n}");
 }
 
+/// A question of more than 3 000 characters.
+fn too_long_question(i: usize) -> Vec<String> {
+    let mut v = vec![format!("Q{i}. A very long question follows?")];
+    v.extend((0..4).map(|k| format!("{} {k}", "long".repeat(200))));
+    v
+}
+
 #[tokio::test]
-async fn a_question_with_too_long_a_source_text_is_named_by_its_number() {
+async fn a_question_with_too_long_a_source_text_is_left_out_and_named_before_the_confirm() {
+    for whole in [false, true] {
+        let e = if whole {
+            env_whole().await
+        } else {
+            env().await
+        };
+        let mut lines = questions_lines(1);
+        lines.extend(too_long_question(2));
+        lines.extend(questions_lines(3)[13..].iter().cloned());
+        let id = upload_ok(&e, &e.user, "long.docx", docx_of(&lines)).await;
+        let j = wait_for(&e.t, &e.user, id, Some("confirm"), &["failed", "cancelled"]).await;
+        assert_eq!(j["phase"], "confirm", "{j}");
+        assert_eq!(
+            (
+                j["goal"].clone(),
+                j["tooLong"].clone(),
+                j["aiAnswers"].clone()
+            ),
+            (json!(3), json!([2]), json!(0)),
+            "whole {whole}"
+        );
+        assert_eq!(confirm(&e, &e.user, id).await.0, 200);
+        let done = wait_for(&e.t, &e.user, id, None, &["done", "failed"]).await;
+        assert_eq!(done["state"], "done", "{done}");
+        assert_eq!(
+            (done["made"].clone(), done["skipped"].clone()),
+            (json!(2), json!([2])),
+            "whole {whole}"
+        );
+        // it was never sent to the model for writing
+        let sent = e.t.stub.requests().iter().any(|r| {
+            let b = r.body.to_string();
+            b.contains("\\\"slot\\\":2") && b.contains("Convert the")
+        });
+        assert!(!sent, "whole {whole}");
+    }
+}
+
+#[tokio::test]
+async fn a_file_with_only_too_long_questions_fails_with_the_number_of_the_first() {
     let e = env().await;
     let mut lines = vec!["KIND:QUESTIONS notes".to_string()];
-    lines.push("Q1. A short question that is fine?".to_string());
-    lines.push("A. one".to_string());
-    lines.push("B. two".to_string());
-    lines.push("Q2. A very long question follows.".to_string());
-    for i in 0..4 {
-        lines.push(format!("{} {}", "long".repeat(200), i));
-    }
+    lines.extend(too_long_question(1));
+    lines.extend(too_long_question(2));
     let j = failure_of(&e, "long.docx", docx_of(&lines)).await;
     assert_eq!(
         (j["error"].clone(), j["errorArg"].clone()),
-        (json!("ai.import.tooLongQuestion"), json!(2))
+        (json!("ai.import.tooLongQuestion"), json!(1))
+    );
+}
+
+// —— the file's own answers —————————————————————————————————————————————————————————————————————————————————————————
+
+/// The saved answers of the only created bank.
+fn saved_answers(e: &E) -> Vec<Value> {
+    let created = e.t.backend.st().gen.created.clone();
+    let qs = created[0]["questions"]
+        .as_array()
+        .expect("questions")
+        .clone();
+    qs.iter().map(|q| q["answer"].clone()).collect()
+}
+
+#[tokio::test]
+async fn an_answer_key_at_the_end_of_the_file_decides_the_answers() {
+    for whole in [false, true] {
+        let e = if whole {
+            env_whole().await
+        } else {
+            env().await
+        };
+        // three questions without an answer line; the key covers two of them in the file's last question's range or behind it
+        let mut lines: Vec<String> = questions_lines(4)
+            .into_iter()
+            .filter(|l| !l.starts_with("Answer:"))
+            .collect();
+        lines.extend(["Answer key", "1. C  2. D", "3. B"].map(String::from));
+        let id = upload_ok(&e, &e.user, "key.docx", docx_of(&lines)).await;
+        let j = wait_for(&e.t, &e.user, id, Some("confirm"), &["failed", "cancelled"]).await;
+        // question 4 is not in the key: the AI decides it, and the user is told before the confirm
+        assert_eq!(
+            (
+                j["phase"].clone(),
+                j["goal"].clone(),
+                j["aiAnswers"].clone()
+            ),
+            (json!("confirm"), json!(4), json!(1)),
+            "whole {whole}: {j}"
+        );
+        assert_eq!(confirm(&e, &e.user, id).await.0, 200);
+        let done = wait_for(&e.t, &e.user, id, None, &["done", "failed"]).await;
+        assert_eq!(
+            (
+                done["state"].clone(),
+                done["made"].clone(),
+                done["aiAnswers"].clone()
+            ),
+            (json!("done"), json!(4), json!(1)),
+            "whole {whole}: {done}"
+        );
+        assert_eq!(
+            saved_answers(&e),
+            [json!(["C"]), json!(["D"]), json!(["B"]), json!(["A"])],
+            "whole {whole}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_question_table_keeps_its_choices_and_its_answer_column() {
+    let e = env().await;
+    // the model reads the row like a person would: question, choices, the answer the slot names
+    let inner = good_model();
+    e.t.stub.st().script = Some(Arc::new(move |sys: &str, user: &str| {
+        let Reply::Text(t) = inner(sys, user) else {
+            return Reply::Fall;
+        };
+        if !sys.starts_with("You convert exam questions") {
+            return Reply::Text(t);
+        }
+        assert!(user.contains("\"answer\":[\"C\"]"), "{user}");
+        let mut v: Value = serde_json::from_str(&t).expect("json");
+        for q in v["questions"].as_array_mut().expect("qs") {
+            let row = q["stem"]["en"].as_str().expect("en").to_string();
+            let cells: Vec<&str> = row.split(" | ").collect();
+            q["stem"]["en"] = json!(cells[0]);
+            q["options"] = (1..5)
+                .map(|k| json!({"en": cells[k], "zh": han(70 + k, 3), "ja": kana(70 + k, 3), "correct": k == 3}))
+                .collect();
+        }
+        Reply::Text(v.to_string())
+    }));
+    let cell = |c: &str, v: &str| format!("<c r=\"{c}\" t=\"str\"><v>{v}</v></c>");
+    let mut rows = format!("<row>{}</row>", cell("A1", "KIND:QUESTIONS"));
+    for n in 2..=4 {
+        // columns A question, B to G choices (F and G empty), H answer, I explanation
+        let mut row = cell(
+            &format!("A{n}"),
+            &format!("Q{}. Which device {} keeps a pot warm?", n - 1, pw(40 + n)),
+        );
+        for (k, c) in ["B", "C", "D", "E"].iter().enumerate() {
+            row += &cell(
+                &format!("{c}{n}"),
+                &format!("{} {}", pw(500 + n * 10 + k), pw(600 + n * 10 + k)),
+            );
+        }
+        row += &cell(&format!("H{n}"), "C");
+        row += &cell(&format!("I{n}"), "It holds the heat.");
+        rows += &format!("<row>{row}</row>");
+    }
+    let mut spec = testgen::XlsxSpec::simple();
+    spec.sheets = vec![testgen::SheetSpec::new("Kitchen", &rows, false)];
+    let id = upload_ok(&e, &e.user, "table.xlsx", testgen::xlsx(&spec)).await;
+    let j = wait_for(&e.t, &e.user, id, Some("confirm"), &["failed", "cancelled"]).await;
+    assert_eq!(
+        (j["goal"].clone(), j["aiAnswers"].clone()),
+        (json!(3), json!(0)),
+        "{j}"
+    );
+    assert_eq!(confirm(&e, &e.user, id).await.0, 200);
+    let done = wait_for(&e.t, &e.user, id, None, &["done", "failed"]).await;
+    assert_eq!(
+        (done["state"].clone(), done["made"].clone()),
+        (json!("done"), json!(3)),
+        "{done}"
+    );
+    assert_eq!(saved_answers(&e), vec![json!(["C"]); 3]);
+}
+
+#[tokio::test]
+async fn a_pdf_page_that_cannot_be_read_is_named_before_the_confirm() {
+    let e = env().await;
+    let text =
+        "KIND:MATERIAL the thermostat holds a stock pot at a steady simmer by pausing the burner";
+    let broken = "<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H /DescendantFonts [<< /Subtype /CIDFontType2 >>] >>";
+    let pdf = testgen::pdf_with_second_page(text, broken, "<4142>");
+    let id = upload_ok(&e, &e.user, "scan.pdf", pdf).await;
+    let j = wait_for(&e.t, &e.user, id, Some("confirm"), &["failed", "cancelled"]).await;
+    assert_eq!(
+        (
+            j["unreadable"].clone(),
+            j["pages"].clone(),
+            j["aiAnswers"].clone(),
+            j["tooLong"].clone()
+        ),
+        (json!(1), json!(2), Value::Null, Value::Null),
+        "{j}"
     );
 }
 
@@ -1904,7 +2159,13 @@ async fn a_prefix_below_the_models_cache_minimum_goes_out_without_markers() {
     let e = env_whole().await;
     // an unknown model gets the largest minimum (4096 tokens): the small file's prefix is far below it
     e.t.configure_anthropic(&e.admin, "demo-claude").await;
-    let id = upload_ok(&e, &e.user, "Kitchen notes.docx", docx_of(&six())).await;
+    let id = upload_ok(
+        &e,
+        &e.user,
+        "Kitchen notes.docx",
+        docx_of(&questions_lines(1)),
+    )
+    .await;
     wait_for(&e.t, &e.user, id, Some("confirm"), &["failed", "cancelled"]).await;
     let (s, v) = confirm(&e, &e.user, id).await;
     assert_eq!(s, 200, "{v}");

@@ -6,7 +6,8 @@
 //! batches until every slot is valid; the way out without a bank is the safety stop (the call ceiling, or provider
 //! errors in a row: three that will not pass by waiting, six that may). v2.4 (`with_partial`, AI bank generation only):
 //! a slot that used up its quality budget is left out instead of ending the job, and a run with at least half of the
-//! questions ends `Partial`; an AI import of material keeps the old rule (its create route needs exactly `goal`).
+//! questions ends `Partial`, also when provider errors were the stop; an AI import of material keeps the old rule (its
+//! create route needs exactly `goal`).
 
 use std::collections::{HashMap, VecDeque};
 
@@ -157,6 +158,13 @@ pub struct Run {
     fails_in_row: usize,
     /// The errors of the current streak that will not pass by waiting (a key, a quota, a missing model, a bad request)
     hard_in_row: usize,
+    /// Batches handed out so far, and the number of the batch each slot went out with last. Several calls run together:
+    /// one bad moment fails all of them, and that is one failure, not four.
+    seq: u64,
+    sent_at: Vec<u64>,
+    /// Errors of batches up to this number belong to a failure that is counted already (any error; a timeout)
+    counted_at: u64,
+    timeout_counted_at: u64,
     per_call: usize,
     deduper: Deduper,
     limits: JobLimits,
@@ -173,6 +181,10 @@ pub struct Run {
     sends: Vec<u32>,
     /// Group of each slot (the chunk of a chunked generation): a batch never mixes groups
     groups: Option<Vec<usize>>,
+    /// Generation slots a complete answer of several slots left out: asked one per call from then on
+    solo: Vec<bool>,
+    /// Generation slots whose retry leaves the model's plan (see [`Run::off_plan`])
+    off_plan: Vec<bool>,
     /// Generation slots given up after their quality budget: the job goes on without them and ends partial
     dropped: Vec<bool>,
     /// v2.4: a slot that used up its quality budget is left out (`dropped`) instead of ending the job, and the run may end
@@ -185,6 +197,8 @@ struct Conv {
     specs: Vec<ConvertSpec>,
     /// Estimated output characters per call
     budget: usize,
+    /// The budget in force when each slot was handed out last
+    sent_budget: Vec<usize>,
     skipped: Vec<bool>,
     /// Slots that missed in a multi-slot call: asked one per call from then on (A-OWNER-66.2)
     solo: Vec<bool>,
@@ -229,6 +243,10 @@ impl Run {
             reasons: std::collections::BTreeMap::new(),
             fails_in_row: 0,
             hard_in_row: 0,
+            seq: 0,
+            sent_at: vec![0; n],
+            counted_at: 0,
+            timeout_counted_at: 0,
             per_call,
             deduper,
             limits,
@@ -240,6 +258,8 @@ impl Run {
             convert: None,
             sends: vec![0; n],
             groups: None,
+            solo: vec![false; n],
+            off_plan: vec![false; n],
             dropped: vec![false; n],
             partial_ok: false,
         }
@@ -292,7 +312,8 @@ impl Run {
 
     /// Switches the overall call ceiling off (the `genUnlimited` / `importUnlimited` limits, A-OWNER-45). The per-slot
     /// give-up (A-OWNER-66) stays: a slot that fails 3 times (a generation: its 5 rejections) still ends or is skipped.
-    /// Three provider errors in a row still end the job (`max_fails_in_row`), and the runner still honours a cancel.
+    /// Three provider errors in a row still end the job (`max_fails_in_row`), and so does a model that has not delivered
+    /// a single valid question within the normal ceiling; the runner still honours a cancel.
     pub fn with_unlimited(mut self, on: bool) -> Run {
         self.unlimited = on;
         self
@@ -319,11 +340,30 @@ impl Run {
         run.convert = Some(Conv {
             specs,
             budget: budget_chars.max(1),
+            sent_budget: vec![budget_chars.max(1); n],
             skipped: vec![false; n],
             solo: vec![false; n],
             boost: vec![0; n],
         });
         run
+    }
+
+    /// Leaves out questions of a conversion from the start (`numbers` = `Slot::no`): they are never sent and count as
+    /// skipped. The safety stop follows the calls the others need.
+    pub fn with_skipped(mut self, numbers: &[usize]) -> Run {
+        let Some(c) = &mut self.convert else {
+            return self;
+        };
+        if numbers.is_empty() {
+            return self;
+        }
+        for (i, slot) in self.plan.slots.iter().enumerate() {
+            c.skipped[i] |= numbers.contains(&slot.no);
+        }
+        let est: Vec<usize> = c.specs.iter().map(|s| s.est).collect();
+        let budget = c.budget;
+        self.limits.max_calls = 3 * convert_batches(&est, &self.open_slots(), budget).len();
+        self
     }
 
     /// The slots that are neither valid nor given up.
@@ -397,6 +437,16 @@ impl Run {
             || self.provider_stop()
             || (!self.partial_ok && self.slot_budget_spent())
             || (self.partial_ok && self.partial_hopeless())
+            || self.delivers_nothing()
+    }
+
+    /// Without a call ceiling, a generation still ends when not one question passed within the calls the ceiling would
+    /// have allowed: every further call sends the whole source again for nothing.
+    fn delivers_nothing(&self) -> bool {
+        self.unlimited
+            && self.convert.is_none()
+            && self.made() == 0
+            && self.answers >= self.limits.max_calls
     }
 
     /// With `with_partial`, the run stops as soon as a partial bank is out of reach: a slot was left out before any slot
@@ -443,10 +493,10 @@ impl Run {
     pub fn next(&mut self) -> Next {
         let n = self.next_batch();
         if let Next::Ask(b) = &n {
+            self.seq += 1;
             for &i in b {
-                if let Some(c) = self.sends.get_mut(i) {
-                    *c += 1;
-                }
+                self.sends[i] += 1;
+                self.sent_at[i] = self.seq;
             }
         }
         n
@@ -500,8 +550,16 @@ impl Run {
                 keep.push_back(i);
                 continue;
             }
+            if self.solo[i] && !batch.is_empty() {
+                // it goes alone: it waits for its own call
+                keep.push_back(i);
+                continue;
+            }
             self.in_queue[i] = false;
             batch.push(i);
+            if self.solo[i] {
+                break;
+            }
         }
         while let Some(i) = keep.pop_back() {
             self.queue.push_front(i);
@@ -535,6 +593,7 @@ impl Run {
             for &i in &first {
                 self.asked[i] = true;
             }
+            self.note_budget(&first);
             return Next::Ask(first);
         }
         let queued: Vec<usize> = self
@@ -556,7 +615,16 @@ impl Run {
         for &i in &batch {
             self.in_queue[i] = false;
         }
+        self.note_budget(&batch);
         Next::Ask(batch)
+    }
+
+    fn note_budget(&mut self, batch: &[usize]) {
+        if let Some(c) = &mut self.convert {
+            for &i in batch {
+                c.sent_budget[i] = c.budget;
+            }
+        }
     }
 
     fn requeue(&mut self, i: usize) {
@@ -619,6 +687,11 @@ impl Run {
             } else {
                 // A-OWNER-31: every retry of a slot gets a fresh seed
                 self.switch_seed(idx);
+                if self.rejects[idx] >= 2
+                    || matches!(self.last_why[idx], Some("copy" | "duplicate"))
+                {
+                    self.off_plan[idx] = true;
+                }
                 let cap = self.limits.max_slot_rejects as u32;
                 if cap > 0 && self.rejects[idx] >= cap {
                     if self.partial_ok {
@@ -636,14 +709,16 @@ impl Run {
     }
 
     /// A slot the answer did not deliver (`why`: `missing` or `unreadable`). Only a call of ONE slot counts it as a
-    /// failed try (A-OWNER-66.2: a bigger call that returns nothing usable is first repeated one slot per call); a
-    /// truncated answer counts only when the slot already asks for the longest answer.
+    /// failed try (A-OWNER-66.2: a bigger call that returns nothing usable is first repeated one slot per call; for a
+    /// generation only when the answer was not `cut`, because a cut already makes the batches smaller); a truncated
+    /// answer counts only when the slot already asks for the longest answer.
     fn lack(
         &mut self,
         i: usize,
         why: &'static str,
         multi: bool,
         truncated: bool,
+        cut: bool,
         report: &mut BatchReport,
     ) {
         if !truncated {
@@ -658,6 +733,8 @@ impl Run {
         if multi {
             if let Some(c) = &mut self.convert {
                 c.solo[i] = true;
+            } else if !cut {
+                self.solo[i] = true;
             }
         }
         let gave_up = self.reject(i, counted);
@@ -680,6 +757,8 @@ impl Run {
         self.answers += 1;
         self.fails_in_row = 0;
         self.hard_in_row = 0;
+        // the answer was cut (said by the provider, or seen from a text that is not whole JSON)
+        let mut cut = truncated;
         if truncated {
             self.shrink(batch);
         }
@@ -689,13 +768,22 @@ impl Run {
                 // Per-question salvage must not hide a real cut: a salvaged text that does not end with `}` still
                 // shrinks the batch (the unfinished question is simply missing and is redone)
                 if salvaged && !truncated && looks_cut(text) {
+                    cut = true;
                     self.shrink(batch);
                 }
                 list
             }
             Err(_) => {
+                cut |= looks_cut(text);
                 for &i in batch {
-                    self.lack(i, "unreadable", batch.len() > 1, truncated, &mut report);
+                    self.lack(
+                        i,
+                        "unreadable",
+                        batch.len() > 1,
+                        truncated,
+                        cut,
+                        &mut report,
+                    );
                 }
                 if !truncated && looks_cut(text) {
                     // no closing brace: the answer was cut off without the provider saying so, so the batch shrinks
@@ -704,6 +792,7 @@ impl Run {
                 return report;
             }
         };
+        let parsed = self.renumbered(batch, parsed);
         let mut seen: Vec<usize> = Vec::new();
         let mut unreadable: Vec<usize> = Vec::new();
         for element in parsed {
@@ -725,10 +814,38 @@ impl Run {
                 } else {
                     "missing"
                 };
-                self.lack(i, why, batch.len() > 1, truncated, &mut report);
+                self.lack(i, why, batch.len() > 1, truncated, cut, &mut report);
             }
         }
         report
+    }
+
+    /// Some models number their questions 1, 2, 3 … in every answer instead of using the slot numbers. When an answer has
+    /// exactly one question per slot, counted from 1 in order, and none of these numbers is a slot of the batch, the
+    /// questions are taken by position.
+    fn renumbered(
+        &self,
+        batch: &[usize],
+        parsed: Vec<Result<RawQuestion, usize>>,
+    ) -> Vec<Result<RawQuestion, usize>> {
+        let no_of = |e: &Result<RawQuestion, usize>| match e {
+            Ok(q) => q.slot,
+            Err(n) => *n,
+        };
+        let counted = parsed.len() == batch.len()
+            && parsed.iter().enumerate().all(|(k, e)| no_of(e) == k + 1)
+            && batch.iter().all(|&i| self.plan.slots[i].no > parsed.len());
+        if !counted {
+            return parsed;
+        }
+        parsed
+            .into_iter()
+            .zip(batch)
+            .map(|(e, &i)| {
+                let no = self.plan.slots[i].no;
+                e.map(|q| RawQuestion { slot: no, ..q }).map_err(|_| no)
+            })
+            .collect()
     }
 
     fn take(
@@ -809,10 +926,21 @@ impl Run {
     }
 
     /// A provider error (`ai.up.*` code) for `batch`: the slots go back to the redo queue, nothing counts against them.
+    /// The calls that were in flight together count as one failure of the streak, and so do their timeouts; an error that
+    /// waiting does not help (a wrong key, an empty quota, a missing model) counts each time, so the job stops at once.
     pub fn on_provider_error(&mut self, batch: &[usize], code: &str) {
         self.calls += 1;
-        self.fails_in_row += 1;
-        if !transient(code) {
+        let sent = batch.iter().map(|&i| self.sent_at[i]).max().unwrap_or(0);
+        if sent > self.counted_at {
+            self.counted_at = self.seq;
+            self.fails_in_row += 1;
+        }
+        if code == "ai.up.timeout" {
+            if sent > self.timeout_counted_at {
+                self.timeout_counted_at = self.seq;
+                self.hard_in_row += 1;
+            }
+        } else if !transient(code) {
             self.hard_in_row += 1;
         }
         self.last_error = Some(code.to_string());
@@ -822,12 +950,13 @@ impl Run {
     }
 
     /// Truncation (an explicit finish reason `length`, or an unreadable answer that was cut off without a closing brace):
-    /// the generation's batch ladder steps 5 -> 3 -> 2 -> 1; a conversion halves its output budget.
+    /// the generation's batch ladder steps 5 -> 3 -> 2 -> 1; a conversion halves its output budget. Never below half of
+    /// the batch that was really cut: the cut answers of calls that ran together are one step, not one each.
     fn shrink(&mut self, batch: &[usize]) {
         if self.convert.is_some() {
             self.truncated_convert(batch);
         } else {
-            self.lower_per_call(self.per_call.div_ceil(2));
+            self.lower_per_call(self.per_call.div_ceil(2).max(batch.len().div_ceil(2)));
         }
     }
 
@@ -836,7 +965,8 @@ impl Run {
         self.per_call
     }
 
-    /// A conversion answer was cut: the output budget is halved (one slot per call at the least), the slots of the batch
+    /// A conversion answer was cut: the output budget is halved (one slot per call at the least; not again for a batch that
+    /// went out with a bigger budget than the present one), the slots of the batch
     /// ask for half as many characters again (at most 32 000), and the safety stop follows the new batch size
     /// (`max_calls = max(max_calls, 3 x the batches the open slots need at the new budget)`).
     fn truncated_convert(&mut self, batch: &[usize]) {
@@ -844,7 +974,9 @@ impl Run {
         let Some(c) = &mut self.convert else {
             return;
         };
-        c.budget = (c.budget / 2).max(1);
+        if batch.iter().all(|&i| c.sent_budget[i] <= c.budget) {
+            c.budget = (c.budget / 2).max(1);
+        }
         for &i in batch {
             let now = if c.boost[i] > 0 {
                 c.boost[i]
@@ -941,6 +1073,29 @@ impl Run {
         self.written.clone()
     }
 
+    /// `true` for a slot that is written again without the plan's sources, topic and angle: its question was a copy or a
+    /// duplicate, or it failed twice. The same assignment would lead to the same question; its seed is a fresh one.
+    pub fn off_plan(&self, i: usize) -> bool {
+        self.off_plan.get(i).copied().unwrap_or(false)
+    }
+
+    /// `true` when the run may end with a partial bank (`with_partial`).
+    pub fn allows_partial(&self) -> bool {
+        self.partial_ok
+    }
+
+    /// `true` when the questions so far are enough for a partial bank (`with_partial`: at least half of the goal).
+    pub fn partial_ready(&self) -> bool {
+        self.partial_ok && self.made() > 0 && self.made() * 2 >= self.goal()
+    }
+
+    /// The provider error that ended the run before every slot was valid.
+    pub fn stop_code(&self) -> Option<&str> {
+        (self.provider_stop() && !self.all_filled())
+            .then_some(self.last_error.as_deref())
+            .flatten()
+    }
+
     /// Read after `next()` returned `Finish`.
     pub fn outcome(&self) -> Outcome {
         if self.convert.is_some() {
@@ -962,15 +1117,15 @@ impl Run {
         }
         if self.all_filled() {
             Outcome::Full
+        } else if self.partial_ready() {
+            // at least half of the questions: the bank is made with what is valid, whatever ended the run
+            Outcome::Partial {
+                skipped: self.skipped(),
+            }
         } else if self.provider_stop() {
             Outcome::Failed(FailCode::Provider(
                 self.last_error.clone().unwrap_or_default(),
             ))
-        } else if self.partial_ok && self.made() > 0 && self.made() * 2 >= self.goal() {
-            // at least half of the questions: the bank is made with what is valid (the stuck slots are left out)
-            Outcome::Partial {
-                skipped: self.skipped(),
-            }
         } else {
             Outcome::Failed(FailCode::Quality)
         }
@@ -1145,7 +1300,7 @@ RETRY
     }
 
     #[test]
-    fn first_batches_follow_per_call_then_the_redo_queue_is_smaller() {
+    fn first_batches_follow_per_call_then_the_missing_slots_go_alone() {
         let mut run = make_run(14, 6, 5);
         assert_eq!(run.redo_per_call(), 3);
         let Next::Ask(b1) = run.next() else { panic!() };
@@ -1162,18 +1317,16 @@ RETRY
             let t = good(&run, &b);
             run.on_answer(&b, &t, false);
         }
-        // Now the four missing slots of the first batch, 3 + 1.
-        let Next::Ask(r1) = run.next() else { panic!() };
-        assert_eq!(r1, vec![1, 2, 3]);
-        let t = good(&run, &r1);
-        run.on_answer(&r1, &t, false);
-        let Next::Ask(r2) = run.next() else { panic!() };
-        assert_eq!(r2, vec![4]);
-        let t = good(&run, &r2);
-        run.on_answer(&r2, &t, false);
+        // Now the four missing slots of the first batch, each in its own call.
+        for slot in 1..=4usize {
+            let Next::Ask(r) = run.next() else { panic!() };
+            assert_eq!(r, vec![slot]);
+            let t = good(&run, &r);
+            run.on_answer(&r, &t, false);
+        }
         assert_eq!(run.next(), Next::Finish);
         assert_eq!(run.outcome(), Outcome::Full);
-        assert_eq!(run.calls(), 6);
+        assert_eq!(run.calls(), 8);
     }
 
     #[test]
@@ -1207,8 +1360,8 @@ RETRY
             asked += 1;
         }
         assert_eq!(asked, run.calls());
-        // missing slots use no retries and a complete answer never shrinks the batch, so the stop is 5 x 4 calls
-        assert!(asked <= 100);
+        // the four calls of five slots use no retries, the calls of one slot do: the ceiling of 5 x 4 calls ends it
+        assert_eq!(asked, 20);
         assert_eq!(run.made(), 0);
         assert_eq!(run.outcome(), Outcome::Failed(FailCode::Quality));
         assert_eq!(run.next(), Next::Finish);
@@ -1545,6 +1698,218 @@ RETRY
         let t = good(&run, &b);
         run.on_answer(&b, &t, true);
         assert_eq!(run.per_call(), 1);
+    }
+
+    /// The answers a model gives that never delivers a question, for whatever it is asked.
+    const NOTHING: [&str; 4] = [
+        r#"{"questions":[]}"#,
+        r#"{"error":"x"}"#,
+        "Sorry, I cannot help with that.",
+        "{\"questions\":[]}\nHope this helps!",
+    ];
+
+    #[test]
+    fn without_a_ceiling_a_model_that_delivers_nothing_still_ends_the_job() {
+        for partial in [true, false] {
+            for text in NOTHING {
+                let mut run = make_run(14, 6, 5)
+                    .with_unlimited(true)
+                    .with_partial(partial);
+                let mut calls = 0;
+                while let Next::Ask(b) = run.next() {
+                    run.on_answer(&b, text, false);
+                    calls += 1;
+                    assert!(calls <= 100, "partial {partial}, {text}");
+                }
+                assert_eq!(run.outcome(), Outcome::Failed(FailCode::Quality));
+            }
+        }
+    }
+
+    #[test]
+    fn a_slot_that_is_always_left_out_uses_up_its_tries_without_a_ceiling() {
+        // slot 5 never comes, whether it is asked with others or alone; everything else is good
+        for partial in [true, false] {
+            let mut run = make_run(14, 6, 5)
+                .with_unlimited(true)
+                .with_partial(partial);
+            let mut calls = 0;
+            while let Next::Ask(b) = run.next() {
+                let rest: Vec<usize> = b.iter().copied().filter(|&i| i != 4).collect();
+                let t = good(&run, &rest);
+                run.on_answer(&b, &t, false);
+                calls += 1;
+                assert!(calls <= 9, "4 planned calls and 5 tries of one slot");
+            }
+            assert_eq!(run.made(), 19);
+            let want = if partial {
+                Outcome::Partial { skipped: vec![5] }
+            } else {
+                Outcome::Failed(FailCode::Quality)
+            };
+            assert_eq!(run.outcome(), want);
+        }
+    }
+
+    #[test]
+    fn a_question_left_out_of_every_bigger_call_is_made_alone() {
+        let mut run = make_run(14, 6, 5).with_unlimited(true).with_partial(true);
+        while let Next::Ask(b) = run.next() {
+            let upto = if b.len() > 1 { b.len() - 1 } else { 1 };
+            let t = good(&run, &b[..upto]);
+            run.on_answer(&b, &t, false);
+        }
+        assert_eq!(run.outcome(), Outcome::Full);
+        assert_eq!(run.calls(), 8, "4 planned calls and one per slot left out");
+    }
+
+    #[test]
+    fn answers_numbered_from_one_are_taken_by_position() {
+        let mut run = make_run(14, 6, 5).with_unlimited(true).with_partial(true);
+        while let Next::Ask(b) = run.next() {
+            let raws: Vec<RawQuestion> = b
+                .iter()
+                .enumerate()
+                .map(|(k, &i)| {
+                    let slot = run.plan().slots[i].clone();
+                    let mut q = raw_for(&slot, slot.no);
+                    q.slot = k + 1;
+                    q
+                })
+                .collect();
+            let rep = run.on_answer(&b, &answer_json(&raws), false);
+            assert_eq!(rep.accepted, b.len(), "{rep:?}");
+        }
+        assert_eq!((run.outcome(), run.calls()), (Outcome::Full, 4));
+        // not every slot answered, or a number that is a slot of the batch: the numbers count as they are
+        let mut run = make_run(14, 6, 5);
+        let Next::Ask(_) = run.next() else { panic!() };
+        let Next::Ask(b) = run.next() else { panic!() };
+        let slot = run.plan().slots[b[0]].clone();
+        let mut q = raw_for(&slot, 6);
+        q.slot = 1;
+        let rep = run.on_answer(&b, &answer_json(&[q]), false);
+        assert_eq!((rep.accepted, rep.missing.len()), (0, 5));
+    }
+
+    #[test]
+    fn cut_answers_of_calls_that_ran_together_are_one_step() {
+        let mut run = make_run(14, 6, 5);
+        let flight = take_flight(&mut run, 4);
+        for b in &flight {
+            run.on_answer(b, "{\"questions\":[{\"slot\":", true);
+        }
+        assert_eq!(run.per_call(), 3);
+        // one cut question of a single-slot call is one step too, not a fall to 1
+        let mut run = make_run(14, 6, 5);
+        run.on_answer(&[0], "{", true);
+        assert_eq!(run.per_call(), 3);
+    }
+
+    /// `n` batches handed out before any of them is answered, as the parallel driver does.
+    fn take_flight(run: &mut Run, n: usize) -> Vec<Vec<usize>> {
+        (0..n)
+            .map(|_| match run.next() {
+                Next::Ask(b) => b,
+                Next::Finish => panic!("a batch"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn errors_of_calls_that_ran_together_are_one_failure() {
+        // four timeouts at once: the job tries again; three such rounds end it
+        let mut run = make_run(14, 6, 5);
+        for round in 1..=3 {
+            let flight = take_flight(&mut run, 4);
+            for b in &flight {
+                run.on_provider_error(b, "ai.up.timeout");
+            }
+            assert_eq!(run.provider_stop(), round == 3, "round {round}");
+        }
+        assert_eq!(
+            run.outcome(),
+            Outcome::Failed(FailCode::Provider("ai.up.timeout".into()))
+        );
+        // an outage: the whole ladder of waits, not two of them
+        let mut run = make_run(14, 6, 5);
+        for b in take_flight(&mut run, 4) {
+            run.on_provider_error(&b, "ai.up.connect");
+        }
+        let mut waits = vec![run.backoff_secs()];
+        while let Next::Ask(b) = run.next() {
+            run.on_provider_error(&b, "ai.up.connect");
+            waits.push(run.backoff_secs());
+        }
+        assert_eq!(waits, [15, 30, 60, 60, 60, 60]);
+        // a wrong key does not get better by asking again
+        let mut run = make_run(14, 6, 5);
+        for b in take_flight(&mut run, 4) {
+            run.on_provider_error(&b, "ai.up.auth");
+        }
+        assert_eq!(run.next(), Next::Finish);
+    }
+
+    #[test]
+    fn a_provider_stop_keeps_a_bank_that_has_half_of_its_questions() {
+        for (good_calls, want_partial) in [(3, true), (2, true), (1, false)] {
+            let mut run = make_run(14, 6, 5).with_partial(true);
+            for _ in 0..good_calls {
+                let Next::Ask(b) = run.next() else { panic!() };
+                let t = good(&run, &b);
+                run.on_answer(&b, &t, false);
+            }
+            while let Next::Ask(b) = run.next() {
+                run.on_provider_error(&b, "ai.up.auth");
+            }
+            assert_eq!(run.partial_ready(), want_partial);
+            assert_eq!(run.stop_code(), Some("ai.up.auth"));
+            if want_partial {
+                assert!(matches!(run.outcome(), Outcome::Partial { .. }));
+            } else {
+                assert_eq!(
+                    run.outcome(),
+                    Outcome::Failed(FailCode::Provider("ai.up.auth".into()))
+                );
+            }
+        }
+        // a full run has no stop code; an import of material still needs every question
+        let mut run = make_run(14, 6, 5).with_partial(true);
+        drive_good(&mut run);
+        assert_eq!(run.stop_code(), None);
+        let mut run = make_run(14, 6, 5);
+        for _ in 0..3 {
+            let Next::Ask(b) = run.next() else { panic!() };
+            let t = good(&run, &b);
+            run.on_answer(&b, &t, false);
+        }
+        while let Next::Ask(b) = run.next() {
+            run.on_provider_error(&b, "ai.up.auth");
+        }
+        assert!(matches!(
+            run.outcome(),
+            Outcome::Failed(FailCode::Provider(_))
+        ));
+    }
+
+    #[test]
+    fn a_copy_or_a_second_refusal_takes_a_slot_off_the_plan() {
+        let mut run = make_run(14, 6, 5);
+        let Next::Ask(b) = run.next() else { panic!() };
+        let mut raws: Vec<RawQuestion> = b
+            .iter()
+            .map(|&i| raw_for(&run.plan().slots[i], run.plan().slots[i].no))
+            .collect();
+        raws[0].stem = items3()[0].stem.clone(); // a copy
+        raws[1].stem.zh = "短".into(); // too short
+        run.on_answer(&b, &answer_json(&raws), false);
+        assert!(run.off_plan(0));
+        assert!(!run.off_plan(1), "a first slip of the form keeps its plan");
+        assert!(!run.off_plan(2));
+        let mut again = raw_for(&run.plan().slots[1], 2);
+        again.stem.zh = "短".into();
+        run.on_answer(&[1], &answer_json(&[again]), false);
+        assert!(run.off_plan(1), "the second one does not");
     }
 
     /// `good()` rewritten the way a slipping model writes it: after each stem the `"options":[` key is left out.
@@ -2032,6 +2397,28 @@ RETRY
     }
 
     #[test]
+    fn questions_left_out_from_the_start_are_never_sent_and_listed_as_skipped() {
+        let regions: Vec<String> = (1..=6).map(region).collect();
+        let mut run = convert_run(&regions).with_skipped(&[2, 6]);
+        let planned = run.limits.max_calls;
+        assert!(planned >= 3 && planned <= convert_run(&regions).limits.max_calls);
+        let mut sent = Vec::new();
+        while let Next::Ask(b) = run.next() {
+            sent.extend(b.iter().copied());
+            let t = convert_good(&run, &regions, &b);
+            run.on_answer(&b, &t, false);
+        }
+        sent.sort_unstable();
+        assert_eq!(sent, [0, 2, 3, 4]);
+        assert_eq!(
+            run.outcome(),
+            Outcome::Partial {
+                skipped: vec![2, 6]
+            }
+        );
+    }
+
+    #[test]
     fn the_convert_policy_fills_every_slot_without_dedup_and_ends_full() {
         // a file may repeat a question: it is imported as it is
         let mut regions: Vec<String> = (1..=5).map(region).collect();
@@ -2172,6 +2559,19 @@ RETRY
         );
         // nothing was counted against the slots by the cut
         assert!(run.rejects.iter().all(|&r| r == 0));
+    }
+
+    #[test]
+    fn cut_conversion_answers_of_calls_that_ran_together_halve_the_budget_once() {
+        let regions: Vec<String> = (1..=12).map(region).collect();
+        let mut run = convert_run(&regions);
+        let flight = take_flight(&mut run, 4);
+        assert!(flight.iter().all(|b| b.len() == 3));
+        for b in &flight {
+            run.on_answer(b, "{\"questions\": [", true);
+        }
+        assert_eq!(run.convert.as_ref().unwrap().budget, 4_000);
+        assert!(flight.iter().all(|b| run.want_chars(b).is_some()));
     }
 
     #[test]

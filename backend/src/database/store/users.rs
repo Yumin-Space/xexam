@@ -126,6 +126,7 @@ impl Place {
 /// A session deleted by [`Store::purge_expired_sessions_ended`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndedSession {
+    pub token_hash: String,
     pub user_id: i64,
     pub ip: Option<String>,
     pub ua: Option<String>,
@@ -593,8 +594,12 @@ pub(super) fn location_json(
     }
 }
 
-/// `{"users": [...], "signinInfo": bool}` for `GET /api/users`, ordered by id.
-fn users_json(c: &Connection) -> Result<Value, DbError> {
+/// A user counts as online while one of their sessions was seen in the last this many seconds.
+const ONLINE_SECS: i64 = 300;
+
+/// `{"users": [...], "signinInfo": bool}` for `GET /api/users`, ordered by id. `online` (v3.8) is computed from the sessions'
+/// unix seconds, never from the texts: those are in the server's time zone, which the page does not know.
+fn users_json(c: &Connection, now: i64) -> Result<Value, DbError> {
     // user id -> its assigned banks / the banks it owns (ascending ids)
     let mut assigned: std::collections::HashMap<i64, Vec<i64>> = Default::default();
     {
@@ -623,9 +628,10 @@ fn users_json(c: &Connection) -> Result<Value, DbError> {
     let mut st = c.prepare(&format!(
         "SELECT {USER_COLUMNS}, (SELECT COUNT(*) FROM attempts a WHERE a.user_id = users.id), \
          last_active_at, last_login_ip, last_login_country, last_login_region, last_login_city, \
-         last_active_ip, last_active_country, last_active_region, last_active_city, last_active_ua FROM users ORDER BY id"
+         last_active_ip, last_active_country, last_active_region, last_active_city, last_active_ua, \
+         EXISTS(SELECT 1 FROM sessions s WHERE s.user_id = users.id AND s.last_seen_at >= ?1) FROM users ORDER BY id"
     ))?;
-    let rows = st.query_map([], |r| {
+    let rows = st.query_map(params![now - ONLINE_SECS], |r| {
         let geo = (
             r.get::<_, Option<String>>(USER_COLUMN_COUNT + 2)?,
             r.get::<_, Option<String>>(USER_COLUMN_COUNT + 3)?,
@@ -645,11 +651,13 @@ fn users_json(c: &Connection) -> Result<Value, DbError> {
             geo,
             active,
             r.get::<_, Option<String>>(USER_COLUMN_COUNT + 10)?,
+            r.get::<_, bool>(USER_COLUMN_COUNT + 11)?,
         ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (u, records, last_active, (ip, country, region, city), active, active_ua) = row?;
+        let (u, records, last_active, (ip, country, region, city), active, active_ua, online) =
+            row?;
         let (ip, location) = if signin_info {
             (ip, location_json(country, region, city))
         } else {
@@ -678,6 +686,7 @@ fn users_json(c: &Connection) -> Result<Value, DbError> {
             "ai": u.ai_enabled,
             "ownedBanks": owned.remove(&u.id).unwrap_or_default(),
             "lastActiveAt": last_active,
+            "online": online,
             "lastLoginIp": ip,
             "lastLoginLocation": location,
             "lastActiveIp": active_ip,
@@ -686,6 +695,55 @@ fn users_json(c: &Connection) -> Result<Value, DbError> {
         }));
     }
     Ok(json!({ "users": out, "signinInfo": signin_info }))
+}
+
+/// [`Store::session_user_ro`] on the given connection.
+fn session_of(
+    c: &Connection,
+    token_hash: &str,
+) -> Result<Option<(SessionUser, SessionRow)>, DbError> {
+    let found = c
+        .query_row(
+            "SELECT s.user_id, s.started_at, s.last_seen_at, s.expires_at, s.remember, s.ip, s.ua, \
+             u.id, u.username, u.password_hash, u.role, u.disabled, u.created_at, u.last_login_at, \
+             u.must_change_password, u.new_banks, u.can_manage_banks, u.ai_enabled, u.uid, u.can_download_banks, u.display_name, \
+             s.device_id \
+             FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash=?1",
+            params![token_hash],
+            |r| {
+                let row = SessionRow {
+                    user_id: r.get(0)?,
+                    started_at: r.get(1)?,
+                    last_seen_at: r.get(2)?,
+                    expires_at: r.get(3)?,
+                    remember: r.get::<_, i64>(4)? != 0,
+                    ip: r.get(5)?,
+                    ua: r.get(6)?,
+                    device_id: r.get(21)?,
+                };
+                let user = UserRow {
+                    id: r.get(7)?,
+                    username: r.get(8)?,
+                    password_hash: r.get(9)?,
+                    role: Role::parse(&r.get::<_, String>(10)?).unwrap_or(Role::User),
+                    disabled: r.get::<_, i64>(11)? != 0,
+                    created_at: r.get(12)?,
+                    last_login_at: r.get(13)?,
+                    must_change_password: r.get::<_, i64>(14)? != 0,
+                    new_banks: r.get::<_, i64>(15)? != 0,
+                    can_manage_banks: r.get::<_, i64>(16)? != 0,
+                    ai_enabled: r.get::<_, i64>(17)? != 0,
+                    uid: r.get(18)?,
+                    can_download_banks: r.get::<_, i64>(19)? != 0,
+                    display_name: r.get(20)?,
+                };
+                Ok((user, row))
+            },
+        )
+        .optional()?;
+    Ok(found
+        .filter(|(u, _)| !u.disabled)
+        .map(|(u, row)| (SessionUser::from(&u), row)))
 }
 
 /// Deletes a user's own rows: sessions, devices (with their push rows), exam records (with their detail), wrong-answer statistics, settings, which banks they
@@ -725,8 +783,7 @@ impl Store {
     }
 
     pub fn user_by_id(&self, id: i64) -> Result<Option<UserRow>, DbError> {
-        let g = self.lock();
-        user_by_id(&g, id)
+        self.read_small(|c| user_by_id(c, id))
     }
 
     /// The password hashes of every user who must still choose a new password (the only accounts that can have the default
@@ -854,54 +911,13 @@ impl Store {
     /// v1.3, read only: the session `token_hash` with its user (the user must be enabled). Nothing is written and an
     /// expired row is returned like any other (the caller applies the role-based deadline, see `SessionRow::expires_at`,
     /// then calls [`Store::touch_session`], [`Store::delete_session`] or lets the purge take it). Replaces
-    /// [`Store::session_user`] once the auth layer switched.
+    /// [`Store::session_user`] once the auth layer switched. Every request starts with it, so it does not wait for a running
+    /// import; a finished write (a sign-out, a password change) is always seen.
     pub fn session_user_ro(
         &self,
         token_hash: &str,
     ) -> Result<Option<(SessionUser, SessionRow)>, DbError> {
-        let g = self.lock();
-        let found = g
-            .query_row(
-                "SELECT s.user_id, s.started_at, s.last_seen_at, s.expires_at, s.remember, s.ip, s.ua, \
-                 u.id, u.username, u.password_hash, u.role, u.disabled, u.created_at, u.last_login_at, \
-                 u.must_change_password, u.new_banks, u.can_manage_banks, u.ai_enabled, u.uid, u.can_download_banks, u.display_name, \
-                 s.device_id \
-                 FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash=?1",
-                params![token_hash],
-                |r| {
-                    let row = SessionRow {
-                        user_id: r.get(0)?,
-                        started_at: r.get(1)?,
-                        last_seen_at: r.get(2)?,
-                        expires_at: r.get(3)?,
-                        remember: r.get::<_, i64>(4)? != 0,
-                        ip: r.get(5)?,
-                        ua: r.get(6)?,
-                        device_id: r.get(21)?,
-                    };
-                    let user = UserRow {
-                        id: r.get(7)?,
-                        username: r.get(8)?,
-                        password_hash: r.get(9)?,
-                        role: Role::parse(&r.get::<_, String>(10)?).unwrap_or(Role::User),
-                        disabled: r.get::<_, i64>(11)? != 0,
-                        created_at: r.get(12)?,
-                        last_login_at: r.get(13)?,
-                        must_change_password: r.get::<_, i64>(14)? != 0,
-                        new_banks: r.get::<_, i64>(15)? != 0,
-                        can_manage_banks: r.get::<_, i64>(16)? != 0,
-                        ai_enabled: r.get::<_, i64>(17)? != 0,
-                        uid: r.get(18)?,
-                        can_download_banks: r.get::<_, i64>(19)? != 0,
-                        display_name: r.get(20)?,
-                    };
-                    Ok((user, row))
-                },
-            )
-            .optional()?;
-        Ok(found
-            .filter(|(u, _)| !u.disabled)
-            .map(|(u, row)| (SessionUser::from(&u), row)))
+        self.read_small(|c| session_of(c, token_hash))
     }
 
     /// v1.3: stores a new session and keeps at most [`MAX_SESSIONS_PER_USER`] of the user (see
@@ -1035,10 +1051,11 @@ impl Store {
         let g = self.lock();
         let mut st = g.prepare(
             "DELETE FROM sessions WHERE expires_at < ?1 \
-             RETURNING user_id, ip, ua, expires_at, started_at, last_seen_at, remember",
+             RETURNING user_id, ip, ua, expires_at, started_at, last_seen_at, remember, token_hash",
         )?;
         let rows = st.query_map(params![now], |r| {
             Ok(EndedSession {
+                token_hash: r.get(7)?,
                 user_id: r.get(0)?,
                 ip: r.get(1)?,
                 ua: r.get(2)?,
@@ -1256,8 +1273,9 @@ impl Store {
 
     /// `GET /api/users`
     pub fn users(&self) -> Result<Value, DbError> {
+        let now = self.unix_now();
         let g = self.lock();
-        users_json(&g)
+        users_json(&g, now)
     }
 
     /// `POST /internal/ai/users` (v0.8): the users among `ids` that exist, plus, with `holders`, every user who has AI+

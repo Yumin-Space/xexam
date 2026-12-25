@@ -5,8 +5,8 @@
 //     switch. The switch starts at the question language from the settings and changes only that card: its question text,
 //     options, explanation and memory aid. Languages the question lacks are greyed out. (It replaces the old separate
 //     "Chinese translation" fold.)
-//   · reviewParts() / reviewBlock(): the correct / wrong strip (collapsed to a summary row on phones), the "wrong only / all"
-//     switch and the list of review items; reviewParts() also gives `jump(i)` (scrolls card i below the pinned top bar).
+//   · reviewParts(): the correct / wrong strip (collapsed to a summary row on phones), the "wrong only / all" switch and the list
+//     of review items (review-list.ts draws a long one step by step), and `jump(i)` (scrolls card i below the pinned top bar).
 //   · answerReview() / explainBlocks(): the answer part and the explanation part of a card, for the practice page.
 // Question content is shown with the lang attribute of the language it is in; every label goes through the "result.*" catalog.
 import '../styles/review.css';
@@ -14,11 +14,12 @@ import '../styles/records.css';
 import { aiControls } from '../domain/ai-plus.ts';
 import { inNotebook, masterStreakOf, stateOf, type Answer } from '../domain/grading.ts';
 import { explainOf, htmlLang, shown, type Lang, type LangText, type Shown } from '../domain/language.ts';
+import { isFar } from '../domain/review-window.ts';
 import { t, tn, type MsgKey } from '../i18n/index.ts';
 import { onRouteChange } from '../state/actions.ts';
 import { S } from '../state/store.ts';
 import type { Question } from '../types/api.ts';
-import { h, paras, scrollToY, svgMark, type Child } from '../utils/dom.ts';
+import { h, isAppScroll, paras, scrollToY, svgMark, type Child } from '../utils/dom.ts';
 import { toast } from '../utils/toast.ts';
 import { reanchorAiPanel } from './ai-panel.ts';
 import { aiPlusNow, studyDock, studyState, type StudyTarget } from './ai-plus-controls.ts';
@@ -26,6 +27,7 @@ import { aiSetMark, bankName, kindLabel } from './common.ts';
 import { figureBlock } from './figure.ts';
 import { langSwitch } from './lang-switch.ts';
 import { miniIcon } from './mini-icons.ts';
+import { reviewList, type ListCard } from './review-list.ts';
 
 export interface ReviewEntry {
   q: Question;
@@ -63,7 +65,7 @@ export interface ReviewOptions {
 /** v1.1: `open` = the not-completed questions of an exam (TL-7); only offered when there are some */
 export type ReviewFilter = 'wrong' | 'open' | 'all';
 
-/** One row of reviewBlock(): whether it was answered correctly, and how to draw it (drawn lazily, once). */
+/** One row of reviewParts(): whether it was answered correctly, and how to draw it (drawn lazily, once). */
 export interface ReviewRow {
   correct: boolean;
   /** v1.1: not completed (never true for a correct row) */
@@ -77,7 +79,12 @@ export interface ReviewRow {
  * again at the question language from the settings.
  */
 const cardLang = new Map<string, Lang>();
-onRouteChange(() => cardLang.clear());
+/** v3.8: the list whose question strip is unfolded on a phone: a redraw of the page leaves it open */
+let stripOpen: string | null = null;
+onRouteChange(() => {
+  cardLang.clear();
+  stripOpen = null;
+});
 
 const letters = (a: Answer): string[] => (Array.isArray(a) ? a.filter((x): x is string => typeof x === 'string') : []);
 const langAttr = (l: Lang | null): string | null => (l ? htmlLang(l) : null);
@@ -121,8 +128,9 @@ function choiceBody(q: Question, view: Shown, mine: string[] | null, who?: strin
     return h('div', { class: 'opt review' + (isAns ? ' is-ans' : '') + (picked && !isAns ? ' is-bad' : '') },
       h('span', { class: 'bubble' }, o.key),
       h('div', { class: 'body' },
-        tags.length ? h('div', { class: 'tags' }, tags) : null,
-        h('span', { class: 't', lang: htmlLang(view.lang) }, view.optionText(oi))));
+        // the text first: it stays where it was before the check, the tags take the end of its last line (main.css .opt.review)
+        h('span', { class: 't', lang: htmlLang(view.lang) }, view.optionText(oi)),
+        tags.length ? h('div', { class: 'tags' }, tags) : null));
   }));
 }
 
@@ -249,7 +257,7 @@ export function reviewItem(e: ReviewEntry, opts: ReviewOptions): HTMLElement {
     }
     paper.replaceChildren(
       h('div', { class: 'phead' },
-        h('b', { class: 'num' },
+        h('b', { class: 'num', role: 'heading', 'aria-level': '3' },
           h('span', { class: 'rv-no-full' }, t('result.q.no', { n: opts.no })),
           h('span', { class: 'rv-no-short', 'aria-hidden': 'true' }, t('result.q.noShort', { n: opts.no }))),
         status,
@@ -272,8 +280,8 @@ export function reviewItem(e: ReviewEntry, opts: ReviewOptions): HTMLElement {
       ].filter((x): x is HTMLElement => !!x));
     // Switching redraws the card: the focus goes back to the pressed button instead of being lost
     if (focusSwitch) sw.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus({ preventScroll: true });
-    // The redraw replaced the dock of an open panel: the panel follows the new one
-    if (opts.ai) reanchorAiPanel();
+    // The redraw replaced the dock of an open panel: the panel follows the new one (a card that is only being built has none yet)
+    if (opts.ai && paper.isConnected) reanchorAiPanel();
   };
   draw(cardLang.get(q.id) ?? S.settings.questionLang, false);
 
@@ -288,6 +296,50 @@ export interface ReviewParts {
   jump: (i: number) => void;
 }
 
+/** How many frames a jump may still correct its place, when the bar at the top slid away or a card changed its height; and for how long */
+const SETTLE_FRAMES = 6;
+const SETTLE_MS = 3000;
+/** The jump under way: a newer one ends the corrections of the one before */
+let jumpNo = 0;
+
+/** Scrolls to a card of a list: glides when it is near, else goes there at once */
+function goToCard(el: HTMLElement): void {
+  const aim = (): number => Math.max(0, el.getBoundingClientRect().top + window.scrollY - topInset() - JUMP_GAP);
+  const far = isFar(aim() - window.scrollY, window.innerHeight);
+  scrollToY(aim(), !far);
+  el.focus({ preventScroll: true });
+  const no = ++jumpNo;
+  const end = performance.now() + SETTLE_MS;
+  let left = SETTLE_FRAMES;
+  let y = window.scrollY;
+  let asked = NaN;
+  const stop = (): void => {
+    left = 0;
+  };
+  const own = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
+  for (const ev of own) window.addEventListener(ev, stop, { once: true, passive: true });
+  const settle = (): void => {
+    if (left <= 0 || no !== jumpNo || !el.isConnected || performance.now() > end) {
+      for (const ev of own) window.removeEventListener(ev, stop);
+      return;
+    }
+    // (a glide ends first: cards drawn above it meanwhile have moved its target)
+    const gliding = !far && (isAppScroll() || window.scrollY !== y);
+    y = window.scrollY;
+    if (!gliding) {
+      left -= 1;
+      const to = aim();
+      // The same place is asked for once: the last card of the page may not reach the top
+      if (Math.abs(to - y) > 1 && to !== asked) {
+        asked = to;
+        scrollToY(to, false);
+      }
+    }
+    window.requestAnimationFrame(settle);
+  };
+  window.requestAnimationFrame(settle);
+}
+
 /** The pinned top height of the page (px), written to :root as `--top-h` by the page that owns the pinned row (spec 2.12 e) */
 function topInset(): number {
   try {
@@ -297,6 +349,11 @@ function topInset(): number {
     return 0;
   }
 }
+
+/** The name of a filter; phones show a shorter one where the three do not fit in one row (screen readers read the long one) */
+const segLabel = (full: MsgKey, short: MsgKey, n: number): HTMLElement[] => [
+  h('span', { class: 'l-full' }, t(full, { n })), h('span', { class: 'l-short', 'aria-hidden': 'true' }, t(short, { n })),
+];
 
 /** Gap kept between the pinned top bar and a card after a jump (px) */
 const JUMP_GAP = 12;
@@ -314,41 +371,29 @@ export function stripKey(r: { correct: boolean; unanswered?: boolean }, i: numbe
 
 /**
  * The review part of a result: a strip with one button per question (jumps to it), a heading with the
- * "wrong only / all" switch, and the list. Rendered items are kept, so switching does not rebuild them.
+ * "wrong only / all" switch, and the list. Rendered items are kept, so switching does not rebuild them. `scope` names the
+ * result, so a redraw of the same page keeps the place in the list.
  * The strip is wrapped with a toggle that only phones show (RS-2): collapsed to "wrong 3 · correct 11" there, every key
  * on wider screens. The same DOM at every width; CSS decides.
  */
-export function reviewParts(rows: readonly ReviewRow[], filter: { get: () => ReviewFilter; set: (f: ReviewFilter) => void }): ReviewParts {
+export function reviewParts(scope: string, rows: readonly ReviewRow[], filter: { get: () => ReviewFilter; set: (f: ReviewFilter) => void }): ReviewParts {
   const total = rows.length;
   const open = rows.filter((r) => !r.correct && r.unanswered).length;
   const wrong = rows.filter((r) => !r.correct && !r.unanswered).length;
   const matchesFilter = (r: ReviewRow, f: ReviewFilter): boolean =>
     f === 'all' || (f === 'open' ? !r.correct && !!r.unanswered : !r.correct && !r.unanswered);
-  const built = new Map<number, HTMLElement>();
-  const itemEl = (i: number): HTMLElement => {
-    let el = built.get(i);
-    if (!el) {
-      el = (rows[i] as ReviewRow).render();
-      el.id = 'rv-' + i;
-      built.set(i, el);
-    }
-    return el;
-  };
-
-  const list = h('div', { class: 'rvlist' });
-  const segW = h('button', { type: 'button' }, t('result.review.onlyWrong', { n: wrong }));
-  const segO = open > 0 ? h('button', { type: 'button' }, t('result.review.onlyOpen', { n: open })) : null;
-  const segA = h('button', { type: 'button' }, t('result.review.all', { n: total }));
+  const cards = rows.map((r, i): ListCard => ({ key: String(i), id: 'rv-' + i, render: r.render }));
+  const list = reviewList(scope, reanchorAiPanel);
+  const segW = h('button', { type: 'button' }, segLabel('result.review.onlyWrong', 'result.review.onlyWrongShort', wrong));
+  const segO = open > 0 ? h('button', { type: 'button' }, segLabel('result.review.onlyOpen', 'result.review.onlyOpenShort', open)) : null;
+  const segA = h('button', { type: 'button' }, segLabel('result.review.all', 'result.review.allShort', total));
   const fill = (): void => {
     // A filter that is not offered (no not-completed questions) falls back to the one that is
     const f: ReviewFilter = filter.get() === 'open' && !segO ? 'all' : filter.get();
     segW.setAttribute('aria-pressed', String(f === 'wrong'));
     segO?.setAttribute('aria-pressed', String(f === 'open'));
     segA.setAttribute('aria-pressed', String(f === 'all'));
-    const shownRows = rows.map((r, i) => ({ r, i })).filter(({ r }) => matchesFilter(r, f));
-    list.replaceChildren(...(shownRows.length
-      ? shownRows.map(({ i }) => itemEl(i))
-      : [h('div', { class: 'allgood' }, t('result.review.allGood'))]));
+    list.show(cards.filter((_, i) => matchesFilter(rows[i]!, f)), () => h('div', { class: 'allgood' }, t('result.review.allGood')));
   };
   const setFilter = (f: ReviewFilter): void => {
     if (filter.get() === f) return;
@@ -363,33 +408,28 @@ export function reviewParts(rows: readonly ReviewRow[], filter: { get: () => Rev
   const jump = (i: number): void => {
     const row = rows[i];
     if (filter.get() !== 'all' && row && !matchesFilter(row, filter.get())) setFilter('all');
-    const el = itemEl(i);
-    const reduce = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-    scrollToY(Math.max(0, el.getBoundingClientRect().top + window.scrollY - topInset() - JUMP_GAP), !reduce);
-    el.focus({ preventScroll: true });
+    const el = list.reveal(String(i));
+    if (el) goToCard(el);
   };
   const keys = h('div', { class: 'strip', id: 'rv-strip', role: 'group', 'aria-label': t('result.strip.label') }, rows.map((r, i) => stripKey(r, i, () => jump(i))));
 
   // Phones: the keys start folded behind one summary row (RS-2); a tap on the row toggles them
-  const toggle = h('button', { class: 'strip-toggle', type: 'button', 'aria-expanded': 'false', 'aria-controls': 'rv-strip' },
+  const unfolded = stripOpen === scope;
+  const toggle = h('button', { class: 'strip-toggle', type: 'button', 'aria-expanded': String(unfolded), 'aria-controls': 'rv-strip' },
     h('span', { class: 'strip-sum' }, open > 0
       ? t('result.strip.summaryOpen', { wrong, open, good: total - wrong - open })
       : t('result.strip.summary', { wrong, good: total - wrong })),
     miniIcon('chevDown', 'strip-chev'));
-  const strip = h('div', { class: 'strip-wrap' }, toggle, keys);
+  const strip = h('div', { class: 'strip-wrap' + (unfolded ? ' open' : '') }, toggle, keys);
   toggle.addEventListener('click', () => {
     const open = strip.classList.toggle('open');
     toggle.setAttribute('aria-expanded', String(open));
+    stripOpen = open ? scope : null;
   });
 
   const head = h('div', { class: 'rvhead' },
     h('h2', null, t('result.review.heading')),
     h('div', { class: 'seg', role: 'group', 'aria-label': t('result.review.filter') }, segW, segO, segA));
 
-  return { els: [strip, head, list], strip, jump };
-}
-
-/** reviewParts(...).els: the strip, the heading row and the list (kept for the records page) */
-export function reviewBlock(rows: readonly ReviewRow[], filter: { get: () => ReviewFilter; set: (f: ReviewFilter) => void }): HTMLElement[] {
-  return reviewParts(rows, filter).els;
+  return { els: [strip, head, list.el], strip, jump };
 }

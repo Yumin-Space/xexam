@@ -1,7 +1,7 @@
 //! The backend's generation routes (`/internal/ai/gen/*`, `/internal/ai/import/check`): strict parsing of their answers
 //! (API-I1 .. I5). `{"ok": false, "reason": r}` is a refusal; anything that does not match its schema is `Unreadable`
 //! (the caller fails only its own request).
-use crate::gen::{Diff, Kind, SeedFull, SourceItem, Stratum, Tri};
+use crate::gen::{Diff, Kind, Pictures, SeedFull, SourceItem, Stratum, Tri};
 use serde_json::Value;
 
 /// A refusal reason of the generation routes.
@@ -82,6 +82,20 @@ fn diff_of(v: Option<&Value>) -> Option<Diff> {
         Some("hard") => Some(Diff::Hard),
         _ => None,
     }
+}
+
+/// The pictures of a corpus item's stem, `{"n", "alt"?}`; missing (an older backend) or malformed = none.
+fn pictures_of(v: Option<&Value>) -> Option<Pictures> {
+    let v = v?;
+    let n = usize::try_from(v.get("n")?.as_u64()?).ok()?;
+    (n > 0).then(|| Pictures {
+        n,
+        alt: v
+            .get("alt")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+    })
 }
 
 /// The user a session belongs to (API-I1 / I5).
@@ -328,6 +342,7 @@ pub fn parse_corpus(bytes: &[u8]) -> Result<CorpusPage, WireError> {
             answer,
             explanation: tri(i.get("explanation").unwrap_or(&Value::Null)),
             diff: diff_of(i.get("diff")),
+            pictures: pictures_of(i.get("pictures")),
         });
     }
     Ok(CorpusPage {
@@ -379,6 +394,7 @@ pub fn parse_seeds(bytes: &[u8]) -> Result<Vec<SeedFull>, WireError> {
             answer: pos,
             explanation: tri(i.get("explanation").unwrap_or(&Value::Null)),
             diff: diff_of(i.get("diff")),
+            pictures: None,
         });
     }
     Ok(out)
@@ -506,6 +522,27 @@ mod tests {
         })))
         .expect("last");
         assert!(last.next.is_none() && last.banks.is_empty() && last.items.is_empty());
+    }
+
+    #[test]
+    fn the_pictures_of_a_corpus_item_are_read_leniently() {
+        for (sent, want) in [
+            (json!({"n": 2, "alt": "a ladle"}), Some((2, "a ladle"))),
+            (json!({"n": 1}), Some((1, ""))),
+            (json!({"n": 0}), None),
+            (json!({"alt": "no number"}), None),
+            (json!("two"), None),
+            (Value::Null, None),
+        ] {
+            let page = parse_corpus(&b(json!({
+                "ok": true, "user": {"id": 1}, "total": 1, "next": null,
+                "items": [{"id": "a", "sheet": "S", "kind": "single", "stem": {"en": "x"},
+                           "options": [{"en": "p"}, {"en": "q"}], "answer": [0], "pictures": sent}]
+            })))
+            .expect("page");
+            let got = page.items[0].pictures.as_ref();
+            assert_eq!(got.map(|p| (p.n, p.alt.as_str())), want);
+        }
     }
 
     #[test]

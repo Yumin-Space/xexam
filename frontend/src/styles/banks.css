@@ -9,7 +9,7 @@
 .bk-col { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-content: start; min-width: 0; }
 .bk-col > .panel + .panel { margin-top: 0; }
 @media (min-width: 1000px) {
-  .bk-grid { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); }
+  .bk-grid { grid-template-columns: minmax(0, 6fr) minmax(0, 5fr); }
 }
 .page-banks .panel { scroll-margin-top: 16px; }
 .page-banks .panel > h2 { margin-bottom: 14px; overflow-wrap: anywhere; }
@@ -71,20 +71,18 @@
   transition: background-color .12s ease, border-color .12s ease;
 }
 .bk-or { font-size: 13.5px; color: var(--ink2); }
-.bk-status { flex: 1 1 12em; min-width: 0; font-size: 13.5px; font-weight: 600; color: var(--ink2); overflow-wrap: anywhere; }
+.bk-status { min-width: 0; font-size: 13.5px; font-weight: 600; color: var(--ink2); overflow-wrap: anywhere; }
 .bk-note { margin-left: auto; font-size: 12.5px; color: var(--ink3); white-space: nowrap; }
 /* Nothing can be dropped on a touch screen */
 @media (hover: none) { .bk-or { display: none; } }
 .bk-import { transition: background-color .12s ease, border-color .12s ease; }
 .bk-import.over { border-color: var(--print); background: var(--print-soft); }
 .bk-import.over .bk-droprow { border-color: var(--print); }
-/* While a file is checked, the status line speaks, led by a small ring that turns (it stands still under reduced motion) */
-.bk-import.busy .bk-status::before {
-  content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 8px; vertical-align: -1px;
-  border: 2px solid var(--hover-strong); border-top-color: var(--print); border-radius: 50%;
-  animation: bk-spin .8s linear infinite;
-}
-@keyframes bk-spin { to { transform: rotate(360deg); } }
+/* While a file is sent and checked (v3.8): the status line, the bar under it over the full width, and the stop button */
+.bk-uprow { gap: 8px 12px; }
+.bk-uprow .bk-status { flex: 1 1 100%; margin: 0; }
+.bk-uprow .gen-bar { flex: 1 1 12em; margin: 0; }
+.bk-uprow .gen-fill { background: var(--print); }
 
 /* Preview: the counts are soft tags (label and number in one tag), then callouts, the decision, the sheet rows */
 .bk-chips { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; }
@@ -136,7 +134,7 @@
 .bk-figs p { margin-top: 8px; }
 .bk-acts { margin-top: 16px; }
 /* Section label inside a block ("Sheets") */
-.bk-sub { margin: 24px 0 4px; font-size: 13.5px; font-weight: 600; color: var(--ink2); }
+.bk-plan-h { margin: 24px 0 4px; font-size: 13.5px; font-weight: 600; color: var(--ink2); }
 
 /* One-line rows (sheets of the preview and of a bank): no box, a hairline between rows */
 .bk-rows, .bk-sheetrows { list-style: none; margin: 0; padding: 0; }
@@ -188,7 +186,7 @@ details[open] > summary .bk-chev { transform: rotate(180deg); }
 .bk-bankfacts { margin: 6px 0 0; font-size: 12.5px; line-height: 1.55; color: var(--ink3); overflow-wrap: anywhere; }
 /* The checkbox of a bank or a sheet: global box, 44 px tap area */
 .bk-check { display: inline-flex; align-items: center; justify-content: center; width: 44px; min-height: 44px; margin-left: -10px; cursor: pointer; }
-.bk-box { margin: 0; accent-color: var(--primary); cursor: pointer; }
+.bk-box { margin: 0; }
 .bk-box:focus-visible { outline: 2px solid var(--print); outline-offset: 2px; }
 /* On phones and tablets the AI+ marker sits on its own line under the name (the name keeps the full row); the actions follow */
 @media (max-width: 900px) {
@@ -315,7 +313,6 @@ details[open] > summary .bk-chev { transform: rotate(180deg); }
 @media (prefers-reduced-motion: reduce) {
   .linkbtn, .bk-seg, .bk-droprow, .bk-import, .bk-skip > summary, .bk-sub-s, .bk-guide-s,
   .bk-expand .ibtn-ic, .bk-chev { transition: none; }
-  .bk-import.busy .bk-status::before { animation: none; }
 }
 
 /* ---------- Phones ---------- */
@@ -364,6 +361,42 @@ details[open] > summary .bk-chev { transform: rotate(180deg); }
   .bk-act { padding-inline: 4px; gap: 4px; }
   .bk-act::after { inset: 0 -1px; }
 }
+/* v3.8 small phones: the row starts under the checkbox, so the three also share one line in English; on the narrowest screens
+   Delete is the red trash alone (its accessible name says which bank) */
+@media (max-width: 380px) { .bk-bankacts { grid-column: 1 / -1; margin-left: 0; } }
+@media (max-width: 350px) {
+  .bk-act.ibtn-danger { min-width: 44px; justify-content: center; margin-left: auto; }
+  .bk-act.ibtn-danger .ibtn-lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+}
+/* v3.8 phones: the toolbar of the checked sheets comes after the list, only while something is checked, and stays at the bottom
+   of the screen while the list is in view (like the start bar of Exam & practice) */
+@media (max-width: 600px), (orientation: landscape) and (max-height: 500px) {
+  .bk-list { --bk-pad-x: 12px; --bk-pad-b: 14px; } /* the padding of .panel here (main.css) */
+  .bk-selbar { display: none; }
+  .bk-selbar.on {
+    position: sticky; bottom: 0; z-index: 5; display: flex; gap: 6px 12px;
+    margin: 12px calc(-1 * var(--bk-pad-x)) calc(-1 * var(--bk-pad-b)); padding: 6px var(--bk-pad-x) calc(8px + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--line); border-radius: 0 0 9px 9px; background: var(--card);
+  }
+  .bk-selacts { flex: 1 1 100%; }
+  .bk-selacts > * { flex: 1 1 auto; }
+  .bk-selacts { gap: 6px; }
+  .bk-selacts :is(.gen-host, .has-tip) > :not(.tip) { flex: 1; }
+  .bk-selacts .btn, .bk-selacts .ibtn, .bk-selclear { min-height: 44px; }
+  .bk-selacts .btn, .bk-selacts .ibtn { justify-content: center; padding-inline: 8px; }
+  .bk-selclear { padding-inline: 10px; margin-right: -10px; }
+  .bk-selhint { margin-bottom: 8px; }
+}
+/* a phone on its side: one row (the count, the actions, clear) */
+@media (orientation: landscape) and (max-height: 500px) {
+  .bk-list { --bk-pad-b: 8px; }
+  .bk-selbar.on { flex-wrap: nowrap; padding-bottom: calc(6px + env(safe-area-inset-bottom)); }
+  .bk-selcount { white-space: nowrap; }
+  .bk-selacts { flex: 1 1 auto; }
+  .bk-selclear { order: 1; }
+}
+/* The import preview over both columns (v3.8, wide screens) */
+.page-banks > .bk-import + .bk-grid { margin-top: 16px; }
 
 /* Backstop: anchors never land under the pinned top bar */
 #bk-import, #bk-guide { scroll-margin-top: calc(var(--top-h, 0px) + 16px); }
@@ -389,7 +422,7 @@ details[open] > summary .bk-chev { transform: rotate(180deg); }
 .bk-catchev { width: 18px; height: 18px; transition: transform .15s ease; }
 .bk-catfold[aria-expanded="false"] .bk-catchev { transform: rotate(-90deg); }
 .bk-catname { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; margin: 0; font-size: 15px; font-weight: 700; line-height: 1.4; overflow-wrap: anywhere; cursor: pointer; }
-.bk-catcount { flex: none; font-size: 12.5px; color: inherit; opacity: .85; white-space: nowrap; }
+.bk-catcount { flex: none; font-size: 12.5px; color: inherit; white-space: nowrap; }
 .bk-catbanks { position: relative; margin: 0; padding: 4px 12px 6px 30px; }
 .bk-catbanks[hidden] { display: none; }
 /* The rail and one short branch to each bank */
@@ -423,6 +456,6 @@ details[open] > summary .bk-chev { transform: rotate(180deg); }
 .bkc-none, .bkc-empty { margin: 4px 0; font-size: 13.5px; }
 .bkc-picks { display: grid; gap: 2px; margin: 8px 0 4px; }
 .bkc-pick { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 4px; cursor: pointer; }
-.bkc-pick input { accent-color: var(--print); flex: none; margin: 0; width: 20px; height: 20px; }
+.bkc-pick input { flex: none; margin: 0; width: 20px; height: 20px; }
 .bkc-pickname { flex: 1; min-width: 0; font-size: 15px; overflow-wrap: anywhere; }
 @media (prefers-reduced-motion: reduce) { .bkc-chev { transition: none; } }

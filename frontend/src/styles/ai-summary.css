@@ -44,7 +44,10 @@ dialog.aip-sum .ibtn.aip-sum-act[aria-disabled="true"]:hover { background: trans
 .aip-sum-noteacts { display: inline-flex; gap: 8px; flex: none; }
 @media (pointer: coarse) { .aip-sum-busy { min-height: 44px; } }
 
-.aip-sum-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px 20px 16px; border-top: 1px solid var(--line-soft); }
+.aip-sum-body {
+  --aip-pad-y: 12px; --aip-pad-x: 20px; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  padding: var(--aip-pad-y) var(--aip-pad-x) 16px; border-top: 1px solid var(--line-soft);
+}
 .aip-sum-body:focus-visible { outline-offset: -2px; }
 dialog.aip-sum .ai-md p, dialog.aip-sum .ai-md li { margin-bottom: 0; color: var(--ink); font-size: inherit; white-space: normal; }
 
@@ -68,7 +71,7 @@ html.aip-lock { overflow: hidden; }
   .aip-sum-head { padding-left: 14px; padding-right: 8px; }
   .aip-sum-meta { padding-right: 0; }
   .aip-sum-noterow { padding-left: 14px; padding-right: 14px; }
-  .aip-sum-body { padding: 10px 14px 14px; }
+  .aip-sum-body { --aip-pad-y: 10px; --aip-pad-x: 14px; padding-bottom: 14px; }
   .aip-sum-bar { padding-left: 14px; padding-right: 8px; }
   dialog.aip-sum .ibtn.aip-sum-act { width: 44px; padding: 0; }
   dialog.aip-sum .ibtn.aip-sum-act .lbl { display: none; }

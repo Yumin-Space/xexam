@@ -108,13 +108,19 @@ impl ChildArgs {
     }
 }
 
-/// The resident set size in bytes (Linux: `/proc/self/statm`, 4 KiB pages); `None` elsewhere.
+/// The `VmRSS:   12345 kB` line of `/proc/self/status`, in bytes (kB there never depends on the kernel's page size).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn vm_rss_bytes(status: &str) -> Option<u64> {
+    let value = status.lines().find_map(|l| l.strip_prefix("VmRSS:"))?;
+    let kb: u64 = value.trim().strip_suffix("kB")?.trim().parse().ok()?;
+    kb.checked_mul(1024)
+}
+
+/// The resident set size in bytes (Linux: `/proc/self/status`); `None` elsewhere.
 fn rss_bytes() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
-        let s = std::fs::read_to_string("/proc/self/statm").ok()?;
-        let pages: u64 = s.split_whitespace().nth(1)?.parse().ok()?;
-        Some(pages * 4096)
+        vm_rss_bytes(&std::fs::read_to_string("/proc/self/status").ok()?)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -363,6 +369,15 @@ mod tests {
     }
 
     #[test]
+    fn the_resident_size_is_read_in_kb() {
+        let status = "Name:\txexam\nVmPeak:\t  999999 kB\nVmRSS:\t   12345 kB\nThreads:\t3\n";
+        assert_eq!(vm_rss_bytes(status), Some(12_345 * 1024));
+        assert_eq!(vm_rss_bytes("Name:\txexam\n"), None);
+        assert_eq!(vm_rss_bytes("VmRSS:\tmany kB\n"), None);
+        assert_eq!(vm_rss_bytes("VmRSS:\t12345\n"), None);
+    }
+
+    #[test]
     fn args_round_trip_and_refuse_junk() {
         let a = ChildArgs {
             max_rss_mb: Some(64),
@@ -479,6 +494,7 @@ mod tests {
             chars: 4,
             meaningful: 3,
             pages: 1,
+            unreadable: 0,
             encoding: None,
         };
         let v = serde_json::to_string(&doc).unwrap();

@@ -58,8 +58,11 @@ USER app
 ENV XEXAM_DATA=/data XEXAM_HOST=0.0.0.0 XEXAM_PORT=8765 XEXAM_VERSION_FILE=/VERSION XEXAM_LINK_DIR=/link XEXAM_BEHIND_PROXY=1
 VOLUME ["/data"]
 EXPOSE 8765
-# The backend's own healthcheck subcommand (it reaches itself via 127.0.0.1, unaffected by the Host allowlist)
-HEALTHCHECK --interval=30s --timeout=8s --start-period=15s --retries=3 \
+# The backend's own healthcheck subcommand (it reaches itself via 127.0.0.1, unaffected by the Host allowlist).
+# The long start period is for upgrades: the copy of the database and its migration run before the port opens, which can
+# take minutes for a big database on a slow disk, and Compose gives up on the frontend as soon as the backend counts as
+# unhealthy. The first success ends the period, so a normal start is not slower.
+HEALTHCHECK --interval=30s --timeout=8s --start-period=600s --retries=3 \
   CMD ["/usr/local/bin/xexam-backend", "healthcheck"]
 STOPSIGNAL SIGTERM
 CMD ["/usr/local/bin/xexam-backend", "serve"]

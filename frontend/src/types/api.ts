@@ -1,4 +1,5 @@
 // Types of the backend REST API. Shapes come from real responses of the old version (tests/baseline/golden/); key names match the old version, do not change them.
+import type { SavedPatch, SavedState } from '../domain/saved-merge.ts';
 
 /** GET /api/info: public (the sign-in page shows the version). Since v0.7.5 it no longer says how many questions exist. */
 export interface Info {
@@ -159,6 +160,8 @@ export interface AttemptResponse extends Progress {
   recordId?: number;
   /** v1.3 (IMPROVE A1): the same attempt was already saved (a retry after a lost answer); nothing was written again */
   duplicate?: true;
+  /** v3.8, with `duplicate`: the answers sent are not the saved ones; the first result counts and nothing was written */
+  differs?: true;
 }
 
 export interface ImportRecord {
@@ -227,7 +230,8 @@ export interface ImportPreview extends ImportPlan {
 /** Response of POST /api/import/confirm. bankId is present when the upload named a target (always, from the v0.5 UI). */
 export interface ImportConfirmed {
   result: ImportPlan;
-  bank: Bank;
+  /** v3.8: left out when the request says `slim` (the page always does) */
+  bank?: Bank;
   bankId?: number;
 }
 
@@ -248,6 +252,8 @@ export interface AttemptRequest {
   limit?: number;
   /** v1.1 (TL-9): how an exam ended; sent for every exam */
   end?: 'submit' | 'timeUp';
+  /** v3.8: seconds since the quiz was finished, for a result that is saved later (0 ... 2592000; missing = just now) */
+  ago?: number;
 }
 
 export interface ApiErrorBody {
@@ -431,6 +437,12 @@ export interface Settings {
   tz: TzSetting;
 }
 
+/** The answers of GET / POST /api/settings and /api/settings/reset */
+export interface SettingsAnswer extends Settings {
+  /** v3.8: the user has a stored interface language (an older server omits it) */
+  uiLangSet?: boolean;
+}
+
 // ---------------------------------------------------------------- v0.6: users and sign-in
 
 export type Role = 'admin' | 'user';
@@ -460,6 +472,8 @@ export interface AuthUser {
 
 export interface AuthState {
   user: AuthUser | null;
+  /** v3.8, signed in: the version the server runs (as in `/api/info`); an older server omits it */
+  version?: string;
   /** Signed in: an opaque stamp of the shared question banks; it changes when a bank is imported, replaced or deleted */
   library?: string;
   /** v3.1, signed in: stamp of the categories and the visible banks' places in them */
@@ -482,6 +496,14 @@ export interface AuthState {
   logVisits?: boolean;
   /** v3.1, signed in: the two notification switches (`required` is always false for an administrator); an older server omits it */
   push?: PushSwitches;
+  /**
+   * v3.8, signed in: three opaque digests of the user's own data; each changes when that data changes on any device: the
+   * unfinished sessions (the `stamp` of the saved-session routes), the records and wrong-question statistics, the settings.
+   * An older server omits them (then nothing is compared).
+   */
+  saved?: string;
+  study?: string;
+  prefs?: string;
 }
 
 /** v3.1: the notification feature (default on) and "require notifications" (default off; needs the feature) */
@@ -592,6 +614,8 @@ export interface UserRow {
   aiSuspended: boolean;
   /** v3.1: number of device rows of the user */
   devices?: number;
+  /** v3.8: one of the user's sessions was seen in the last 5 minutes, by the server's clock (missing = not known, shown as nobody) */
+  online?: boolean;
   /** v1.3: the last request of this user (minute precision); null = never active */
   lastActiveAt?: string | null;
   /** v1.3: the last sign-in IP; null while the sign-in info eye is closed or nothing was recorded */
@@ -803,6 +827,15 @@ export interface GenJob {
   charged: boolean;
   /** A-OWNER-67: exact sums of the job's own model calls (recognition included) */
   usage?: { calls: number; tokensIn: number; tokensOut: number; tokensCached?: number; tokensCacheWrite?: number };
+  /** v3.8: why a job ended early although its bank was saved (a code like `error`): the provider stopped, its daily quota, the time limit */
+  stop?: string;
+  /** v3.8, confirm step of an import: numbers of the questions that are too long and will be left out */
+  tooLong?: number[];
+  /** v3.8, import of questions: for how many the file states no answer, so the AI decides it */
+  aiAnswers?: number;
+  /** v3.8, import of a PDF: how many of its `pages` could not be read */
+  unreadable?: number;
+  pages?: number;
   /** v1.3 (COST 3): chunks of the planned source and tokens of the shared prefix; set once planning is done */
   chunks?: number;
   prefixTokens?: number;
@@ -1051,7 +1084,8 @@ export interface AiLimitsAnswer {
 
 export interface ModelRef { connectionId: number; model: string }
 export type SessionRule = 'admin' | 'remember' | 'browser';
-export interface SessionInfo { rule: SessionRule; idleSecs: number; hardEndsAt: string | null }
+/** `hardEndsAt` is a text in the server's own time zone (only for comparing); `hardEndsIn` (v3.8): the whole seconds left, null = no end */
+export interface SessionInfo { rule: SessionRule; idleSecs: number; hardEndsAt: string | null; hardEndsIn?: number | null }
 export interface GeoLocation { country: string | null; region: string | null; city: string | null }
 
 // ---------------------------------------------------------------- v1.4: external IP-location lookup (admin routes of ai-service)
@@ -1196,6 +1230,39 @@ export interface PushSubscribeBody { endpoint: string; keys: { p256dh: string; a
 export interface PushTestResponse { ok: true; courier: boolean }
 /** `timeLeft`: timed exam only, seconds left at this save (`remaining(limit, elapsed())`); null otherwise */
 export interface SavedReport { key: string; kind: AttemptKind; answered: number; total: number; startedAt: number; timeLeft: number | null }
+
+// ---------------------------------------------------------------- v3.8: the unfinished session of the account
+
+/** Body of `POST /api/study/saved`: the counts of v3.1 plus the revision it is based on and the whole state, or a patch */
+export interface SavedBody extends SavedReport {
+  base: number;
+  state?: SavedState;
+  patch?: SavedPatch;
+  /** Sessions given up for this one */
+  replaces?: string[];
+}
+export type SavedEnd = 'finished' | 'discarded';
+/** Its answer. `state`: another device wrote in between, this is the merged one; `ended`: over, nothing written */
+export interface SavedAnswer {
+  ok: boolean;
+  rev?: number;
+  stamp?: string;
+  state?: unknown;
+  ended?: SavedEnd;
+  recordId?: number;
+  need?: 'state';
+}
+/** One unfinished session of the account; `here`: this browser wrote last, else `ua` / `app` say which device did */
+export interface SavedRow {
+  key: string; kind: AttemptKind; rev: number; savedAt: number; answered: number; total: number; timeLeft: number | null;
+  here: boolean; ua: string | null; app: boolean; state: SavedState;
+}
+/** `GET /api/study/saved?have=<key>`; `ended` only when that session is over */
+export interface SavedList {
+  stamp: string;
+  sessions: SavedRow[];
+  ended?: { key: string; how: SavedEnd; recordId?: number } | null;
+}
 export type CategoryEdit =
   | { op: 'create'; name: string } | { op: 'rename'; id: number; name: string } | { op: 'delete'; id: number }
   | { op: 'order'; ids: number[] } | { op: 'bankOrder'; categoryId: number | null; ids: number[] };

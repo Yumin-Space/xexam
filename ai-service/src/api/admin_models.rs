@@ -159,7 +159,8 @@ pub struct Picked {
     pub pool_id: Option<i64>,
 }
 
-/// Tests a model (unless its pool row passed less than 10 minutes ago), stores the result and, on a pass, assigns it to
+/// Tests a model (unless its pool row passed less than 10 minutes ago and not before the last test of its connection: a
+/// save with another address or key tests the connection again, but only the models in use), stores the result and, on a pass, assigns it to
 /// `slot`. A failing test changes no slot. `AI+` stays as it is.
 pub async fn pick_into(
     app: &AppState,
@@ -187,9 +188,11 @@ pub async fn pick_into(
         .find(|p| p.connection_id == row.id && p.model == model)
         .cloned();
     let now = unix_now();
-    let fresh = pool
-        .as_ref()
-        .is_some_and(|p| p.status == "ok" && p.tested_at.is_some_and(|t| now - t < FRESH_SECS));
+    let fresh = pool.as_ref().is_some_and(|p| {
+        p.status == "ok"
+            && p.tested_at
+                .is_some_and(|t| now - t < FRESH_SECS && row.tested_at.is_none_or(|conn| t >= conn))
+    });
     let by = who.username.clone();
     if let (true, Some(p)) = (fresh, &pool) {
         app.0

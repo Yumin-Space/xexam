@@ -21,6 +21,7 @@
 use crate::config::{MAX_UPLOAD, PENDING_TTL_SECS, SKIP_SHOWN};
 use crate::error::{AppError, DbError};
 use crate::models::{DeletedBank, ImportTarget, ParsedSheet, ParsedWorkbook, Question, Viewer};
+use crate::parser;
 use crate::security;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -46,6 +47,8 @@ pub struct PendingImport {
     pub username: String,
     /// v0.7: the estimated memory it holds (see [`estimated_bytes`]), counted against [`MAX_PENDING_BYTES`]
     pub bytes: usize,
+    /// v3.8: how many questions the preview said would be retired (`None` = no preview number, nothing is compared)
+    pub removed: Option<i64>,
 }
 
 /// v0.7: upper limit on the estimated memory of all staged uploads together. Every administrator and bank manager has a slot,
@@ -87,9 +90,9 @@ pub fn estimated_bytes(sheets: &[ParsedSheet], questions: &[Question]) -> usize 
 
 /// One slot per uploading user (before v0.6.5: one global slot). `take` empties a slot as it removes its content; a wrong or
 /// expired token returns None and **does not consume** the slot's content (except expired ones: as in the old version, an
-/// expired one cannot be taken out). Expired previews of other users are dropped whenever a new upload is staged, so at most
-/// one parsed workbook per active uploader is kept in memory, and all of them together stay within a memory budget
-/// ([`MAX_PENDING_BYTES`]).
+/// expired one cannot be taken out). Expired previews are dropped whenever a new upload is staged and once a minute
+/// ([`PendingStore::purge_expired`]), so at most one parsed workbook per active uploader is kept in memory, and all of them
+/// together stay within a memory budget ([`MAX_PENDING_BYTES`]).
 pub struct PendingStore {
     slots: Mutex<HashMap<i64, PendingImport>>,
     ttl: Duration,
@@ -144,9 +147,7 @@ impl PendingStore {
     ) -> String {
         self.put_named(user, "", target, filename, sheets, questions)
     }
-    /// Stages an upload of `user` (whose username is `username`, kept for the log) for `target`, replacing that user's
-    /// previous one, and returns its token. Expired uploads of other users are dropped, and then the oldest uploads of other
-    /// users while all of them together are above the budget.
+    /// [`PendingStore::put_previewed`] without the number of the preview.
     pub fn put_named(
         &self,
         user: i64,
@@ -155,6 +156,22 @@ impl PendingStore {
         filename: String,
         sheets: Vec<ParsedSheet>,
         questions: Vec<Question>,
+    ) -> String {
+        self.put_previewed(user, username, target, filename, sheets, questions, None)
+    }
+    /// Stages an upload of `user` (whose username is `username`, kept for the log) for `target`, replacing that user's
+    /// previous one, and returns its token. Expired uploads of other users are dropped, and then the oldest uploads of other
+    /// users while all of them together are above the budget. `removed`: how many questions the preview retires.
+    #[allow(clippy::too_many_arguments)]
+    pub fn put_previewed(
+        &self,
+        user: i64,
+        username: &str,
+        target: ImportTarget,
+        filename: String,
+        sheets: Vec<ParsedSheet>,
+        questions: Vec<Question>,
+        removed: Option<i64>,
     ) -> String {
         let token = security::new_token();
         let bytes = estimated_bytes(&sheets, &questions);
@@ -169,6 +186,7 @@ impl PendingStore {
             user,
             username: username.to_string(),
             bytes,
+            removed,
         };
         let mut g = self.slots();
         g.retain(|_, it| it.expires >= now);
@@ -220,13 +238,34 @@ impl PendingStore {
             None
         }
     }
+    /// v3.8: drops the previews nobody can confirm any more (the tab was closed) and returns how many.
+    pub fn purge_expired(&self) -> usize {
+        let now = Instant::now();
+        let mut old = Vec::new();
+        {
+            let mut g = self.slots();
+            let users: Vec<i64> = g
+                .iter()
+                .filter(|(_, it)| it.expires < now)
+                .map(|(user, _)| *user)
+                .collect();
+            old.extend(users.iter().filter_map(|user| g.remove(user)));
+        }
+        // Freed here, after the lock: one can hold 80 MB of pictures
+        old.len()
+    }
     /// Drops every staged upload.
     pub fn drop_pending(&self) {
         self.slots().clear();
     }
-    /// Drops `user`'s staged upload (cancel).
-    pub fn drop_of(&self, user: i64) {
-        self.slots().remove(&user);
+    /// Drops `user`'s staged upload (cancel). v3.8: with a `token` only the upload it belongs to, so leaving the page on one
+    /// device keeps the newer upload of another one.
+    pub fn drop_of(&self, user: i64, token: Option<&str>) {
+        let mut g = self.slots();
+        let other = |it: &PendingImport| token.is_some_and(|t| !security::token_eq(&it.token, t));
+        if !g.get(&user).is_some_and(other) {
+            g.remove(&user);
+        }
     }
     /// Drops every staged upload that targets the bank that was just deleted (its preview was computed against that bank):
     /// an upload for that bank id, or an upload without a target when the deleted bank was the legacy bank.
@@ -260,6 +299,13 @@ pub const MSG_UNEXPECTED: &str = "读取这个 Excel 时出错：文件内容不
 pub const MSG_APPLY_FAILED: &str = "写入数据库失败，题库没有任何改动。";
 /// v0.7 (400): the workbook is in the old 3- or 4-column layout; only the six-column layout may be imported.
 pub const MSG_OLD_LAYOUT: &str = "只能导入六列格式（A–C 列：英文、中文、日文题目；D–F 列：英文、中文、日文答案）。这个文件是旧的三列或四列格式，请改成六列格式后再导入。";
+/// v3.8 (409, code `banks.previewStale`): the bank changed after the preview and the import would retire more questions than
+/// the preview said; nothing was written and the token is used up.
+pub const MSG_PREVIEW_STALE: &str = "这个题库在预览之后被改过，请重新上传并再看一次预览。";
+/// v3.8: the reason shown for the rows of a sheet in which no six-column layout was recognised. The parser reads such a sheet by the
+/// rules of the three-column layout, whose reasons ask for a file that would be refused.
+pub const SKIP_NOT_SIX_COLUMNS: &str =
+    "没有读到六列格式的题目（A 列写英文题目和选项，D 列写英文答案，以「【Answer】」开头）";
 /// The English reason logged when [`MSG_OLD_LAYOUT`] is answered.
 pub const LOG_OLD_LAYOUT: &str =
     "the workbook uses the old 3- or 4-column layout; only the six-column layout can be imported";
@@ -286,6 +332,24 @@ pub fn check_layout(
     if rule == OldLayouts::Refuse && questions.iter().any(|q| !q.is_six_column()) {
         tracing::info!("import of {filename:?} refused: {LOG_OLD_LAYOUT}");
         return Err(AppError::BadRequest(MSG_OLD_LAYOUT.to_string()));
+    }
+    Ok(())
+}
+
+/// [`check_layout`] of a fresh upload. v3.8: the reasons that explain the old three-column layout are replaced by
+/// [`SKIP_NOT_SIX_COLUMNS`].
+pub fn check_workbook(
+    wb: &mut ParsedWorkbook,
+    rule: OldLayouts,
+    filename: &str,
+) -> Result<(), AppError> {
+    check_layout(&wb.questions, rule, filename)?;
+    if rule == OldLayouts::Refuse {
+        for row in wb.sheets.iter_mut().flat_map(|s| &mut s.skipped) {
+            if [parser::SKIP_NO_STRUCTURE, parser::SKIP_NO_ANSWER].contains(&row.reason.as_str()) {
+                row.reason = SKIP_NOT_SIX_COLUMNS.to_string();
+            }
+        }
     }
     Ok(())
 }
@@ -452,7 +516,16 @@ pub fn create_pending_import_named(
     plan: Value,
 ) -> Value {
     let ParsedWorkbook { sheets, questions } = wb;
-    let token = pending.put_named(user, username, target, filename.clone(), sheets, questions);
+    let removed = plan["removed"].as_i64();
+    let token = pending.put_previewed(
+        user,
+        username,
+        target,
+        filename.clone(),
+        sheets,
+        questions,
+        removed,
+    );
     preview_payload(plan, &filename, &token)
 }
 
@@ -482,9 +555,9 @@ pub fn cancel_pending_import(pending: &PendingStore) {
     pending.drop_pending();
 }
 
-/// Cancel of the signed-in `user`: drops only their own staged upload.
-pub fn cancel_pending_import_as(pending: &PendingStore, user: i64) {
-    pending.drop_of(user);
+/// Cancel of the signed-in `user`: drops only their own staged upload, and with a `token` only the one it belongs to.
+pub fn cancel_pending_import_as(pending: &PendingStore, user: i64, token: Option<&str>) {
+    pending.drop_of(user, token);
 }
 
 /// What a confirmed import wrote.
@@ -492,8 +565,8 @@ pub fn cancel_pending_import_as(pending: &PendingStore, user: i64) {
 pub struct AppliedImport {
     /// Same shape as the preview plan
     pub result: Value,
-    /// `/api/bank` after the write
-    pub bank: Value,
+    /// `/api/bank` after the write (`None` when the caller reads it itself)
+    pub bank: Option<Value>,
     /// The bank that was created / updated
     pub bank_id: i64,
 }
@@ -514,7 +587,7 @@ pub async fn apply_import(
         let bank = engine.bank()?;
         Ok(Some(AppliedImport {
             result,
-            bank,
+            bank: Some(bank),
             bank_id,
         }))
     })
@@ -524,30 +597,37 @@ pub async fn apply_import(
 
 /// [`apply_import`] as the signed-in `viewer`: a bank it creates is owned by them, an update needs that they may manage the
 /// bank (`Err(DbError::NotBankOwner)` otherwise, nothing written), and the returned `/api/bank` is the one they see. A new bank
-/// goes into `category` (v3.4, administrators only; `None` = uncategorised; ignored for updates).
+/// goes into `category` (v3.4, administrators only; `None` = uncategorised; ignored for updates). `slim` (v3.8): the library is
+/// not read back. `Err(DbError::PreviewStale)`: it would retire more questions than the preview said (nothing written).
 pub async fn apply_import_placed(
     engine: Arc<dyn Engine>,
     viewer: Viewer,
     item: PendingImport,
     category: Option<i64>,
+    slim: bool,
 ) -> Result<Option<AppliedImport>, DbError> {
     tokio::task::spawn_blocking(move || {
-        let Some((result, bank_id)) = engine.apply_import_placed(
+        let Some((result, bank_id)) = engine.apply_import_previewed(
             &viewer,
             item.target,
             category,
             &item.filename,
             &item.sheets,
             &item.questions,
+            item.removed,
         )?
         else {
             return Ok(None);
         };
         // A new bank of a bank manager is visible to them from now on: read their scope again
-        let bank = engine.bank_as(&Viewer {
-            scope: refreshed_scope(&viewer, bank_id),
-            ..viewer.clone()
-        })?;
+        let bank = if slim {
+            None
+        } else {
+            Some(engine.bank_as(&Viewer {
+                scope: refreshed_scope(&viewer, bank_id),
+                ..viewer.clone()
+            })?)
+        };
         Ok(Some(AppliedImport {
             result,
             bank,
@@ -577,6 +657,26 @@ fn refreshed_scope(viewer: &Viewer, bank_id: i64) -> crate::models::BankScope {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_expired_preview_is_dropped_without_another_upload() {
+        let put = |s: &PendingStore, user| {
+            s.put_as(user, ImportTarget::New, "a.xlsx".into(), vec![], vec![q()])
+        };
+        let s = PendingStore::with_ttl(Duration::from_millis(40));
+        let old = put(&s, 1);
+        assert_eq!(s.purge_expired(), 0);
+        std::thread::sleep(Duration::from_millis(60));
+        let new = put(&PendingStore::new(), 2);
+        assert_ne!(old, new);
+        assert_eq!(s.purge_expired(), 1);
+        assert!(s.slots().is_empty());
+        assert!(s.take_as(1, &old).is_none());
+        let s = PendingStore::new();
+        let fresh = put(&s, 2);
+        assert_eq!(s.purge_expired(), 0);
+        assert!(s.take_as(2, &fresh).is_some());
+    }
     use crate::models::{Answer, Kind};
     use std::sync::atomic::{AtomicUsize, Ordering};
 

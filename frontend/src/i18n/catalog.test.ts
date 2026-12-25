@@ -1,6 +1,6 @@
 // Consistency of the UI catalogs (src/i18n/catalog/*.ts), beyond what TypeScript checks:
 // zh / ja define exactly the English keys (English singular `_one` keys are optional there), use the same {placeholders},
-// have no empty texts, keys carry their area prefix, no key is defined twice, and every catalog is registered in index.ts.
+// have no empty texts, keys carry their area prefix, no key is defined twice, and every catalog is registered in texts.ts.
 // Run with `node --experimental-strip-types --test` (npm test).
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -16,7 +16,7 @@ interface CatalogShape {
 
 const LANGS = ['en', 'zh', 'ja'] as const;
 const CATALOG_DIR = new URL('./catalog/', import.meta.url);
-const INDEX_FILE = new URL('./index.ts', import.meta.url);
+const TEXTS_FILE = new URL('./texts.ts', import.meta.url);
 /** The shared catalog uses several prefixes (app., nav., common., err., kind., mode., act., …); every other catalog uses its file name. */
 const SHARED = 'common';
 
@@ -37,17 +37,17 @@ function placeholders(s: string): string[] {
   return [...new Set([...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1] ?? ''))].sort();
 }
 
-test('catalog files are found and each is registered in index.ts', () => {
+test('catalog files are found and each is registered in texts.ts', () => {
   assert.ok(names.includes(SHARED), `catalog/${SHARED}.ts not found`);
   assert.ok(names.length >= 2, `only ${names.length} catalog files found`);
-  const index = readFileSync(fileURLToPath(INDEX_FILE), 'utf8');
-  const all = /const ALL = \[([^\]]*)\]/.exec(index)?.[1] ?? '';
+  const merged = readFileSync(fileURLToPath(TEXTS_FILE), 'utf8');
+  const all = /const ALL = \[([^\]]*)\]/.exec(merged)?.[1] ?? '';
   const registered = all.split(',').map((s) => s.trim()).filter(Boolean);
   for (const name of names) {
-    const imp = new RegExp(`import (\\w+) from '\\./catalog/${name}\\.ts';`).exec(index);
-    assert.ok(imp, `index.ts does not import catalog/${name}.ts`);
-    assert.ok(registered.includes(imp[1] ?? ''), `catalog/${name}.ts is imported but not listed in ALL in index.ts`);
-    assert.match(index, new RegExp(`keyof typeof ${imp[1] ?? ''}\\.en`), `catalog/${name}.ts is missing from the MsgKey type in index.ts`);
+    const imp = new RegExp(`import (\\w+) from '\\./catalog/${name}\\.ts';`).exec(merged);
+    assert.ok(imp, `texts.ts does not import catalog/${name}.ts`);
+    assert.ok(registered.includes(imp[1] ?? ''), `catalog/${name}.ts is imported but not listed in ALL in texts.ts`);
+    assert.match(merged, new RegExp(`keyof typeof ${imp[1] ?? ''}\\.en`), `catalog/${name}.ts is missing from the MsgKey type in texts.ts`);
   }
 });
 

@@ -355,7 +355,8 @@ fn read_key_file(path: &Path) -> Result<Zeroizing<[u8; 32]>, LoadError> {
     Err(LoadError::InvalidFile(path.to_path_buf()))
 }
 
-fn create_key_file(path: &Path) -> Result<Option<Zeroizing<[u8; 32]>>, LoadError> {
+/// Writes a file that must not exist yet (mode 0600) and syncs it; an incomplete file is removed again.
+fn write_new_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -363,31 +364,55 @@ fn create_key_file(path: &Path) -> Result<Option<Zeroizing<[u8; 32]>>, LoadError
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut file = match opts.open(path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => return Ok(None),
-        Err(e) => return Err(LoadError::CannotCreate(path.to_path_buf(), e.kind())),
-    };
+    let mut file = opts.open(path)?;
+    let done = file.write_all(content).and_then(|_| file.sync_all());
+    drop(file);
+    if done.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    done
+}
+
+/// Creates the key file with a new random key; `None` when the file exists already. The key is written and synced under a
+/// temporary name first, so a full disk or a power cut never leaves an empty or half-written key file behind.
+fn create_key_file(path: &Path) -> Result<Option<Zeroizing<[u8; 32]>>, LoadError> {
+    let cannot = |kind: ErrorKind| LoadError::CannotCreate(path.to_path_buf(), kind);
     let mut key = Zeroizing::new([0u8; 32]);
-    if getrandom::fill(key.as_mut_slice()).is_err() {
-        return Err(LoadError::CannotCreate(
-            path.to_path_buf(),
-            ErrorKind::Other,
-        ));
+    let mut tag = [0u8; 8];
+    if getrandom::fill(key.as_mut_slice()).is_err() || getrandom::fill(&mut tag).is_err() {
+        return Err(cannot(ErrorKind::Other));
     }
     let mut text = Zeroizing::new(URL_SAFE_NO_PAD.encode(key.as_slice()));
     text.push('\n');
-    file.write_all(text.as_bytes())
-        .and_then(|_| file.sync_all())
-        .map_err(|e| LoadError::CannotCreate(path.to_path_buf(), e.kind()))?;
+    let tmp = path.with_file_name(format!(".{KEY_FILE}.{}.tmp", crate::util::hex(&tag)));
+    write_new_file(&tmp, text.as_bytes()).map_err(|e| cannot(e.kind()))?;
+    let linked = std::fs::hard_link(&tmp, path);
+    let _ = std::fs::remove_file(&tmp);
+    let placed = match linked {
+        Err(e) if e.kind() != ErrorKind::AlreadyExists => {
+            // A file system without hard links: written in place
+            write_new_file(path, text.as_bytes())
+        }
+        r => r,
+    };
+    match placed {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => return Ok(None),
+        Err(e) => return Err(cannot(e.kind())),
+    }
     if let Some(dir) = path.parent() {
         sync_dir(dir);
     }
     Ok(Some(key))
 }
 
+/// A key file without a single byte: an earlier start could not write it. It holds no more key than a missing file.
+fn is_empty_file(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == 0)
+}
+
 /// Loads the master key: `XEXAM_AI_SECRET_KEY` when set (never falls back to the file then), else the key file, which
-/// is created when missing (mode 0600 on unix; the data directory 0700).
+/// is created when missing or still empty (mode 0600 on unix; the data directory 0700).
 pub fn load_master(
     env: Option<&str>,
     data_dir: &Path,
@@ -400,8 +425,18 @@ pub fn load_master(
     }
     let path = data_dir.join(KEY_FILE);
     if path.exists() {
-        let k = read_key_file(&path)?;
-        return Ok((MasterKey::from_master(&k), KeySource::File(path)));
+        match read_key_file(&path) {
+            Ok(k) => return Ok((MasterKey::from_master(&k), KeySource::File(path))),
+            Err(e) if !is_empty_file(&path) => return Err(e),
+            Err(_) => {
+                tracing::warn!(
+                    "The AI key file {} is empty (an earlier start could not write it); creating a new one",
+                    path.display()
+                );
+                std::fs::remove_file(&path)
+                    .map_err(|e| LoadError::CannotCreate(path.clone(), e.kind()))?;
+            }
+        }
     }
     create_dir_private(data_dir).map_err(|e| LoadError::CannotCreate(path.clone(), e.kind()))?;
     match create_key_file(&path)? {
@@ -593,6 +628,36 @@ mod tests {
             load_master(None, dir.path()),
             Err(LoadError::InvalidFile(_))
         ));
+    }
+
+    #[test]
+    fn an_empty_key_file_is_created_anew_and_other_broken_ones_are_kept() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(KEY_FILE);
+        std::fs::write(&path, b"").expect("write");
+        let (k, src) = load_master(None, dir.path()).expect("created");
+        assert_eq!(src, KeySource::Created(path.clone()));
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert_eq!(text.trim_end().len(), 43);
+        let (again, src) = load_master(None, dir.path()).expect("reused");
+        assert_eq!(src, KeySource::File(path.clone()));
+        assert_eq!(k.key_id(), again.key_id());
+        // no temporary file stays behind
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("dir")
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(names, [KEY_FILE]);
+        // a file with any content may be a damaged key: never replaced
+        for n in [10usize, 60] {
+            std::fs::write(&path, "x".repeat(n)).expect("write");
+            assert!(matches!(
+                load_master(None, dir.path()),
+                Err(LoadError::InvalidFile(_))
+            ));
+            assert_eq!(std::fs::read(&path).expect("read").len(), n);
+        }
     }
 
     #[test]

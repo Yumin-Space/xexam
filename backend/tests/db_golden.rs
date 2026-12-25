@@ -408,8 +408,8 @@ fn sqlite_master(path: &Path) -> Vec<Value> {
     .collect()
 }
 
-/// The type and name of every object a schema-14 database has, in `sqlite_master` rowid order (v2.0; v2.6, v3.1 and v3.7 append).
-const SCHEMA_14_OBJECTS: [(&str, &str); 64] = [
+/// The type and name of every object a schema-15 database has, in `sqlite_master` rowid order (v2.0; v2.6, v3.1, v3.7 and v3.8 append).
+const SCHEMA_15_OBJECTS: [(&str, &str); 69] = [
     ("table", "meta"),
     ("index", "sqlite_autoindex_meta_1"),
     ("table", "sqlite_sequence"),
@@ -429,7 +429,6 @@ const SCHEMA_14_OBJECTS: [(&str, &str); 64] = [
     ("index", "idx_banks_ai_job"),
     ("table", "questions"),
     ("index", "sqlite_autoindex_questions_1"),
-    ("index", "idx_questions_bank"),
     ("index", "idx_questions_layout"),
     ("table", "imports"),
     ("index", "idx_imports_bank"),
@@ -474,10 +473,16 @@ const SCHEMA_14_OBJECTS: [(&str, &str); 64] = [
     ("index", "idx_questions_bank_of"),
     ("table", "bank_figures"),
     ("index", "sqlite_autoindex_bank_figures_1"),
+    ("index", "idx_saved_sessions_open"),
+    ("index", "idx_questions_bank"),
+    ("index", "idx_user_stats_totals"),
+    ("index", "idx_activity_placeless"),
+    ("index", "idx_activity_anon"),
+    ("index", "idx_activity_fail"),
 ];
 
 #[test]
-fn schema_14_is_the_same_for_a_fresh_file_and_the_python_sample() {
+fn schema_15_is_the_same_for_a_fresh_file_and_the_python_sample() {
     // tests/baseline/fixtures/sample.db was built by the old Python implementation (schema 1). Since v2.0 (schema 11) the
     // "v1 text identical to the Python version" guarantee is given up: the v1 text is only the start of the upgrade chain, and
     // nine tables are rebuilt with foreign keys. A fresh database and the migrated Python sample must still end up with
@@ -515,7 +520,7 @@ fn schema_14_is_the_same_for_a_fresh_file_and_the_python_sample() {
         .iter()
         .map(|r| (r[0].as_str().expect("type"), r[1].as_str().expect("name")))
         .collect();
-    assert_eq!(objects, SCHEMA_14_OBJECTS);
+    assert_eq!(objects, SCHEMA_15_OBJECTS);
     let sql_of = |name: &str| -> String {
         fresh
             .iter()

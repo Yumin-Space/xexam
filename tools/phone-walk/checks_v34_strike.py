@@ -45,6 +45,7 @@ Hooks (also in README.md): `.opt-row`, `.strike-btn`, `.strike-mark`, `.is-struc
 run alone with --only 'W-V34-ST-*'. Not run in the build step; the CI shard of "quiz and answer sheet" runs it.
 """
 import json
+import os
 import re
 import time
 
@@ -900,8 +901,10 @@ def a11y_case(rc, lang, theme, size):
     if not sj:
         p.append('time-up: no saved session record to reload')
     else:
-        sj.pop('strikes', None)
-        sj.update({'limit': 1800, 'warned': True, 'timeUp': True})
+        # v3.8: under a key of its own, else the server's state of the session (sent as the page was left) would take its place
+        for k in ('strikes', 'rev', 'dirty', 'replaces', 'win'):
+            sj.pop(k, None)
+        sj.update({'limit': 1800, 'warned': True, 'timeUp': True, 'key': os.urandom(16).hex()})
         d.js("(() => { const k = Object.keys(localStorage).find((x) => /session\\.v1$/.test(x)); localStorage.setItem(k, %s); return 1 })()" % json.dumps(json.dumps(sj)))
         # The reload starts the time-up submit at once, which would leave the quiz page (and its buttons): hold its POST so the
         # page stays on the time-up overlay with the options under it (start_quiz of the next case clears the held session)

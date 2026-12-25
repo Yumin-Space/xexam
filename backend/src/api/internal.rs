@@ -75,9 +75,10 @@ pub const IDENTITY_TTL_SECS: i64 = 60;
 /// Largest body of `POST /internal/ai/introspect`, `POST /internal/ai/users` and `POST /internal/ai/heartbeat` (and what is
 /// drained of a refused request).
 pub const MAX_BODY: usize = 64 * 1024;
-/// Largest body of `POST /internal/ai/gen/create` (v1.1, the only route that gets it): a generated bank of 100 questions at
-/// the generator's maximum lengths is about 4.6 MB of JSON, a worst-case file import (questions mode) about 8.1 MB; a typical
-/// one is about 60 KB. Every other internal route keeps [`MAX_BODY`].
+/// Largest body of `POST /internal/ai/gen/create` (v1.1, the only route that gets it). A bank has up to 300 questions; what
+/// one can hold is bounded by its source (a file import reads at most 400,000 characters) plus explanations of 1,500
+/// characters in three languages, together below about 7 MB of JSON. A typical one is under 200 KB. The log and activity
+/// routes have their own limits, every other internal route keeps [`MAX_BODY`].
 pub const MAX_GEN_BODY: usize = 10 * 1024 * 1024;
 /// A heartbeat older than this means ai-service is not connected (it reports every 25 s).
 pub const REPORT_STALE: Duration = Duration::from_secs(60);
@@ -1209,10 +1210,10 @@ fn parse_geo_result(v: &Value) -> Result<GeoResult, AppError> {
 
 /// `POST /internal/ai/geo/result` `{"results": [R, ...]}` (1 to 10) → `{"ok": true}`. `R` is
 /// `{"id", "ok": true, "place": {"country", "countryCode", "region", "city"}}` or `{"id", "ok": false, "code"}`. The whole
-/// batch is refused (400) on the first bad entry; an unknown or forgotten id is ignored. A place is written only where the
-/// record still has none and the address still matches (`Store::geo_apply`), only while the place source is `api` and the
-/// eye is open; a result of before a "clear records" changes nothing. The answer of a backfill lookup (v1.6) fills every
-/// placeless record of its address (`Store::geo_fill_all`: all users, all log rows, any age), never overwriting a place.
+/// batch is refused (400) on the first bad entry; an unknown or forgotten id is ignored. A place fills every record of its
+/// address that has none (`Store::geo_fill_all`: users, devices and log rows of any age, so a sign-in whose own lookup
+/// failed gets the place of a later one), never overwriting a place, and only while the place source is `api` and the eye is
+/// open; a result of before a "clear records" changes nothing.
 async fn geo_result(
     st: &AppState,
     data: &serde_json::Map<String, Value>,
@@ -1239,19 +1240,7 @@ async fn geo_result(
         let store = st.0.store.clone();
         super::blocking(move || {
             for c in &done {
-                if c.backfill {
-                    store.geo_fill_all(&c.ip, &c.place)?;
-                } else {
-                    store.geo_apply(&c.ip, &c.place, c.since, &c.signin_users, &c.active_users)?;
-                    // v3.1: the device records of the same sign-ins and requests
-                    store.geo_apply_devices(
-                        &c.ip,
-                        &c.place,
-                        c.since,
-                        &c.signin_devices,
-                        &c.active_devices,
-                    )?;
-                }
+                store.geo_fill_all(&c.ip, &c.place)?;
             }
             Ok(())
         })
@@ -1378,8 +1367,9 @@ fn parse_push_result(v: &Value) -> Result<crate::database::store::PushJobResult,
 
 /// `POST /internal/ai/push/result` `{"results": [R, ...]}` (1 to 20) → `{"ok": true}`. `R` is `{"id", "tries", "outcome",
 /// "status", "retryAfter"}`. The whole batch is refused (400) on the first bad entry; a result for a row that is not leased
-/// with that try number is ignored (late or duplicate). When every result of a call of two or more is `auth`, one
-/// `system.pushAuth` record per push-service host is written, at most once an hour per host.
+/// with that try number is ignored (late or duplicate). When every result of a call of two or more is `auth`, or (v3.8) the
+/// push service refused one subscription twice in a row, one `system.pushAuth` record per push-service host is written, at most
+/// once an hour per host.
 async fn push_result(
     st: &AppState,
     data: &serde_json::Map<String, Value>,
@@ -1409,15 +1399,18 @@ async fn push_result(
             .collect::<Result<Vec<_>, _>>()
     })
     .await?;
-    if all_auth {
-        let hosts: BTreeSet<String> = effects.into_iter().filter_map(|e| e.host).collect();
-        for host in hosts {
-            if st.0.push.auth_note_allowed(&host, now) {
-                st.0.activity.record(crate::activity::Entry::system(
-                    "system.pushAuth",
-                    Some(json!({ "host": host })),
-                ));
-            }
+    // A single refusal may be one dead subscription; a server with one device never has two results in a call
+    let hosts: BTreeSet<String> = effects
+        .into_iter()
+        .filter(|e| all_auth || e.auth_again)
+        .filter_map(|e| e.host)
+        .collect();
+    for host in hosts {
+        if st.0.push.auth_note_allowed(&host, now) {
+            st.0.activity.record(crate::activity::Entry::system(
+                "system.pushAuth",
+                Some(json!({ "host": host })),
+            ));
         }
     }
     Ok(json!({ "ok": true }))

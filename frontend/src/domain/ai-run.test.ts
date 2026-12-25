@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { asAskError, createRunner, type RunSpec } from './ai-run.ts';
-import { entryView, type AskError, type CallBlock, type SavedPayload, type StreamEvent } from './ai-study.ts';
+import { entryView as viewAt, type AskError, type CallBlock, type Entry, type SavedPayload, type StreamEvent } from './ai-study.ts';
 
 /** Manual timers: `fire()` runs the oldest pending one */
-function fakeEnv(over: { maxEntries?: number; maxPollFailures?: number; blocked?: () => CallBlock | null } = {}) {
+function fakeEnv(over: { maxEntries?: number; maxPollFailures?: number; blocked?: () => CallBlock | null; now?: () => number } = {}) {
   const timers = new Map<number, () => void>();
   let next = 1;
   const changes: string[] = [];
@@ -31,6 +31,7 @@ function fakeEnv(over: { maxEntries?: number; maxPollFailures?: number; blocked?
 
 const tick = (): Promise<void> => new Promise((r) => setImmediate(r));
 const EN = 'en' as const;
+const entryView = (e: Entry, lang: 'en') => viewAt(e, lang, 0);
 const nothing: SavedPayload = { chatId: null, latest: null, lastGood: null };
 const ans = (o: Record<string, unknown> = {}) => ({
   messageId: 1, status: 'done' as const, error: null, truncated: false, content: 'saved', lang: EN, createdAt: 1, finishedAt: 2, sample: null, ...o,
@@ -49,6 +50,7 @@ function spec(o: Partial<RunSpec> & { events?: StreamEvent[]; saved?: SavedPaylo
       for (const ev of o.events ?? []) on(ev);
     }),
     stopChat: o.stopChat ?? (async (id) => { calls.push('stop:' + id); }),
+    ...(o.mayBeFree ? { mayBeFree: true } : {}),
   };
 }
 const ev = (event: string, data: unknown = {}): StreamEvent => ({ event, data });
@@ -546,6 +548,186 @@ describe('call caps (blocked)', () => {
     assert.deepEqual(asAskError({ status: 429, code: 'ai.callLimit', quota: block }), { status: 429, code: 'ai.callLimit', quota: block });
     assert.deepEqual(asAskError({ status: 429, code: 'ai.callLimit', quota: { cap: 'week', limit: 1, retryAt: 2 } }), { status: 429, code: 'ai.callLimit' });
     assert.deepEqual(asAskError({ status: 429, code: 'ai.other', quota: block }), { status: 429, code: 'ai.other' });
+  });
+});
+
+describe('call caps and answers of the shared store', () => {
+  const block: CallBlock = { cap: 'hour', limit: 20, retryAt: 9000 };
+  it('an ask that may be free goes out once while blocked: the server serves it or refuses it', async () => {
+    const r = createRunner(fakeEnv({ blocked: () => block }).env);
+    const s = spec({ events: STARTED, mayBeFree: true });
+    await r.open('k', s);
+    assert.deepEqual(s.calls, ['saved', 'ask']);
+    assert.equal(entryView(r.entry('k')!, EN).text, 'Hi');
+  });
+  it('"stop it and write this one" still stops nothing while blocked', async () => {
+    const r = createRunner(fakeEnv({ blocked: () => block }).env);
+    const s = spec({ events: STARTED, mayBeFree: true });
+    await r.stopAndAsk('k', s, 12);
+    assert.deepEqual(s.calls, []);
+  });
+});
+
+describe('a lost connection (v3.8)', () => {
+  /** A stream that breaks after its first text; the saved route fails until `back` */
+  async function lost(o: { shown?: boolean } = {}) {
+    const f = fakeEnv({ maxPollFailures: 2 });
+    const r = createRunner(f.env);
+    const st: { answer: SavedPayload | 'offline'; asks: number; reads: number } = { answer: o.shown ? { chatId: 7, latest: ans({ messageId: 1, content: 'old' }), lastGood: null } : nothing, asks: 0, reads: 0 };
+    const s: RunSpec = {
+      loadSaved: async () => { st.reads += 1; if (st.answer === 'offline') throw { status: 0, code: null }; return st.answer; },
+      ask: async (_sig, on) => {
+        st.asks += 1;
+        if (st.asks > 1) { for (const e of STARTED) on(e); return; }
+        on(ev('start', { chatId: 7, assistantMessageId: 5, lang: 'en' }));
+        on(ev('delta', { text: 'half' }));
+        st.answer = 'offline';
+        throw new TypeError('network');
+      },
+      stopChat: async () => {},
+    };
+    await r.open('k', s);
+    if (o.shown) await r.regenerate('k', s);
+    await f.fire();
+    await f.fire();
+    assert.equal(f.timers.size, 0, 'polling gave up');
+    assert.equal(r.entry('k')!.failure?.status, 0);
+    assert.equal(st.asks, 1);
+    st.reads = 0;
+    return { f, r, s, st };
+  }
+  const FULL: SavedPayload = { chatId: 7, latest: ans({ messageId: 5, content: 'full' }), lastGood: null };
+  const RUNNING: SavedPayload = { chatId: 7, latest: ans({ messageId: 5, status: 'streaming', content: 'more', finishedAt: null }), lastGood: null };
+
+  for (const how of ['open', 'peek', 'regenerate'] as const) {
+    it(`${how} after polling gave up reads the finished answer and asks nothing`, async () => {
+      const { r, s, st } = await lost();
+      st.answer = FULL;
+      await r[how]('k', s);
+      assert.deepEqual([st.reads, st.asks], [1, 1]);
+      assert.deepEqual([entryView(r.entry('k')!, EN).phase, entryView(r.entry('k')!, EN).text], ['done', 'full']);
+    });
+    it(`${how}: an answer that is still being written is followed again, and a new loop survives failures again`, async () => {
+      const { f, r, s, st } = await lost();
+      st.answer = RUNNING;
+      await r[how]('k', s);
+      assert.equal(f.timers.size, 1);
+      st.answer = 'offline';
+      await f.fire();
+      assert.equal(f.timers.size, 1, 'the first failure of the new loop');
+      st.answer = FULL;
+      await f.fire();
+      assert.deepEqual([entryView(r.entry('k')!, EN).text, st.asks], ['full', 1]);
+    });
+  }
+  it('Regenerate over an older answer: shows the one made meanwhile; asks only when none was made', async () => {
+    const a = await lost({ shown: true });
+    a.st.answer = FULL;
+    await a.r.regenerate('k', a.s);
+    assert.deepEqual([entryView(a.r.entry('k')!, EN).text, a.st.asks], ['full', 1]);
+    const b = await lost({ shown: true });
+    b.st.answer = { chatId: 7, latest: ans({ messageId: 1, content: 'old' }), lastGood: null };
+    await b.r.regenerate('k', b.s);
+    assert.deepEqual([entryView(b.r.entry('k')!, EN).text, b.st.asks], ['Hi', 2]);
+  });
+  it('still offline: the note stays, nothing is asked', async () => {
+    const { r, s, st } = await lost();
+    await r.peek('k', s);
+    await r.regenerate('k', s);
+    assert.equal(st.asks, 1);
+    assert.equal(entryView(r.entry('k')!, EN).note?.kind, 'error');
+  });
+  it('a peek leaves a busy note and a call-cap note alone', async () => {
+    for (const failure of [{ status: 409, code: 'ai.busy', running: null }, { status: 429, code: 'ai.callLimit' }]) {
+      const r = createRunner(fakeEnv().env);
+      const s = spec({ ask: async () => { throw failure; } });
+      await r.open('k', s);
+      s.calls.length = 0;
+      await r.peek('k', s);
+      assert.deepEqual(s.calls, []);
+      assert.equal(r.entry('k')?.failure?.code, failure.code);
+    }
+  });
+});
+
+describe('the same account on another device (v3.8)', () => {
+  const OLD: SavedPayload = { chatId: 2, latest: ans({ messageId: 1, content: 'old' }), lastGood: null };
+  const NEW: SavedPayload = { chatId: 2, latest: ans({ messageId: 9, content: 'new' }), lastGood: null };
+  async function shown(first: SavedPayload) {
+    let at = 5000;
+    let saved = first;
+    const f = fakeEnv({ now: () => at });
+    const r = createRunner(f.env);
+    const s = spec({ saved: () => saved, events: STARTED });
+    await r.peek('k', s);
+    s.calls.length = 0;
+    return { f, r, s, set: (p: SavedPayload) => { saved = p; }, later: () => { at += 60; } };
+  }
+  for (const how of ['open', 'peek'] as const) {
+    it(`${how}: an answer written again elsewhere replaces the old one, nothing is asked`, async () => {
+      const t = await shown(OLD);
+      t.set(NEW);
+      t.later();
+      void t.r[how]('k', t.s);
+      assert.equal(entryView(t.r.entry('k')!, EN).text, 'old', 'the old text is there at once');
+      await tick();
+      assert.equal(entryView(t.r.entry('k')!, EN).text, 'new');
+      assert.deepEqual(t.s.calls, ['saved']);
+    });
+  }
+  it('an answer that is being written elsewhere is followed; the old text stays until it has words', async () => {
+    const t = await shown(OLD);
+    t.set({ chatId: 2, latest: ans({ messageId: 9, status: 'streaming', content: '', finishedAt: null }), lastGood: OLD.latest });
+    await t.r.open('k', t.s);
+    await tick();
+    assert.equal(t.f.timers.size, 1);
+    assert.deepEqual([entryView(t.r.entry('k')!, EN).text, entryView(t.r.entry('k')!, EN).waiting], ['old', true]);
+    t.set(NEW);
+    await t.f.fire();
+    assert.equal(entryView(t.r.entry('k')!, EN).text, 'new');
+  });
+  it('the same answer changes nothing (no repaint)', async () => {
+    const t = await shown(OLD);
+    await t.r.open('k', t.s);
+    t.f.changes.length = 0;
+    await tick();
+    assert.deepEqual(t.f.changes, []);
+  });
+  it('a peek checks at most every 15 s and never asks, also when the answer is gone', async () => {
+    const t = await shown(OLD);
+    t.set(nothing);
+    await t.r.peek('k', t.s);
+    assert.deepEqual(t.s.calls, []);
+    t.later();
+    await t.r.peek('k', t.s);
+    await tick();
+    assert.deepEqual(t.s.calls, ['saved']);
+    assert.equal(entryView(t.r.entry('k')!, EN).phase, 'empty');
+  });
+  it('not asked here, asked on the phone meanwhile: a press reads that answer and asks nothing', async () => {
+    const t = await shown(nothing);
+    t.set(NEW);
+    await t.r.open('k', t.s);
+    assert.deepEqual(t.s.calls, ['saved']);
+    assert.equal(entryView(t.r.entry('k')!, EN).text, 'new');
+  });
+  it('not asked here, asked on the phone: coming back to the question shows it', async () => {
+    const t = await shown(nothing);
+    t.set(NEW);
+    t.later();
+    await t.r.peek('k', t.s);
+    await tick();
+    assert.equal(entryView(t.r.entry('k')!, EN).text, 'new');
+  });
+  it('a Regenerate pressed during the check wins', async () => {
+    const t = await shown(OLD);
+    let give: (p: SavedPayload) => void = () => {};
+    const slow: RunSpec = { ...t.s, loadSaved: () => new Promise((res) => { give = res; }) };
+    await t.r.open('k', slow);
+    await t.r.regenerate('k', t.s);
+    give(NEW);
+    await tick();
+    assert.equal(entryView(t.r.entry('k')!, EN).text, 'Hi');
   });
 });
 

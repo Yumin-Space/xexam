@@ -117,12 +117,11 @@ pub fn sweep_once(app: &AppState) -> usize {
 
 /// Compares the AI users with the main database: users that no longer exist or whose stamp differs lose their AI data
 /// (running answers are stopped and awaited first); renamed users are refreshed. `extra` ids are asked for too (their
-/// rows are returned but nothing is deleted for them). Returns the backend's answer.
-pub async fn reconcile_once(
-    app: &AppState,
-    holders: bool,
-    extra: &[i64],
-) -> Result<Vec<BackendUser>, LinkError> {
+/// rows are returned but nothing is deleted for them). The answer also holds every administrator and every user with AI+.
+///
+/// A main app that is set up always has an administrator. An answer without one comes from an empty database (a first
+/// start with a new or wrong data volume): "missing" then says nothing about the users, so nothing is removed.
+pub async fn reconcile_once(app: &AppState, extra: &[i64]) -> Result<Vec<BackendUser>, LinkError> {
     let known = app
         .0
         .store
@@ -134,7 +133,13 @@ pub async fn reconcile_once(
             ids.push(*id);
         }
     }
-    let answer = app.0.link.users(&ids, holders).await?;
+    let answer = app.0.link.users(&ids, true).await?;
+    if !known.is_empty() && !answer.iter().any(|u| u.role == "admin") {
+        if app.0.no_admin_log.allow() {
+            tracing::warn!("the main database has no administrator yet: the AI data is kept");
+        }
+        return Ok(answer);
+    }
     let by_id: HashMap<i64, &BackendUser> = answer.iter().map(|u| (u.id, u)).collect();
     let mut gone = 0usize;
     for (id, stamp, name) in &known {
@@ -209,11 +214,13 @@ pub fn spawn_all(app: &AppState) -> Vec<JoinHandle<()>> {
         }
     }));
 
-    // Jobs that were saving a bank when the service stopped: the backend is asked whether the bank exists
+    // Jobs that were saving a bank when the service stopped: the backend is asked whether the bank exists; then every
+    // minute the jobs that lost their runner
     let a = app.clone();
     tasks.push(tokio::spawn(async move {
         a.0.link.wait_for_token(a.0.shutdown.clone()).await;
         crate::gen::runner::settle_saving(&a).await;
+        crate::gen::runner::watch_leftovers(&a).await;
     }));
 
     // Retention: 60 s after start, then every hour
@@ -233,14 +240,14 @@ pub fn spawn_all(app: &AppState) -> Vec<JoinHandle<()>> {
     let a = app.clone();
     tasks.push(tokio::spawn(async move {
         loop {
-            if reconcile_once(&a, false, &[]).await.is_ok() {
+            if reconcile_once(&a, &[]).await.is_ok() {
                 break;
             }
             tokio::time::sleep(Duration::from_secs(30)).await;
         }
         loop {
             tokio::time::sleep(Duration::from_secs(600)).await;
-            let _ = reconcile_once(&a, false, &[]).await;
+            let _ = reconcile_once(&a, &[]).await;
         }
     }));
 

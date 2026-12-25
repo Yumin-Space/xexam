@@ -44,7 +44,59 @@ fn count(db: &Path, sql: &str) -> i64 {
     raw(db).query_row(sql, [], |r| r.get(0)).expect("count")
 }
 
+#[test]
+fn the_clean_up_never_counts_its_own_rows() {
+    let dir = dbc::tmp();
+    let db = dir.path().join("x.db");
+    let store = Store::open(&db).expect("store");
+    let now = auth::unix_now();
+    store
+        .activity_insert(&[
+            row("system.logPurge", now - 91 * DAY, true),
+            row("system.logPurge", now - 5 * DAY, true),
+        ])
+        .expect("insert");
+    // the old row goes, but it is no reason to write the next one
+    assert_eq!(store.activity_retention(now, 90, 100_000).expect("run"), 0);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM activity_log"), 1);
+}
+
 // ---------------------------------------------------------------- E.5: refused sign-ins
+
+#[test]
+fn refused_sign_ins_beyond_their_cap_go_oldest_first_and_accepted_ones_stay() {
+    let dir = dbc::tmp();
+    let db = dir.path().join("x.db");
+    let store = Store::open(&db).expect("store");
+    let now = auth::unix_now();
+    let mut batch = Vec::new();
+    for i in 0..8 {
+        batch.push(row("auth.signin", now - 1000 + i, false));
+        batch.push(row("auth.signin", now - 2000 + i, true));
+    }
+    store.activity_insert(&batch).expect("insert");
+    let run = || {
+        store
+            .activity_retention_with(now, 90, 100_000, 5)
+            .expect("retention")
+    };
+    assert_eq!(run(), 3);
+    let refused = "SELECT COUNT(*) FROM activity_log WHERE result = 'fail'";
+    assert_eq!(count(&db, refused), 5);
+    assert_eq!(
+        count(
+            &db,
+            "SELECT MIN(ts) FROM activity_log WHERE result = 'fail'"
+        ),
+        now - 1000 + 3,
+        "the newest ones are kept"
+    );
+    assert_eq!(
+        count(&db, "SELECT COUNT(*) FROM activity_log WHERE result = 'ok'"),
+        8
+    );
+    assert_eq!(run(), 0);
+}
 
 #[test]
 fn only_refused_sign_ins_past_ninety_days_go_and_accepted_ones_stay() {

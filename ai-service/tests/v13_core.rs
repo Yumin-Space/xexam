@@ -9,7 +9,7 @@ use xexam_ai_service::activity::{self, Event};
 use xexam_ai_service::chat::Kind;
 use xexam_ai_service::features::Feature;
 use xexam_ai_service::identity::{ClientInfo, Identity, Role};
-use xexam_ai_service::provider::UpCode;
+use xexam_ai_service::provider::{UpCode, UpError};
 use xexam_ai_service::route::{Fallback, Pick, Slot};
 use xexam_ai_service::store::conn;
 
@@ -247,15 +247,20 @@ async fn three_auth_errors_in_a_row_break_a_connection_and_a_success_resets_the_
             })
             .expect("status")
     };
-    app.note_outcome(&route, Some(UpCode::Auth));
-    app.note_outcome(&route, Some(UpCode::Auth));
+    let refused = UpError::new(UpCode::Auth, Some(401));
+    app.note_outcome(&route, Some(&refused));
+    app.note_outcome(&route, Some(&refused));
     // other errors change nothing, a success resets
-    app.note_outcome(&route, Some(UpCode::RateLimit));
+    app.note_outcome(&route, Some(&UpError::new(UpCode::RateLimit, Some(429))));
     app.note_outcome(&route, None);
-    app.note_outcome(&route, Some(UpCode::Auth));
-    app.note_outcome(&route, Some(UpCode::Auth));
+    app.note_outcome(&route, Some(&refused));
+    app.note_outcome(&route, Some(&refused));
+    // a 403 says something about one message or one model, not about the key: no strike, and no reset either
+    for _ in 0..3 {
+        app.note_outcome(&route, Some(&UpError::new(UpCode::Auth, Some(403))));
+    }
     assert_eq!(status(), "ok");
-    app.note_outcome(&route, Some(UpCode::Auth));
+    app.note_outcome(&route, Some(&refused));
     assert_eq!(status(), "broken");
     // broken: nothing resolves, one event row was queued, one report is on its way
     assert!(app.route(Slot::Chat, None).is_err());
@@ -310,6 +315,64 @@ async fn live_calls_that_end_in_auth_errors_break_the_connection() {
     assert_eq!(status, "broken");
     let (s, v) = t.post("/api/ai/send", &sam, json!({"text": "again"})).await;
     assert_eq!((s, v["code"].clone()), (403, json!("ai.disabled")));
+}
+
+/// A 403 is about one message or one model: a user who repeats it must not switch the connection off for everybody.
+#[tokio::test]
+async fn live_calls_that_end_in_403_leave_the_connection_on() {
+    let t = start().await;
+    t.relax_caps();
+    let admin = t.user("admin", true, false);
+    let sam = t.user("sam", false, true);
+    t.configure_openai(&admin, "demo-chat-small").await;
+    t.stub.force(Some((
+        403,
+        r#"{"error":{"message":"made up: not for this input","type":"permission_error"}}"#,
+    )));
+    for i in 0..4 {
+        let ev = t
+            .send_all(&sam, json!({"text": format!("q{i}")}))
+            .await
+            .expect("stream");
+        assert_eq!(terminal(&ev).1["code"], json!("ai.up.auth"), "{i}");
+    }
+    t.stub.force(None);
+    let ev = t
+        .send_all(&sam, json!({"text": "another question"}))
+        .await
+        .expect("stream");
+    assert_eq!(terminal(&ev).0, "done");
+}
+
+/// One slow or cut answer must not decide for the weeks a container runs.
+#[tokio::test]
+async fn the_memos_about_slow_and_cut_answers_are_forgotten_after_some_hours() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let t = start().await;
+    let app = &t.app.0;
+    assert_eq!(app.knobs.memo_retry_secs.load(SeqCst), 6 * 3600);
+    app.remember_no_whole("k1");
+    app.note_gen_per_call("k1", 2);
+    app.note_gen_per_call("k1", 4);
+    assert!(app.no_whole_of("k1") && !app.no_whole_of("k2"));
+    assert_eq!(
+        app.gen_per_call_cap("k1"),
+        Some(2),
+        "the smaller value stays"
+    );
+    // the time is over: the whole answer and the full number of questions are tried again
+    app.knobs.memo_retry_secs.store(0, SeqCst);
+    assert!(!app.no_whole_of("k1"));
+    assert_eq!(app.gen_per_call_cap("k1"), None);
+    // an expired value is replaced, not kept as the smaller one
+    app.note_gen_per_call("k1", 4);
+    app.knobs.memo_retry_secs.store(3600, SeqCst);
+    assert_eq!(app.gen_per_call_cap("k1"), Some(4));
+    // a new answer length forgets both
+    app.remember_no_whole("k1");
+    app.forget_token_memo();
+    assert!(!app.no_whole_of("k1"));
+    assert_eq!(app.gen_per_call_cap("k1"), None);
 }
 
 // —— who may use what ——————————————————————————————————————————————————————————————————————————————————————————————————

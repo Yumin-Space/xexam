@@ -15,11 +15,11 @@
 import '../styles/banks.css';
 import { deleteBank, deleteSheets, downloadBank, fetchBanks } from '../api/bank.ts';
 import { editCategories, moveBanks } from '../api/categories.ts';
-import { ApiError } from '../api/client.ts';
+import { ApiError, isAbortError } from '../api/client.ts';
 import { cancelImport, confirmImport, fetchImports, uploadWorkbook } from '../api/import.ts';
 import { aiSetBadge } from '../components/ai-badge.ts';
-import { genCardHost, placeholderRow, selectedGenButton } from '../components/ai-gen.ts';
 import { importCard } from '../components/ai-import.ts';
+import { cancelButton, genCardHost, openBankSetup, placeholderRow, progressBar, selectedGenButton } from '../components/ai-gen.ts';
 import { categoryPicker, pickerAllowed } from '../components/category-picker.ts';
 import { pageHead } from '../components/common.ts';
 import { iconButton } from '../components/icon-button.ts';
@@ -34,26 +34,29 @@ import { copyOutsidePrompt, outsidePrompt } from '../domain/outside-prompt.ts';
 import { retiredOnly } from '../domain/bank-status.ts';
 import { isUsed, noteTotals } from '../domain/figures.ts';
 import { cleanCategoryName, groupBanks, moveInList, validCategoryName, type BankGroup } from '../domain/categories.ts';
-import { deletionPlan, selectionCount, sheetSelKey, type SelBank } from '../domain/bank-select.ts';
+import { deletionPlan, importChoice, pickableSheets, selectionCount, sheetSelKey, type DeletionPlan, type SelBank } from '../domain/bank-select.ts';
+import { pctOf } from '../domain/ai-import.ts';
 import { sheetWarnings, warningTotal, type RowWarning } from '../domain/import-warnings.ts';
 import { errorText, LocalError, serverText } from '../i18n/errors.ts';
 import { t, tn, type MsgKey } from '../i18n/index.ts';
 import { applyBankDeleted, navigate, onRouteChange, onSignedIn, refreshAfterDelete, refreshBankList, refreshLibrary, render } from '../state/actions.ts';
 import { bankPageView, listedBanks, manageableBanks, mayDownloadBanks, ownerView } from '../state/bank-access.ts';
-import { applyBankList, bankById, isAdmin, S } from '../state/store.ts';
+import { applyBankList, bankById, isAdmin, onClearUserData, S } from '../state/store.ts';
 import type { BankCategory, BankSummary, CategoryEdit, ImportPlan, ImportPreview, ImportRecord, ImportTarget, SheetPlan } from '../types/api.ts';
 import { copyText } from '../utils/clipboard.ts';
 import { ask, askCheck, askPick, dialogTitleId, formDialog } from '../utils/dialog.ts';
 import { saveFile } from '../utils/download.ts';
 import { h, scrollToY, type Child } from '../utils/dom.ts';
 import { PHONE_MQ, TOUCH_MQ, matches } from '../utils/media.ts';
-import { toast } from '../utils/toast.ts';
+import { liftToastAbove, toast } from '../utils/toast.ts';
 
 /** Upload limit of the backend (config::MAX_UPLOAD); checked here too so a wrong, huge file is not sent at all */
 const MAX_MB = 80;
 const MAX_BYTES = MAX_MB * 1024 * 1024;
 /** How many imports the history shows */
 const HISTORY_SHOWN = 8;
+/** Two columns (styles/banks.css .bk-grid) */
+const WIDE_MQ = '(min-width: 1000px)';
 const XLSX_ACCEPT = '.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 /** Fold / unfold, "new bank" (a plus), "update a bank" (two turning arrows) */
@@ -92,6 +95,10 @@ interface Done {
 let mode: 'new' | 'update' = 'new';
 let updateId: number | null = null;
 let busy: Busy = null;
+/** v3.8: the Excel file being sent (busy = 'upload') */
+let up: { file: string; pct: number; abort: () => void } | null = null;
+/** Shows `up` in the form that is on the page now, without a redraw */
+let paintUpload: () => void = () => {};
 let deletingId: number | null = null;
 /** v1.6: the bank whose file is being prepared / downloaded (every Download button is disabled meanwhile) */
 let downloadingId: number | null = null;
@@ -134,8 +141,8 @@ onRouteChange((from, to) => {
   if (to.name === 'banks' && from.name !== 'banks') importsWanted = true;
   if (from.name === 'banks' && to.name !== 'banks') {
     if (pending && busy !== 'confirm') {
+      void cancelImport(pending.pv.token).catch(() => {});
       pending = null;
-      void cancelImport().catch(() => {});
     }
     importError = null;
     listError = null;
@@ -152,10 +159,28 @@ onSignedIn(() => {
   listError = null;
 });
 
+// Signed out: an upload stops, and nothing of this user stays on the page
+onClearUserData(() => {
+  const running = up;
+  up = null;
+  running?.abort();
+  if (busy === 'upload') busy = null;
+  pending = null;
+  done = null;
+  importError = null;
+  listError = null;
+  imports = null;
+  importsWanted = true;
+  sel.clear();
+});
+
 // A phone turned sideways or a window resized across the phone breakpoint: draw the buttons in the other form
 if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
   window.matchMedia(PHONE_MQ).addEventListener('change', () => {
     if (onBanksPage() && phone !== matches(PHONE_MQ)) render();
+  });
+  window.matchMedia(WIDE_MQ).addEventListener('change', () => {
+    if (onBanksPage()) render();
   });
 }
 
@@ -164,8 +189,9 @@ const draggingFiles = (e: DragEvent): boolean => Array.from(e.dataTransfer?.type
 document.addEventListener('dragover', (e) => {
   if (S.route.name !== 'banks' || !draggingFiles(e)) return;
   e.preventDefault();
-  const inZone = e.target instanceof Element && e.target.closest('.bk-drop') !== null && busy === null && pending === null;
-  if (e.dataTransfer) e.dataTransfer.dropEffect = inZone ? 'copy' : 'none';
+  // Each drop zone says itself whether it takes a file now (the Excel panel, the AI import card)
+  const zone = e.target instanceof Element ? e.target.closest<HTMLElement>('.bk-drop') : null;
+  if (e.dataTransfer) e.dataTransfer.dropEffect = zone?.dataset['drop'] === '1' ? 'copy' : 'none';
 });
 document.addEventListener('drop', (e) => {
   if (S.route.name === 'banks' && draggingFiles(e)) e.preventDefault();
@@ -179,6 +205,8 @@ const onBanksPage = (): boolean => S.route.name === 'banks';
 
 /** The banks this page manages: every bank for an administrator, a bank manager's own banks */
 const managed = (): BankSummary[] => manageableBanks(S.banks);
+/** The banks an Excel file can update: AI banks are not among them */
+const updatable = (): BankSummary[] => managed().filter((b) => !b.ai);
 /** v1.6: the banks the page lists (an administrator or a user who may download: every bank they can see; a manager: their own) */
 const listed = (): BankSummary[] => listedBanks(S.user, S.banks);
 /** v1.6: whether the page offers management (import, select, update, delete) for this bank */
@@ -219,17 +247,12 @@ function nameOf(target: ImportTarget): string {
 /** Keeps the import target valid when banks come and go. A vanished update target never silently becomes another bank. */
 function normalizeTarget(): void {
   // A bank that is gone, or that this user may no longer manage (it was given to someone else), is no longer a target
-  if (updateId != null && !managedById(updateId)) {
-    updateId = null;
-    if (mode === 'update') mode = 'new';
-  }
-  if (!managed().length) mode = 'new';
-  if (updateId == null) updateId = managed()[0]?.id ?? null;
+  ({ mode, updateId } = importChoice(updatable(), mode, updateId));
 }
 
 function currentTarget(): ImportTarget | null {
   if (mode === 'new') return 'new';
-  return updateId != null && managedById(updateId) ? updateId : null;
+  return updatable().some((b) => b.id === updateId) ? updateId : null;
 }
 
 /** Height of what is pinned at the top right now (`--top-h`, spec 2.12 e): the top bar while it shows, else 0 */
@@ -371,14 +394,25 @@ async function uploadFile(file: File | undefined): Promise<void> {
   // ("update that bank instead"), the form replaces the preview, so the panel top is shown as before.
   if (document.getElementById('bk-drop-t')) after = null;
   busy = 'upload';
+  const ctrl = new AbortController();
+  const mine = { file: file.name, pct: 0, abort: () => ctrl.abort() };
+  up = mine;
+  after = { ...after, focus: 'bk-upstop' };
   render();
   let pv: ImportPreview | null = null;
+  let stopped = false;
   try {
-    pv = await uploadWorkbook(file, target);
-    if (!pv || typeof pv.token !== 'string' || !pv.token) throw new ApiError('unexpected');
+    pv = await uploadWorkbook(file, target, (loaded, total) => {
+      const pct = pctOf(loaded, total);
+      if (pct === mine.pct) return;
+      mine.pct = pct;
+      paintUpload();
+    }, ctrl.signal);
   } catch (e) {
-    pv = null;
-    importError = e;
+    // Signed out meanwhile: nothing here belongs to the next user
+    if (up !== mine) return;
+    stopped = isAbortError(e);
+    importError = stopped ? null : e;
     // 404 = the target bank was deleted elsewhere; 403 = it is not this user's to update (or the permission was taken away):
     // bring the list (and the target choice) up to date
     if (e instanceof ApiError && (e.status === 404 || e.status === 403)) {
@@ -387,10 +421,12 @@ async function uploadFile(file: File | undefined): Promise<void> {
       }, () => {});
     }
   }
+  up = null;
   busy = null;
   if (!onBanksPage()) {
-    // The user left while the file was being checked: do not leave a preview pending on the server.
-    if (pv) void cancelImport().catch(() => {});
+    // The user left meanwhile: do not leave a preview pending on the server, and say what became of the file
+    if (pv) void cancelImport(pv.token).catch(() => {});
+    if (!stopped) toast(pv ? t('banks.up.left', { file: file.name }) : errorText(importError, 'banks.err.uploadFailed'), 9000);
     importError = null;
     return;
   }
@@ -399,7 +435,7 @@ async function uploadFile(file: File | undefined): Promise<void> {
     openLists.clear();
     after = { scroll: 'bk-import', focus: 'bk-import-h' };
   } else {
-    after = { scroll: 'bk-import' };
+    after = stopped ? { focus: 'bk-choose' } : { scroll: 'bk-import' };
   }
   render();
 }
@@ -445,7 +481,7 @@ async function confirmPending(): Promise<void> {
       name: bank?.name ?? name,
       file: pv.filename,
       plan: d.result,
-      total: bank?.total ?? (id != null ? d.bank.questions.filter((q) => q.bank === id).length : d.result.usable),
+      total: bank?.total ?? d.result.usable,
       category: null,
       catFallback: false,
     };
@@ -470,7 +506,7 @@ async function confirmPending(): Promise<void> {
       busy = null;
       if (!onBanksPage()) {
         pending = null;
-        void cancelImport().catch(() => {});
+        void cancelImport(pv.token).catch(() => {});
         toast(t('banks.catpick.goneCancelled'), 9000);
         return;
       }
@@ -507,11 +543,11 @@ async function confirmPending(): Promise<void> {
   render();
 }
 
-async function dropPending(): Promise<boolean> {
+async function dropPending(p: Pending): Promise<boolean> {
   busy = 'cancel';
   render();
   try {
-    await cancelImport();
+    await cancelImport(p.pv.token);
   } catch {
     /* fine if it already expired */
   }
@@ -525,7 +561,7 @@ async function dropPending(): Promise<boolean> {
 
 async function cancelPending(): Promise<void> {
   if (!pending || busy) return;
-  if (!(await dropPending())) return;
+  if (!(await dropPending(pending))) return;
   after = { focus: 'bk-choose' };
   render();
 }
@@ -534,7 +570,7 @@ async function cancelPending(): Promise<void> {
 async function retargetPending(id: number): Promise<void> {
   const p = pending;
   if (!p || busy) return;
-  if (!(await dropPending())) return;
+  if (!(await dropPending(p))) return;
   mode = 'update';
   updateId = id;
   await uploadFile(p.file);
@@ -557,16 +593,11 @@ function chooseUpdate(b: BankSummary): void {
   render();
 }
 
-/**
- * Asks before deleting a bank. Its `studied` / `records` counts change with every submitted exam and every record deletion,
- * but the bank list in the store is only re-read after imports and bank deletions: fetch the current numbers first, so the
- * dialog states the right counts and offers "also delete this bank's study records" exactly when there is something to delete.
- * Returns null when the user cancels or the bank cannot be checked (the error is then shown above the list).
- */
-async function askDelete(card: BankSummary): Promise<{ b: BankSummary; withRecords: boolean } | null> {
-  let b: BankSummary | undefined;
+/** The banks with their current counts, for a delete question; null when they cannot be read (the error shows above the list) or the page was left */
+async function banksForDelete(): Promise<BankSummary[] | null> {
   try {
-    b = manageableBanks(await fetchBanks()).find((x) => x.id === card.id);
+    const banks = manageableBanks(await fetchBanks());
+    return onBanksPage() ? banks : null;
   } catch (e) {
     if (!onBanksPage()) return null;
     listError = e;
@@ -574,19 +605,33 @@ async function askDelete(card: BankSummary): Promise<{ b: BankSummary; withRecor
     render();
     return null;
   }
-  if (!onBanksPage()) return null;
+}
+
+/** What should be deleted was deleted elsewhere (for example in another tab): say so and show the real list */
+async function deleteTargetGone(e: LocalError): Promise<void> {
+  listError = e;
+  try {
+    await refreshLibrary();
+  } catch {
+    /* keep what we have */
+  }
+  if (!onBanksPage()) return;
+  after = { focus: 'bk-list-h' };
+  render();
+}
+
+/**
+ * Asks before deleting a bank. Its `studied` / `records` counts change with every submitted exam and every record deletion,
+ * but the bank list in the store is only re-read after imports and bank deletions: fetch the current numbers first, so the
+ * dialog states the right counts and offers "also delete this bank's study records" exactly when there is something to delete.
+ * Returns null when the user cancels or the bank cannot be checked (the error is then shown above the list).
+ */
+async function askDelete(card: BankSummary): Promise<{ b: BankSummary; withRecords: boolean } | null> {
+  const banks = await banksForDelete();
+  if (!banks) return null;
+  const b = banks.find((x) => x.id === card.id);
   if (!b) {
-    // Deleted elsewhere (for example in another tab): show the real list
-    listError = new LocalError('banks.err.bankGone', { name: card.name });
-    try {
-      await refreshLibrary();
-    } catch {
-      /* keep what we have */
-    }
-    if (onBanksPage()) {
-      after = { focus: 'bk-list-h' };
-      render();
-    }
+    await deleteTargetGone(new LocalError('banks.err.bankGone', { name: card.name }));
     return null;
   }
 
@@ -770,7 +815,7 @@ function previewView(p: Pending): Child[] {
   const same = !nothing && !pv.added && !pv.updated && !pv.removed && !pv.restored;
   const working = busy !== null;
   // "Update that bank instead" is offered only for a bank this user may update
-  const twin = isNew ? managed().find((b) => sameFileName(b.filename, pv.filename)) : undefined;
+  const twin = isNew ? updatable().find((b) => sameFileName(b.filename, pv.filename)) : undefined;
   const target = typeof p.target === 'number' ? bankById(p.target) : undefined;
   const otherFile = target && target.filename && !sameFileName(target.filename, pv.filename) ? target : undefined;
 
@@ -822,7 +867,7 @@ function previewView(p: Pending): Child[] {
         pv.removed_stats ? tn('banks.retire.stats', pv.removed_stats) : null)),
       pv.removed_samples?.length ? [
         h('p', { class: 'dim' }, t('banks.retire.samples')),
-        h('ul', null, pv.removed_samples.map((s) => h('li', { lang: 'ja' }, t('banks.retire.sample', { text: s })))),
+        h('ul', null, pv.removed_samples.map((s) => h('li', { lang: 'en' }, s))),
       ] : null,
       h('p', { class: 'dim' }, t('banks.retire.onlyAdd'))) : null,
     same ? h('p', { class: 'bk-hint bk-same' }, t('banks.preview.same', { name })) : null,
@@ -833,7 +878,7 @@ function previewView(p: Pending): Child[] {
       h('button', { class: 'btn primary', type: 'button', disabled: nothing || same || working, onclick: () => void confirmPending() }, confirmLabel),
       h('button', { class: 'btn', type: 'button', disabled: working, onclick: () => void cancelPending() }, t('banks.preview.cancel'))),
     pv.sheets.length ? [
-      h('h3', { class: 'bk-sub' }, t('banks.preview.sheets')),
+      h('h3', { class: 'bk-plan-h' }, t('banks.preview.sheets')),
       h('ul', { class: 'bk-rows' }, pv.sheets.map(sheetPlanRow)),
     ] : null,
   ];
@@ -862,24 +907,48 @@ function doneBox(d: Done): HTMLElement {
         : d.category ? t('banks.done.category', { name: d.category }) : null) : null)),
     d.plan.figures && mayDownloadBanks(S.user) ? h('p', null, t('banks.done.figuresWord')) : null,
     h('div', { class: 'acts' },
-      h('button', { class: 'btn primary', type: 'button', onclick: () => navigate({ name: 'study' }) }, t('banks.done.start'))));
+      h('button', { class: 'btn primary', type: 'button', onclick: () => {
+        // The bank just imported is ticked there (v3.8); a bank that is not in the list yet only opens the page
+        if (d.bankId == null || !openBankSetup(d.bankId)) navigate({ name: 'study' });
+      } }, t('banks.done.start'))));
+}
+
+/**
+ * v3.8: the file row while a file is sent and checked: the share sent, then "reading and checking", a bar and the stop button.
+ * It follows `up` in place, so the button can be pressed at any moment.
+ */
+function uploadRow(): HTMLElement {
+  const text = h('p', { class: 'bk-status', id: 'bk-drop-t' });
+  const bar = progressBar(0, t('banks.up.progress'));
+  // A live region of its own: it tells the two phases, not every percent
+  const phase = h('span', { class: 'sr-only', role: 'status' });
+  paintUpload = () => {
+    if (!up) return;
+    const sent = up.pct >= 100;
+    text.textContent = sent ? t('banks.drop.busy') : t('banks.up.sending', { file: up.file, pct: up.pct });
+    bar.set(sent ? null : up.pct);
+    const now = sent ? t('banks.drop.busy') : t('banks.up.phase', { file: up.file });
+    if (phase.textContent !== now) phase.textContent = now;
+  };
+  paintUpload();
+  return h('div', { class: 'bk-droprow bk-uprow', role: 'group', 'aria-label': t('banks.drop.label') },
+    text, bar.el, phase,
+    cancelButton(t('banks.up.stop'), () => up?.abort(), 'bk-upstop'));
 }
 
 /** The upload form: the target pills (for the heading row), the bank picker under them, the hint line and the file row */
 function uploadForm(): { choice: HTMLElement; pick: HTMLElement | null; hint: HTMLElement; row: HTMLElement } {
-  const targets = managed().filter((b) => !b.ai);
+  const targets = updatable();
   const hasBanks = targets.length > 0;
   const locked = busy !== null;
   const statusText = (): string => {
-    if (busy === 'upload') return t('banks.drop.busy');
     if (mode === 'new') return t('banks.drop.titleNew');
     return t('banks.drop.titleUpdate', { name: updateId != null ? nameOf(updateId) : '' });
   };
 
   // Switching the target only updates these nodes (no re-render, so keyboard focus stays on the pill / select).
-  // While idle the status names the target for screen readers (it also describes the file button); while a file is
-  // checked it is shown and reports the progress.
-  const status = h('span', { class: busy === 'upload' ? 'bk-status' : 'sr-only', id: 'bk-drop-t', role: 'status' }, statusText());
+  // The status names the target for screen readers (it also describes the file button).
+  const status = h('span', { class: 'sr-only', id: 'bk-drop-t', role: 'status' }, statusText());
   const select = h('select', {
     id: 'bk-target', disabled: locked || !hasBanks,
     onchange: () => {
@@ -923,6 +992,8 @@ function uploadForm(): { choice: HTMLElement; pick: HTMLElement | null; hint: HT
   const hint = h('p', { class: 'bk-hint' }, t('banks.import.hint'), t('banks.join2', { a: '', b: '' }),
     h('button', { class: 'linkbtn', type: 'button', onclick: openGuide }, t('banks.import.formatLink')));
 
+  if (up) return { choice, pick, hint, row: uploadRow() };
+
   const input = h('input', {
     type: 'file', accept: XLSX_ACCEPT, hidden: true, id: 'bk-file',
     onchange: () => {
@@ -936,7 +1007,7 @@ function uploadForm(): { choice: HTMLElement; pick: HTMLElement | null; hint: HT
       class: 'btn bk-choose', id: 'bk-choose', type: 'button', disabled: locked, 'aria-describedby': 'bk-drop-t bk-drop-note',
       onclick: () => input.click(),
     }, t('banks.drop.choose')),
-    busy === 'upload' ? null : h('span', { class: 'bk-or' }, t('banks.drop.or')),
+    h('span', { class: 'bk-or' }, t('banks.drop.or')),
     status,
     h('span', { class: 'bk-note', id: 'bk-drop-note' }, t('banks.drop.note', { mb: MAX_MB })),
     input);
@@ -951,7 +1022,7 @@ function importPanel(): HTMLElement {
 
   const f = uploadForm();
   // The whole panel accepts a dropped file (.bk-drop also tells the page-wide handler that a drop is welcome here)
-  const sec = h('section', { ...attrs, class: 'panel bk-import bk-drop' + (busy === 'upload' ? ' busy' : '') },
+  const sec = h('section', { ...attrs, class: 'panel bk-import bk-drop', 'data-drop': busy === null ? '1' : '0' },
     h('div', { class: 'bk-head' }, h('h2', { id: 'bk-import-h', tabindex: '-1' }, t('banks.import.title')), f.choice),
     f.pick,
     importError ? h('div', { class: 'err', role: 'alert' }, h('p', null, errorText(importError, 'banks.err.uploadFailed'))) : null,
@@ -1056,7 +1127,8 @@ function selBox(label: string, on: () => void): { wrap: HTMLElement; box: HTMLIn
 }
 
 /** Bank list parts of the selection, from the page's own list */
-const selBanks = (): SelBank[] => managed().map((b) => ({ id: b.id, ai: b.ai != null, sheets: b.sheets.map((x) => x.name) }));
+const selBanks = (banks: readonly BankSummary[] = managed()): SelBank[] =>
+  banks.map((b) => ({ id: b.id, ai: b.ai != null, sheets: pickableSheets(b.sheets) }));
 
 function syncBoxes(): void {
   for (const fn of boxSync) fn();
@@ -1077,18 +1149,19 @@ function bankCard(b: BankSummary): HTMLElement {
   const counts = t('home.pick.bankSub', { questions: tn('common.questions', b.total), sheets: tn('common.sheets', usable) });
 
   // BL-3: the bank box is tri-state over its sheets; an AI bank has its one sheet only as part of the bank
+  const names = pickableSheets(b.sheets);
   const bankBox = selBox(t('banks.sel.bankBox', { name: b.name }), () => {
-    for (const x of b.sheets) {
-      if (bankBox.box.checked) sel.set(sheetSelKey(b.id, x.name), { bank: b.id, sheet: x.name });
-      else sel.delete(sheetSelKey(b.id, x.name));
+    for (const sheet of names) {
+      if (bankBox.box.checked) sel.set(sheetSelKey(b.id, sheet), { bank: b.id, sheet });
+      else sel.delete(sheetSelKey(b.id, sheet));
     }
     syncBoxes();
   });
   const sheetBoxes: Array<{ name: string; box: HTMLInputElement }> = [];
   const sync = (): void => {
-    const n = b.sheets.filter((x) => sel.has(sheetSelKey(b.id, x.name))).length;
-    bankBox.box.checked = b.sheets.length > 0 && n === b.sheets.length;
-    bankBox.box.indeterminate = n > 0 && n < b.sheets.length;
+    const n = names.filter((x) => sel.has(sheetSelKey(b.id, x))).length;
+    bankBox.box.checked = names.length > 0 && n === names.length;
+    bankBox.box.indeterminate = n > 0 && n < names.length;
     for (const x of sheetBoxes) x.box.checked = sel.has(sheetSelKey(b.id, x.name));
   };
 
@@ -1161,59 +1234,93 @@ function bankCard(b: BankSummary): HTMLElement {
   return card;
 }
 
-/** The toolbar of the checked sheets (BL-3): the count, AI 生成题, 删除所选 and a clear button; greyed while nothing is checked */
+/**
+ * The toolbar of the checked sheets (BL-3): the count, AI 生成题, 删除所选 and a clear button. Above the list it is always there
+ * (greyed while nothing is checked), so the list never jumps when the first box is ticked. On a phone (v3.8) it is under the
+ * list and shows only while something is checked, pinned to the bottom of the screen.
+ */
 function drawBar(): void {
   if (!barHost) return;
   const n = selectionCount(sel.keys(), selBanks());
-  // always drawn (greyed while nothing is ticked) so the list never jumps when the first box is ticked
-  barHost.hidden = false;
+  barHost.classList.toggle('on', n > 0);
+  if (phone) liftToastAbove(n > 0 ? barHost : null);
   // A-OWNER-30: the button reads the whole selection, so ticking only AI banks greys it with the reason (AI sheets are never sent)
   const scope = [...sel.values()];
+  const clear = h('button', { class: 'btn quiet bk-selclear', type: 'button', disabled: n === 0, onclick: () => { sel.clear(); syncBoxes(); } }, t('banks.sel.clear'));
   barHost.replaceChildren(
     h('span', { class: 'bk-selcount', role: 'status' }, tn('banks.sel.count', n)),
+    phone ? clear : '',
     h('div', { class: 'bk-selacts' },
       selectedGenButton(scope),
       // v3.1: administrators move the banks of the checked sheets into a category
       isAdmin() && S.categories.length > 0 ? h('button', {
-        class: 'btn ghost bk-selmove', id: 'bk-movecat', type: 'button', disabled: busy !== null || n === 0, onclick: () => void moveSelectedBanks(),
-      }, t('banks.cat.move')) : null,
+        class: 'btn ghost bk-selmove', id: 'bk-movecat', type: 'button', disabled: busy !== null || n === 0, 'aria-label': t('banks.cat.move'), onclick: () => void moveSelectedBanks(),
+      }, t(phone ? 'banks.cat.moveOne' : 'banks.cat.move')) : null,
       h('button', {
         class: 'btn danger bk-seldel', type: 'button', disabled: busy !== null || n === 0, 'aria-label': t('banks.sel.delete'), onclick: () => void removeSelected(),
       }, t('banks.sel.deleteShort')),
-      h('button', { class: 'btn quiet', type: 'button', disabled: n === 0, onclick: () => { sel.clear(); syncBoxes(); } }, t('banks.sel.clear'))));
+      phone ? null : clear));
+}
+
+/**
+ * Asks before deleting what is checked, with the banks as they are now: what goes whole, what loses single sheets, and whose
+ * study records the box means. Null when cancelled or when nothing of it is left.
+ */
+async function askRemoveSelected(): Promise<{ plan: DeletionPlan; withRecords: boolean } | null> {
+  const banks = await banksForDelete();
+  if (!banks) return null;
+  const plan = deletionPlan(sel.keys(), selBanks(banks));
+  if (!plan.banks.length && !plan.parts.length) {
+    await deleteTargetGone(new LocalError('banks.err.selGone'));
+    return null;
+  }
+  const byId = (id: number): BankSummary | undefined => banks.find((b) => b.id === id);
+  const lines = [
+    ...plan.banks.map((id) => t('banks.sel.delBank', { name: byId(id)?.name ?? '' })),
+    ...plan.parts.map((p) => t('banks.sel.delSheets', { name: byId(p.id)?.name ?? '', sheets: p.sheets.join(t('common.listSep')) })),
+  ];
+  const title = t('banks.sel.delTitle');
+  const body = lines.map((l) => `• ${l}`).join('\n') + '\n' + t('banks.sel.delWarn');
+  // The server's counts are per bank (and a manager's are their own), so they say something about whole banks only
+  const own = !isAdmin();
+  const whole = plan.banks.flatMap((id) => byId(id) ?? []);
+  const studied = whole.reduce((n, b) => n + b.studied, 0);
+  if (!plan.parts.length && studied === 0 && whole.every((b) => b.records === 0)) {
+    const ok = await ask({ title, body: body + '\n' + t(own ? 'banks.sel.noHistoryOwn' : 'banks.sel.noHistory'), ok: t('common.delete'), danger: true });
+    return ok ? { plan, withRecords: false } : null;
+  }
+  const r = await askCheck({
+    title, body, ok: t('common.delete'), danger: true,
+    check: {
+      label: t(own ? 'banks.sel.delCheckOwn' : 'banks.sel.delCheck'),
+      hint: sentences(studied ? tn(own ? 'banks.sel.delStudiedOwn' : 'banks.sel.delStudied', studied) : null, t(own ? 'banks.sel.delHintOwn' : 'banks.sel.delHint')),
+    },
+  });
+  return r.ok ? { plan, withRecords: r.checked } : null;
 }
 
 /** One confirm for everything that goes (BL-3): whole banks through the bank route, partly checked banks through the sheet route */
 async function removeSelected(): Promise<void> {
   if (busy || asking) return;
-  const plan = deletionPlan(sel.keys(), selBanks());
-  if (!plan.banks.length && !plan.parts.length) return;
-  const byId = (id: number): BankSummary | undefined => managedById(id);
-  const lines = [
-    ...plan.banks.map((id) => t('banks.sel.delBank', { name: byId(id)?.name ?? '' })),
-    ...plan.parts.map((p) => t('banks.sel.delSheets', { name: byId(p.id)?.name ?? '', sheets: p.sheets.join(t('common.listSep')) })),
-  ];
   asking = true;
-  let r: Awaited<ReturnType<typeof askCheck>>;
+  let choice: Awaited<ReturnType<typeof askRemoveSelected>>;
   try {
-    r = await askCheck({
-      title: t('banks.sel.delTitle'), body: lines.map((l) => `• ${l}`).join('\n') + '\n' + t('banks.sel.delWarn'), ok: t('common.delete'), danger: true,
-      check: { label: t('banks.sel.delCheck') },
-    });
+    choice = await askRemoveSelected();
   } finally {
     asking = false;
   }
-  if (!r.ok || busy) return;
+  if (!choice || busy) return;
+  const { plan, withRecords } = choice;
   busy = 'delete';
   listError = null;
   render();
   try {
     for (const id of plan.banks) {
-      applyBankDeleted(await deleteBank(id, r.checked), id);
+      applyBankDeleted(await deleteBank(id, withRecords), id);
       if (pending && pending.target === id) pending = null;
       if (done && done.bankId === id) done = null;
     }
-    for (const p of plan.parts) applyBankDeleted(await deleteSheets(p.id, p.sheets, r.checked), p.id, p.sheets);
+    for (const p of plan.parts) applyBankDeleted(await deleteSheets(p.id, p.sheets, withRecords), p.id, p.sheets);
     // v3.5: the questions are read once, after the last delete
     await refreshAfterDelete();
     importsWanted = true;
@@ -1363,10 +1470,15 @@ function openCategoryManager(): void {
     } catch (e) {
       ok = false;
       error = t('banks.cat.failed', { reason: errorText(e) });
+      // The categories or the banks were changed on another device: with the old list every further try would fail the same way
+      if (e instanceof ApiError && (e.status === 404 || e.code === 'banks.categoryNotFound' || e.code === 'banks.categoryOrder')) {
+        await refreshBankList().then(() => { error = t('banks.cat.stale'); }, () => {});
+        if (renaming != null && !S.categories.some((c) => c.id === renaming)) renaming = null;
+      }
     }
     working = false;
     draw(focusId);
-    if (ok && onBanksPage()) render();
+    if (onBanksPage()) render();
     return ok;
   }
 
@@ -1477,6 +1589,7 @@ function openCategoryManager(): void {
           }
           void run({ op: 'rename', id: c.id, name }).then((ok) => {
             if (ok) renaming = null;
+            // (a category deleted elsewhere has no row any more: the focus goes to the name field on top)
             draw(ok ? `bkc-rename-${key}` : `bkc-edit-${key}`);
           });
         },
@@ -1608,7 +1721,7 @@ function banksPanel(): HTMLElement {
   // forget checks of banks and sheets that are gone
   for (const [k, v] of [...sel]) {
     const b = managed().find((x) => x.id === v.bank);
-    if (!b || !b.sheets.some((x) => x.name === v.sheet)) sel.delete(k);
+    if (!b || !pickableSheets(b.sheets).includes(v.sheet)) sel.delete(k);
   }
   boxSync = [];
   barHost = h('div', { class: 'bk-selbar', role: 'group', 'aria-label': t('banks.sel.group') });
@@ -1633,9 +1746,10 @@ function banksPanel(): HTMLElement {
     // A bank manager may also study banks an administrator gave them: say why those are not listed here
     !admin && !downloadOnly && !mayDownloadBanks(S.user) && list.length ? h('p', { class: 'bk-hint bk-mgr-note' }, t('banks.list.managerNote')) : null,
     listError ? h('div', { class: 'err', role: 'alert' }, h('p', null, t('banks.delete.failed', { reason: errorText(listError) }))) : null,
-    list.length && mayManage ? barHost : null,
+    list.length && mayManage && phone ? h('p', { class: 'bk-hint bk-selhint' }, t('banks.sel.phoneHint')) : null,
+    list.length && mayManage && !phone ? barHost : null,
     list.length
-      ? h('div', { class: 'bk-banks' }, cards)
+      ? [h('div', { class: 'bk-banks' }, cards), mayManage && phone ? barHost : null]
       : h('p', { class: 'empty' }, t(downloadOnly ? 'banks.dl.empty' : admin ? 'banks.list.empty' : 'banks.list.emptyManager')));
 }
 
@@ -1869,6 +1983,19 @@ function guidePanel(): HTMLElement {
 
 // ---------------------------------------------------------------- page
 
+/**
+ * v3.8, two columns: the banks at the left from the top, everything about importing at the right. An import preview needs the
+ * width for its tables, so it lies across both columns while it is open.
+ */
+function wideLayout(): Child[] {
+  return [
+    pending ? importPanel() : null,
+    h('div', { class: 'bk-grid' },
+      h('div', { class: 'bk-col' }, banksPanel()),
+      h('div', { class: 'bk-col' }, pending ? null : importPanel(), importCard(), historyPanel(), guidePanel())),
+  ];
+}
+
 export function renderBanks(): HTMLElement {
   phone = matches(PHONE_MQ);
   normalizeTarget();
@@ -1878,9 +2005,10 @@ export function renderBanks(): HTMLElement {
     pageHead(t('banks.title')),
     bankPageView(S.user) === 'download'
       ? h('div', { class: 'bk-grid bk-grid-one' }, h('div', { class: 'bk-col' }, banksPanel()))
-      : h('div', { class: 'bk-grid' },
-        h('div', { class: 'bk-col' }, importPanel(), importCard(), banksPanel()),
-        h('div', { class: 'bk-col' }, historyPanel(), guidePanel())));
+      : matches(WIDE_MQ) ? wideLayout()
+        : h('div', { class: 'bk-grid' },
+          h('div', { class: 'bk-col' }, importPanel(), importCard(), banksPanel()),
+          h('div', { class: 'bk-col' }, historyPanel(), guidePanel())));
   applyAfter();
   return el;
 }

@@ -1,5 +1,5 @@
 // The checked banks and sheets of Bank management (v1.1, BL-3): what a deletion of the selection means. Pure: no DOM.
-// A bank whose every sheet is checked goes whole (the bank route); a partly checked bank loses only its checked sheets (the
+// A bank whose every listed sheet is checked goes whole (the bank route); a partly checked bank loses only its checked sheets (the
 // sheet route, which the server refuses for AI banks and for "all sheets"); an AI bank has only its one sheet, so it can only
 // go whole.
 
@@ -7,8 +7,29 @@ export interface SelBank {
   id: number;
   /** An AI bank: its one sheet is only part of the bank */
   ai: boolean;
-  /** Every sheet name of the bank (retired-only sheets included) */
+  /** The sheets that can be ticked (pickableSheets) */
   sheets: readonly string[];
+}
+
+/**
+ * The sheets of a bank that its card lists and that can be ticked: those with usable questions. A sheet that is retired as a
+ * whole is not shown, so it must not decide whether "everything" is ticked. A bank with nothing usable keeps all its names, so
+ * it can still be selected and deleted.
+ */
+export function pickableSheets(sheets: ReadonlyArray<{ name: string; usable: number }>): string[] {
+  const shown = sheets.filter((s) => s.usable > 0);
+  return (shown.length > 0 ? shown : sheets).map((s) => s.name);
+}
+
+export type ImportMode = 'new' | 'update';
+
+/**
+ * Keeps the choice of the Excel import valid when banks come and go. `banks` are the ones an Excel file can update (no AI banks).
+ * A vanished target never silently becomes another bank: the choice goes back to "new bank".
+ */
+export function importChoice(banks: ReadonlyArray<{ id: number }>, mode: ImportMode, updateId: number | null): { mode: ImportMode; updateId: number | null } {
+  const lost = updateId != null && !banks.some((b) => b.id === updateId);
+  return { mode: lost || banks.length === 0 ? 'new' : mode, updateId: (lost ? null : updateId) ?? banks[0]?.id ?? null };
 }
 
 /** The key of one checked sheet */

@@ -64,7 +64,7 @@ let actsSig = '';
 
 const specOf = (a: SummaryOpenArgs) => summarySpec(deps!.transport, a.rec, () => deps!.uiLang());
 const keyOf = (a: SummaryOpenArgs): string => summaryKey(a.rec.id, atDigits(a.rec.at));
-const viewOf = (): EntryView => entryView((runner && runner.entry(curKey)) || emptyEntry(), replyLang(deps ? deps.uiLang() : 'en'));
+const viewOf = (): EntryView => entryView((runner && runner.entry(curKey)) || emptyEntry(), replyLang(deps ? deps.uiLang() : 'en'), Math.floor(Date.now() / 1000));
 
 export function installAiSummary(d: StudyUiDeps): void {
   deps = d;
@@ -79,6 +79,10 @@ export function installAiSummary(d: StudyUiDeps): void {
   // The cap ended or changed (timer, status read): the note and the Regenerate slot follow without a reload
   onCallBlockChange(() => { if (cur) schedulePaint(); });
   window.addEventListener('hashchange', () => closeAiSummary(false));
+  // Back from another tab, app or device, or online again: the summary may have been written meanwhile (never an ask)
+  const check = (): void => { if (cur && !document.hidden) void runner?.peek(curKey, specOf(cur)); };
+  document.addEventListener('visibilitychange', check);
+  window.addEventListener('online', check);
   onClearUserData(clearAiSummaryData);
 }
 
@@ -167,7 +171,7 @@ function build(): void {
     if (backdropCloses(downOnDialog, e.target === d)) closeAiSummary(true);
     downOnDialog = false;
   });
-  // Closed from outside (closeDialogs() on an auth problem): the same cleanup
+  // Closed from outside (closeAllDialogs() on an auth problem): the same cleanup
   d.addEventListener('close', () => {
     if (dlg === d) closeAiSummary(false);
   });
@@ -268,13 +272,22 @@ function paint(): void {
   ui.noteRow.hidden = note === '';
 
   const text = refusal && v.note?.kind === 'error' ? noteText(v.note, deps, null) : v.text;
-  if (text !== lastText) {
+  if (text.trim() === '' && (v.phase === 'loading' || v.phase === 'requesting' || v.phase === 'streaming')) {
+    // Nothing to read yet (a reasoning model may think for a while): say what is going on in the window itself
+    const line = stateText(v);
+    if (lastText !== null || ui.body.textContent !== line) ui.body.replaceChildren(h('p', { class: 'aip-pending' }, miniIcon('refresh', 'aip-ami'), line));
+    lastText = null;
+  } else if (text !== lastText) {
     lastText = text;
     const scroller = ui.body;
     const atBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 24;
     fillMarkdown(scroller, text);
     if (v.phase === 'streaming' && atBottom) scroller.scrollTop = scroller.scrollHeight;
   }
+  // A new answer is on its way and the old one is still on screen: dimmed, with a line that says so
+  ui.body.classList.toggle('aip-wait', v.waiting === true);
+  if (v.waiting) ui.body.setAttribute('data-wait', t('aiplus.panel.regenerating'));
+  else ui.body.removeAttribute('data-wait');
   if (refusal) ui.body.setAttribute('role', 'alert');
   else ui.body.setAttribute('role', 'region');
 
@@ -302,7 +315,7 @@ function paint(): void {
       // While the cap blocks calls: aria-disabled (never `disabled`), described by the visible cap callout. A tap re-checks the
       // block first (an administrator may have raised the limits): still blocked, the callout is the answer (a toast would sit
       // behind the modal) and the live region says it; free again, the action runs once.
-      const go = (): void => { const a = now(); if (a) void r.regenerate(key, specOf(a)); };
+      const go = (): void => { const a = now(); if (!a) return; if (ui.body) ui.body.scrollTop = 0; void r.regenerate(key, specOf(a)); };
       const b = headAction('refresh', t('aiplus.regenerate'), () => {
         if (!callBlock()) { go(); return; }
         void recheckCallBlock().then((still) => {

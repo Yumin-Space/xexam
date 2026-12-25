@@ -10,48 +10,100 @@ import { installAiPanel, reanchorAiPanel } from './components/ai-panel.ts';
 import { installAiSummary } from './components/ai-summary.ts';
 import type { StudyUiDeps } from './components/ai-study-ui.ts';
 import './components/ai-import.ts';
-import { brand } from './components/common.ts';
+import { brand, pageHead } from './components/common.ts';
 import { pushGateView } from './components/push-gate.ts';
 import { githubLine } from './components/github-line.ts';
 import { afterShellRender, installShellHandlers, refreshThemeButton, resetTopH, shell } from './components/shell.ts';
 import { installTooltips } from './components/tooltip.ts';
-import { t, uiLang } from './i18n/index.ts';
+import { localeTag, onUiTexts, setUiLang, t, uiLang, uiTextsReady, uiTextsShown } from './i18n/index.ts';
 import { errorText, setAdminForTexts, studyErrorText } from './i18n/errors.ts';
 import { readFeatures } from './domain/ai-features.ts';
 import { renderAbout } from './pages/about.ts';
 import { renderAiChat, renderAiNoAccess, renderAiUnavailable } from './pages/ai.ts';
-import { renderAiSettings } from './pages/ai-settings.ts';
 import { renderNewPassword, renderSetName, renderSignIn } from './pages/auth.ts';
 import { renderBanks } from './pages/banks.ts';
 import { renderDashboard } from './pages/dashboard.ts';
 import { renderForbidden } from './pages/forbidden.ts';
-import { renderLogs } from './pages/logs.ts';
 import { installQuizKeys, renderQuiz } from './pages/quiz.ts';
 import { renderProfile } from './pages/profile.ts';
 import { renderRecords } from './pages/records.ts';
 import { renderResult } from './pages/result.ts';
 import { renderSettings } from './pages/settings.ts';
 import { renderStudy } from './pages/study.ts';
-import { renderUsers } from './pages/users.ts';
 import { installAppNav, noteBackState } from './state/app-back.ts';
 import { onSwipeRelease, setViewerSource, swipeHoldsRender, swipeRouteHook } from './components/edge-swipe.ts';
-import { activeViewer } from './pages/ai-settings/viewer.ts';
+import { holdReload, installAppUpdate } from './state/app-update.ts';
+import { assessView } from './state/dash-assess.ts';
+import { currentUpload } from './state/ai-gen.ts';
 import { initAppMode } from './utils/app-mode.ts';
 import { boot, isRetryingStart, leaveQuiz, navigate, onRouteChange, refreshAi, retryStartup, setRenderer } from './state/actions.ts';
-import { aiStatus, onCallBlockChange } from './state/ai.ts';
-import { captureInstallPrompt, gateIsShown, noteGateShown, pushGateNow, pushGatePending, registerServiceWorker } from './state/push.ts';
+import { aiStatus, aiStatusMissed, installAiRecheck, onCallBlockChange } from './state/ai.ts';
+import { captureInstallPrompt, gateIsShown, notePushDrawn, pushGateNow, pushGatePending, registerServiceWorker } from './state/push.ts';
 import { closeAllDialogs } from './utils/dialog.ts';
 import { installAiGen } from './state/ai-gen.ts';
 import { applySettings, watchSystemTheme } from './state/preferences.ts';
 import { S, canOpenBanks, isAdmin } from './state/store.ts';
 import { h, keepFocus, must } from './utils/dom.ts';
+import { lazyPart, type LazyPart } from './utils/lazy-part.ts';
 import { BAR_MQ, matches } from './utils/media.ts';
+import { installPointerHold } from './utils/pointer-hold.ts';
+import { toast } from './utils/toast.ts';
 
 // v2.6 preview: the blackboard (hand-written font) mode saved in this browser, before the first paint
 applyHandMode();
 
 function solo(...kids: Array<HTMLElement | null>): HTMLElement {
   return h('div', { class: 'solo' }, h('div', { class: 'solo-brand' }, brand()), kids);
+}
+
+/** The two buttons under "could not be loaded": try again, and load the whole page again */
+function againButtons(again: () => void, busy = false): HTMLElement {
+  return h('div', { class: 'acts' },
+    h('button', { class: 'btn primary', type: 'button', id: 'part-again', disabled: busy, 'aria-busy': busy ? 'true' : null, onclick: again }, t(busy ? 'app.fatal.retrying' : 'app.fatal.retry')),
+    h('button', { class: 'btn', type: 'button', onclick: () => window.location.reload() }, t('app.reload')));
+}
+
+// v3.8: the pages only administrators open are files of their own, fetched when they are opened for the first time (and ahead of
+// time for administrators, see draw())
+type AdminRoute = 'users' | 'logs' | 'aiSettings';
+const adminPart = (name: AdminRoute, load: () => Promise<() => HTMLElement>): LazyPart<() => HTMLElement> =>
+  lazyPart(load, () => { if (S.route.name === name) render(); });
+const adminParts: Record<AdminRoute, LazyPart<() => HTMLElement>> = {
+  users: adminPart('users', () => import('./pages/users.ts').then((m) => m.renderUsers)),
+  logs: adminPart('logs', () => import('./pages/logs.ts').then((m) => m.renderLogs)),
+  aiSettings: adminPart('aiSettings', () => import('./pages/ai-settings.ts').then((m) => {
+    // the edge swipe finds the open viewer of a user's chats
+    setViewerSource(m.activeViewer);
+    return m.renderAiSettings;
+  })),
+};
+// A failure stays on the page; opening the page again tries again
+onRouteChange((from, to) => { if (from.name !== to.name && to.name in adminParts) adminParts[to.name as AdminRoute].forget(); });
+
+function adminPage(name: AdminRoute, title: string): HTMLElement {
+  const part = adminParts[name];
+  const draw = part.get();
+  if (draw) return draw();
+  return h('div', { class: 'page' }, pageHead(title), part.failed()
+    ? h('div', { class: 'err', role: 'alert' }, h('p', null, t('app.part.failed')), againButtons(() => {
+      part.retry();
+      render();
+    }))
+    : h('p', { class: 'dim', role: 'status' }, t('common.loading')));
+}
+
+/** Once, a moment after the first page of an administrator: their pages open without a wait then */
+let fetchedAhead = false;
+function fetchAdminPages(): void {
+  if (fetchedAhead || !isAdmin()) return;
+  fetchedAhead = true;
+  window.setTimeout(() => {
+    const go = (): void => {
+      if (isAdmin()) for (const p of Object.values(adminParts)) p.prefetch();
+    };
+    if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(go, { timeout: 5000 });
+    else go();
+  }, 1500);
 }
 
 /** The page for the current route, and its title */
@@ -66,7 +118,7 @@ function page(): { el: HTMLElement; title: string } {
     case 'users':
       // Administrators only; everyone else sees why (US-12), like the other administrator pages
       return isAdmin()
-        ? { el: renderUsers(), title: t('users.title') }
+        ? { el: adminPage('users', t('users.title')), title: t('users.title') }
         : { el: renderForbidden('forbidden.users'), title: t('forbidden.title') };
     case 'userRecords':
     case 'userRecord':
@@ -77,7 +129,7 @@ function page(): { el: HTMLElement; title: string } {
     case 'logs':
       // Administrators only (v0.7); bank managers and users see why they cannot open it
       return isAdmin()
-        ? { el: renderLogs(), title: t('logs.title') }
+        ? { el: adminPage('logs', t('logs.title')), title: t('logs.title') }
         : { el: renderForbidden('forbidden.logs'), title: t('forbidden.title') };
     case 'records':
     case 'record':
@@ -110,7 +162,7 @@ function page(): { el: HTMLElement; title: string } {
     }
     case 'aiSettings':
       return isAdmin()
-        ? { el: renderAiSettings(), title: t('ai.set.title') }
+        ? { el: adminPage('aiSettings', t('ai.set.title')), title: t('ai.set.title') }
         : { el: renderForbidden('forbidden.aiSettings'), title: t('forbidden.title') };
     case 'study':
       return { el: renderStudy(), title: t('nav.study') };
@@ -143,6 +195,11 @@ document.addEventListener('focusout', (e) => {
   if (composingIn && e.target === composingIn) compositionOver();
 }, true);
 
+/** v3.8: a background redraw waits while a button is pressed, else the click would be lost (utils/pointer-hold.ts) */
+const pointerHoldsRender = installPointerHold(() => {
+  if (renderWaiting) render();
+});
+
 /** Every render rebuilds the page; keepFocus puts the keyboard focus (and a text field's caret) back on the element with the same id. */
 function render(): void {
   if (composingIn && composingIn.isConnected && document.activeElement === composingIn) {
@@ -150,7 +207,7 @@ function render(): void {
     return;
   }
   // v3.3 (iOS app): a page held by the finger or sliding is not rebuilt under it; drawn when the hold ends
-  if (swipeHoldsRender()) {
+  if (swipeHoldsRender() || pointerHoldsRender()) {
     renderWaiting = true;
     return;
   }
@@ -207,6 +264,12 @@ function draw(): void {
     document.title = t('app.name');
     return;
   }
+  // v3.8: neither the texts of the language nor the English ones could be loaded
+  if (!uiTextsShown()) {
+    app.replaceChildren(solo(h('div', { class: 'err', role: 'alert' }, h('p', null, t('app.part.failed')), againButtons(retryTexts, retryingTexts))));
+    document.title = t('app.name');
+    return;
+  }
   // v3.1: the notification gate replaces everything (no page, no menu) until the person chose or the device is set up
   const gate = pushGateNow();
   // The gate came up over a page (the administrator turned "require" on meanwhile): open dialogs and the menu go too
@@ -214,7 +277,7 @@ function draw(): void {
     closeAllDialogs();
     S.navOpen = false;
   }
-  noteGateShown(gate !== 'none');
+  notePushDrawn();
   if (gate === 'none' && pushGatePending()) {
     // The device is still being checked: nothing of the app shows meanwhile (it would flash before the gate)
     resetTopH();
@@ -240,7 +303,33 @@ function draw(): void {
   afterShellRender();
   reanchorAiPanel();
   document.title = `${p.title} - ${t('app.name')}`;
+  fetchAdminPages();
 }
+
+let retryingTexts = false;
+function retryTexts(): void {
+  if (retryingTexts) return;
+  retryingTexts = true;
+  render();
+  void uiTextsReady().then(() => {
+    retryingTexts = false;
+    render();
+  });
+}
+
+// v3.8: the texts of a language arrive after setUiLang(): the page is drawn again in it. At the start the loading line and the
+// sign-in pages are complete without them (i18n/texts.ts `isStartKey`), so nothing is drawn twice there.
+onUiTexts({
+  changed: (other) => {
+    document.documentElement.lang = localeTag();
+    if (other || (S.phase === 'ready' && !S.authView)) render();
+  },
+  failed: () => {
+    document.documentElement.lang = localeTag();
+    toast(t('app.lang.failed'), 6000);
+  },
+});
+window.addEventListener('online', () => { if (S.settings.uiLang !== uiLang() || !uiTextsShown()) setUiLang(S.settings.uiLang); });
 
 applySettings(S.settings);
 watchSystemTheme(refreshThemeButton);
@@ -263,6 +352,11 @@ installAiGen();
 // block redraws the page, so the AI controls enable or disable themselves
 setAdminForTexts(() => S.user?.role === 'admin');
 onCallBlockChange(render);
+// v3.8: a failed read of the AI status is repeated by itself, so AI comes back without a page change
+// (a hidden tab does not ask; it reads the status when it comes back)
+installAiRecheck(() => { if (!document.hidden) void refreshAi(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && aiStatusMissed()) void refreshAi(); });
+window.addEventListener('online', () => { if (aiStatusMissed()) void refreshAi(true); });
 // v1.0: under BAR_MQ the practice action bar sits under the AI+ panel, above it otherwise (spec 2.6): the quiz page is
 // drawn again when the width crosses that line. Nothing else depends on the width in code (the rest is CSS).
 if (typeof window.matchMedia === 'function') {
@@ -283,7 +377,6 @@ installTooltips();
 initAppMode();
 // v3.3 (iOS app): the edge swipe and tap slides keep a copy of a list before its detail is drawn, and find the open viewer
 onRouteChange(swipeRouteHook);
-setViewerSource(activeViewer);
 onSwipeRelease(() => {
   if (!renderWaiting) return;
   renderWaiting = false;
@@ -299,6 +392,9 @@ installAppNav({
   leaveQuiz: () => leaveQuiz({ byBack: true }),
 });
 installQuizKeys();
+// v3.8: a new version on the server: a reload at a harmless moment, or a line that offers it
+holdReload(() => currentUpload() != null || assessView().run.phase === 'streaming');
+installAppUpdate(render);
 // v3.1: the install prompt is kept for the guide, and the push-only service worker is registered (secure contexts only)
 captureInstallPrompt();
 registerServiceWorker();

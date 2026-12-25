@@ -189,6 +189,13 @@ PRELUDE = r"""
   const real = Date.now.bind(Date);
   window.__skew = 0;                                  // demo only: pretend that time has passed (a script answers in a second)
   Date.now = () => real() + window.__skew;
+  const steady = performance.now.bind(performance);   // the quiz counts with the steady clock (domain/quiz-clock.ts)
+  performance.now = () => steady() + window.__skew;
+  // lets `ms` pass in an open quiz: a practice or an exam without a limit takes more than a minute at once for a sleeping computer, so
+  // the time passes in short steps, and the page looks at its clock after each one (what it does on pageshow)
+  window.__pass = ms => {
+    for (let left = ms; left > 0; left -= 50000) { window.__skew += Math.min(left, 50000); window.dispatchEvent(new Event('pageshow')); }
+  };
   window.__wait = ms => new Promise(r => setTimeout(r, ms));
   window.__qa = s => [...document.querySelectorAll(s)];
   // a box that is really on screen (not display: none, not visibility: hidden, not empty)
@@ -214,7 +221,7 @@ PRELUDE = r"""
   window.__answer = async (bad) => {
     const q = await window.__current();
     if (q.kind === 'hotspot') {
-      q.items.forEach((it, k) => window.__qa('.hs-item')[k].querySelectorAll('.sheet-chip')[bad && k === 0 ? (q.answer[k] + 1) % it.choices.length : q.answer[k]].click());
+      q.items.forEach((it, k) => window.__qa('.hs-item')[k].querySelectorAll('.chip')[bad && k === 0 ? (q.answer[k] + 1) % it.choices.length : q.answer[k]].click());
     } else {
       const keys = bad ? [q.options.find(o => !q.answer.includes(o.key)).key] : q.answer;
       keys.forEach(k => window.__qa('.opt').find(b => b.querySelector('.bubble').textContent === k).click());
@@ -235,6 +242,10 @@ PRELUDE = r"""
   };
   // Start exam / Start practice from Home in bank order (shuffle off), so every language shows the same questions
   window.__start = async (kind) => {
+    // a busy computer may not have drawn the page yet
+    const go = '.page-home .home-go-btns .btn.big' + (kind === 'practice' ? ':not(.primary)' : '.primary');
+    const until = async (ready) => { for (let i = 0; i < 100 && !ready(); i++) await window.__wait(100); };
+    await until(() => document.querySelector(go) && document.querySelector('.home-picklist input[type=checkbox]'));
     // v2.4: Home ticks nothing by default: tick every bank first (Select all, or the only bank's box)
     // v3.1.1: an exam draws from ONE bank: tick only the biggest plain bank (sum of its sheet rows' first number); practice ticks all
     const boxes = [...document.querySelectorAll('.home-picklist input[type=checkbox]')];
@@ -252,7 +263,8 @@ PRELUDE = r"""
     }
     const sh = document.querySelector('.home-shuffle input');
     if (sh && sh.checked) sh.click();
-    document.querySelector(kind === 'practice' ? '.page-home .home-go-btns .btn.big:not(.primary)' : '.page-home .home-go-btns .btn.primary.big').click();
+    await until(() => !document.querySelector(go).matches(':disabled, [aria-disabled=true]'));
+    document.querySelector(go).click();
     await window.__wait(450);
     // since v1.1 a session is saved again when the page goes away (TL-6 pagehide), so a cleared one may be back: replace it
     const over = document.querySelector('dialog[open] .btn.danger.solid');
@@ -290,7 +302,7 @@ JS_EXAM = r"""(async () => {
     const bad = /fruits/i.test(window.__en(q)) || (q.kind === 'hotspot' && /sun rises/i.test(JSON.stringify(q.items || []) + window.__en(q)));
     await window.__answer(bad);
   }
-  window.__skew = 394000;                              // the result shows about 6:34
+  window.__pass(394000);                               // the result shows about 6:34
   (q1('[data-focus="q-submit"]') || q1('[data-focus="rail-submit"]')).click(); await wait(250);
   q1('dialog[open] .btn.primary').click(); await wait(1600);
   window.scrollTo(0, 0);
@@ -310,8 +322,8 @@ JS_QUIZ = r"""(async () => {
   }
   qa('.tile')[hs].click(); await wait(120);
   const q = await window.__current();
-  qa('.hs-item')[0].querySelectorAll('.sheet-chip')[q.answer[0]].click();
-  window.__skew = 83000;
+  qa('.hs-item')[0].querySelectorAll('.chip')[q.answer[0]].click();
+  window.__pass(83000);
   await wait(1200);
   document.activeElement?.blur?.();
   window.scrollTo(0, 0);
@@ -334,7 +346,7 @@ JS_PRACTICE = r"""(async () => {
   ['A', 'B'].forEach(k => qa('.opt').find(b => b.querySelector('.bubble').textContent === k).click());
   await wait(100);
   q1('[data-focus="q-check"]').click(); await wait(500);
-  window.__skew = 71000;
+  window.__pass(71000);
   await wait(1200);
   document.activeElement?.blur?.();
   window.scrollTo(0, 0);
@@ -844,7 +856,7 @@ JS_TIMED = r"""(async (minutes) => {
   await window.__start('exam');
   for (let i = 0; i < 3; i++) { qa('.tile')[i].click(); await wait(60); if (!q1('.hs-item')) await window.__answer(i === 1); }
   qa('.tile')[3]?.click(); await wait(60);
-  window.__skew = 468000;
+  window.__pass(468000);
   await wait(1400);
   document.activeElement?.blur?.();
   window.scrollTo(0, 0);

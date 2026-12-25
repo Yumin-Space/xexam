@@ -4,12 +4,14 @@
 //   · 'loading' after sign-in and on a reload, until the first answer (so AI Chat never flashes "Not allowed");
 //   · 'unavailable' when the AI service cannot be reached (Nginx's 502, a 503, no JSON, offline), silently: the menu
 //     then has no AI Chat and nothing else changes; also while a new password must be chosen (it is not asked then);
+//     A 'ready' status survives one read that fails for a moment (a phone waking up, a proxy's 502); see refreshAiStatus;
 //   · 'ready' with the answer.
 // It is read after signing in, again at most every 60 s when the session is checked (on page changes, a tab coming back),
 // and at once after an administrator changes AI settings or someone's AI+.
 // v1.0 per-user AI request caps: `status.calls` is the server's view; `callBlock()` is what the controls follow. It is set from
 // `status.calls.blocked` and from any refusal with code `ai.callLimit` (noteCallBlock), and clears by itself at `retryAt`.
 import { fetchAiStatus } from '../api/ai.ts';
+import { ApiError, isTransient } from '../api/client.ts';
 import type { AiCallBlock, AiCalls, AiCallCounts, AiStatusJson, GenJob, GenPhase, GenSource, GenState, GenStatus, ImportFileType } from '../types/api.ts';
 import { readFeatures, sameFeatures } from '../domain/ai-features.ts';
 
@@ -20,6 +22,13 @@ export type AiStatus =
 
 /** A ready status is read again after this long (when the session is checked) */
 export const AI_STATUS_MAX_AGE_MS = 60_000;
+/** ... and an 'unavailable' one already after this long */
+export const AI_DOWN_MAX_AGE_MS = 10_000;
+/** A read that failed for a moment is repeated after this long; only when it fails again AI counts as 'unavailable' */
+export const AI_RETRY_MS = 5_000;
+/** While 'unavailable' the status is read again by itself: after 30 s, then each time after twice as long, up to 5 minutes */
+const DOWN_RETRY_MS = 30_000;
+const DOWN_RETRY_MAX_MS = 300_000;
 
 let status: AiStatus = { state: 'loading' };
 let readAt = 0;
@@ -28,6 +37,47 @@ let generation = 0;
 let inflight: Promise<boolean> | null = null;
 
 export const aiStatus = (): AiStatus => status;
+
+/** When the reads began to fail (ms); null = the last one worked */
+let missedAt: number | null = null;
+/** How often it was read again by itself since AI is 'unavailable' */
+let downRounds = 0;
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+/** Reads the status and draws the page again (installAiRecheck) */
+let recheck: (() => void) | null = null;
+
+function clearRetry(): void {
+  if (retryTimer != null) clearTimeout(retryTimer);
+  retryTimer = null;
+}
+
+/** One timer at most, counted from the newest failed read: an older one could fire right after another read, when refreshAiStatus
+ *  asks nothing, and nobody would try again */
+function armRetry(ms: number): void {
+  if (!recheck) return;
+  clearRetry();
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    if (status.state === 'unavailable') downRounds += 1;
+    recheck?.();
+  }, ms);
+  (retryTimer as { unref?: () => void }).unref?.();
+}
+
+/** The reads worked again, or they are about another person: nothing is waiting any more */
+function forgetMisses(): void {
+  missedAt = null;
+  downRounds = 0;
+  clearRetry();
+}
+
+/** Called once by main.ts: `read` reads the status (`refreshAi` of state/actions.ts) some time after a failed read */
+export function installAiRecheck(read: () => void): void {
+  recheck = read;
+}
+
+/** The last read of the status failed */
+export const aiStatusMissed = (): boolean => missedAt !== null;
 
 const statusListeners = new Set<() => void>();
 
@@ -49,6 +99,7 @@ export function resetAiStatus(): void {
   readAt = 0;
   generation += 1;
   inflight = null;
+  forgetMisses();
   lastNoteAt = 0;
   lastRecheckAt = -Infinity;
   setBlock(null);
@@ -186,6 +237,7 @@ export function jobOf(v: unknown): GenJob | null {
         return e && typeof e.id === 'number' && typeof e.name === 'string' ? [{ id: e.id, name: e.name }] : [];
       })
     : [];
+  const tooLong = Array.isArray(o.tooLong) ? o.tooLong.filter((n): n is number => typeof n === 'number') : [];
   return {
     id: o.id,
     state: o.state as GenState,
@@ -214,6 +266,13 @@ export function jobOf(v: unknown): GenJob | null {
     error: typeof o.error === 'string' && o.error ? o.error : null,
     charged: o.charged === true,
     usage: usageOf(o.usage),
+    ...(o.waiting === true ? { waiting: true } : {}),
+    ...(typeof o.stop === 'string' && o.stop ? { stop: o.stop } : {}),
+    ...(tooLong.length > 0 ? { tooLong } : {}),
+    ...(numOr(o.aiAnswers, 0) > 0 ? { aiAnswers: numOr(o.aiAnswers, 0) } : {}),
+    ...(numOr(o.unreadable, 0) > 0 ? { unreadable: numOr(o.unreadable, 0), pages: numOr(o.pages, 0) } : {}),
+    ...(typeof o.chunks === 'number' ? { chunks: o.chunks } : {}),
+    ...(typeof o.prefixTokens === 'number' ? { prefixTokens: o.prefixTokens } : {}),
   };
 }
 
@@ -365,7 +424,9 @@ export interface RefreshOptions {
 
 /**
  * Reads the status (at most every 60 s unless forced; one request at a time). Resolves true when the page must be drawn
- * again (aiNeedsRender). Never rejects: any failure is 'unavailable'.
+ * again (aiNeedsRender). Never rejects: a failure is 'unavailable'. Only a ready status is kept once when the read failed for
+ * a moment (no connection, a proxy's 502 / 503 / 504, too many requests): it is read again after AI_RETRY_MS, and further
+ * reads until then belong to the same failure.
  */
 export function refreshAiStatus(o: RefreshOptions): Promise<boolean> {
   const now = o.now ?? Date.now();
@@ -373,6 +434,7 @@ export function refreshAiStatus(o: RefreshOptions): Promise<boolean> {
     const prev = status;
     status = { state: 'unavailable' };
     readAt = now;
+    forgetMisses();
     return Promise.resolve(aiNeedsRender(prev, status));
   }
   if (inflight) {
@@ -381,7 +443,7 @@ export function refreshAiStatus(o: RefreshOptions): Promise<boolean> {
     const before = inflight;
     return before.then((a) => refreshAiStatus({ ...o, now: undefined }).then((b) => a || b));
   }
-  if (!o.force && status.state !== 'loading' && now - readAt < AI_STATUS_MAX_AGE_MS) return Promise.resolve(false);
+  if (!o.force && status.state !== 'loading' && now - readAt < (status.state === 'ready' ? AI_STATUS_MAX_AGE_MS : AI_DOWN_MAX_AGE_MS)) return Promise.resolve(false);
   const mine = generation;
   const startedAt = o.now ?? Date.now();
   const fetcher = o.fetcher ?? fetchAiStatus;
@@ -389,8 +451,21 @@ export function refreshAiStatus(o: RefreshOptions): Promise<boolean> {
     let next: AiStatus;
     try {
       next = statusOf(await fetcher());
-    } catch {
+      if (mine === generation) forgetMisses();
+    } catch (e) {
       next = { state: 'unavailable' };
+      if (mine === generation) {
+        const at = o.now ?? Date.now();
+        const passing = isTransient(e) || (e instanceof ApiError && e.kind === 'tooMany');
+        const first = missedAt === null || startedAt - missedAt < AI_RETRY_MS;
+        missedAt ??= at;
+        if (status.state === 'ready' && passing && first) {
+          readAt = at - AI_STATUS_MAX_AGE_MS + AI_RETRY_MS;
+          armRetry(AI_RETRY_MS + 100);
+          return false;
+        }
+        armRetry(Math.min(DOWN_RETRY_MS * 2 ** downRounds, DOWN_RETRY_MAX_MS));
+      }
     }
     if (mine !== generation) return false;
     const prev = status;

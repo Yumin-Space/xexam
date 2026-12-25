@@ -50,7 +50,8 @@ requests, and only after every build and test of the run passed. `main` only rel
   table goes to the job summary, the plan to the artifact `walkplan`. Every known check ID is in exactly one runner (`validate()`
   proves it before the plan is accepted); an ID that no group lists is planned as "other checks" with a default estimate and runs on
   the catch-all runner, which uses `--skip` of every other runner's IDs, so a new check is never left out.
-  `python tools/phone-walk/ci_plan.py` prints the plan (`--n 12` forces the count).
+  `python tools/phone-walk/ci_plan.py` prints the plan (`--n 12` forces the count) and, under it, the check IDs without a measured time.
+  Before the plan the job runs `test_ci_plan.py`, the self-test of the plan, the merge and the accepted skips (standard library only).
 - `phone walk · <runner>`: one job per runner of the plan, named by function. It loads the backend and ai-service x86 images from the
   build cache of the `image-build-x86` job (`XEXAM_WALK_BACKEND_IMAGE` / `XEXAM_WALK_AI_IMAGE`) and runs THREE `walk.py --full`
   processes at once, `--langs zh`, `en` and `ja`, each with its own stack (random container names, free ports), its own Vite build
@@ -58,7 +59,8 @@ requests, and only after every build and test of the run passed. `main` only rel
   its longest language, not the sum. `ci_plan.py --merge DIR_ZH DIR_EN DIR_JA --out DIR` writes the one `report.json` (a process
   without a report is a failed entry). Artifacts: `walk-<slug>` (report + screenshots, 7 days) and `walkreport-<slug>--attempt-<n>` (report only; after a re-run of failed jobs the summary reads the newest attempt of each shard); the slug is an ASCII form of the runner name that the plan makes (artifact names may not contain `/ \ : < > | * ? "`). Checks that hard-code the language zh (`HARD_ZH` in `ci_plan.py`) run in the zh process only; the en and ja processes skip them, and the merge drops any repeat.
 - `phone walk · summary` merges the reports into a table in the job summary and is the one status to look at; it expects as many
-  reports as the plan has runners. It also writes the artifact `walk-timings`: `ci_plan.py --update-from <folder with the walkreport-*
+  reports as the plan has runners. It fails when a check ID of `checks*.py` left no entry in any report (a check that is no longer
+  called must not pass unnoticed), and lists every skip with its reason. It also writes the artifact `walk-timings`: `ci_plan.py --update-from <folder with the walkreport-*
   folders> --plan plan.json --write ci-timings.json` turns the `ms` field of every entry into the new `ci-timings.json`.
 
 Refreshing the timings: when the runners finish more than a few minutes apart (see the table in the job summary of the plan job
@@ -143,8 +145,8 @@ or by creating a file named `STOP` in the output folder; both remove everything 
 folder (`<id>-<page>-<user>-<lang>-<theme>-<w>x<h>[-<state>].png`, metadata stripped). The in-page measurement code is
 `checks.js` (`window.__walk.*`, loaded after every page load). Checks find elements only through the test hooks of spec 2.12 f.
 The exit code is 1 when a P1 check failed; P2 parts (the bank-access row of W-US-1, the usage cards of W-AS-1, W-US-2, the short-page entry of W-SH-10) are reported
-but never fail the run; a check that cannot run (no safe-area emulation in this Chrome, a control that is not on the page)
-is reported as `skipped` with the reason.
+but never fail the run; a check that finds nothing to look at has
+failed too: only the skips listed in `skips.py` (with the sizes and the reason) are reported as `skipped`.
 
 | Group | Checks |
 |---|---|
@@ -204,7 +206,7 @@ insets are then reported as skipped.
 | W-BT-1 | every AI+ badge (header, menu, Profile, User management, AI settings rows, Home) has a non-empty tip; the account button has no native `title` |
 | W-FP-1 | AI settings > AI+ users: five checkboxes in two groups per row (AI hint and AI analysis are one box), each group on one row in zh / ja, or (v2.9, a font wider than the room) a tidy two-column grid, never a ragged wrap; administrators' boxes disabled; the free-mode switch on every row (v3.6) |
 | W-UC-1 | AI settings > AI usage at 360 / 390 / 412: three charts with an `aria-label`, every bar labelled, the calls / tokens switch on both bar charts (the title follows, tokens are stacked), a tip on a tapped bar and 10 px beside the line (none 90 px away), the line 3 px, labels never overlap, they fit the card |
-| W-AB-1 | one AI bank is generated (admin), practised and deleted again: the AI+题集 badge with its tip and caution line is on the question card and on the result (skipped when no AI bank can be made on the stack) |
+| W-AB-1 | one AI bank is generated (admin), practised and deleted again: the AI+题集 badge with its tip and caution line is on the question card and on the result |
 | W-AS-1v | practice and exam at 360 / 390 / 768: no finish button in the answer sheet (closed or open drawer), the top row has "已答 x/n" and a 完成考试 (green) / 完成练习 (orange) button, white text, left of the clock (44 px on touch, no overlap, inside the screen); at 1280 the rail keeps its button and the top row has neither |
 | W-FT-1 | the footer has one blank text line between its divider and its text, and one between the text and the GitHub line |
 | W-SI-1 | sign-in page: the language switch is about 16 px under the card; the GitHub line is at the screen bottom |
@@ -216,7 +218,7 @@ upload files.
 ## v1.2 checks
 
 Each group lives in its own file (`checks_v12_*.py`) and is registered at the end of `checks.py` (`GROUPS_V12_*`). The old
-one-line token check W-TK-1 is retired (its group `g_tk` stays in `checks.py` but is no longer in `GROUPS`); W-TK-2 replaces it.
+one-line token check W-TK-1 is gone; W-TK-2 replaces it.
 
 | Check | What |
 |---|---|
@@ -252,7 +254,7 @@ connection that reuses its key, the default model picked and AI+ switched on.
 
 `checks_v22.py` (group `g_v22`, registered at the end of `checks.py`; run alone with `--only 'W-V22-*'`), zh / en / ja at
 393x852, 360x740, 320x640 and 1280x800. Every case saves screenshots (`<id>-<page>-<user>-<lang>-<theme>-<w>x<h>-<state>.png`)
-into the output folder, passed or not; a check that cannot run (no AI job on the stack yet) is reported as `skipped`.
+into the output folder, passed or not. W-V22-GJ makes two AI jobs first when the stack has none.
 
 | Check | What |
 |---|---|
@@ -314,7 +316,7 @@ card check makes one assessment of `lee` through the made-up provider on first u
 | W-V26-PRF | Profile page (sam): account / username / password sections, every control >= 44 px on a phone, nothing outside the width, the login line is an e-mail, the password row opens three fields in place; Settings has no account section; the menu user row is a >= 44 px link to `#/profile` and opens it |
 | W-V26-CTR | 1280 / 1440 px: Settings, Profile, Users, AI settings and About are centred (left and right space equal within 2 px) |
 | W-V26-LOG | System log (admin): a pager shows on one of the two tabs, inside the width, controls >= 44 px on a phone, no overlap, no sideways scroll |
-| W-V26-NAME | First sign-in (page `signin`): a new user sees the new-password page with the username field above the password fields; a user who only lacks a username sees the name-only page (one field, Save, Sign out); targets >= 44 px on a phone, nothing sticks out, a 21-character name and a name with `@` show an inline error. The name-only part clears the user's name in `xexam.db`, so it runs with `--backend cargo` only and is skipped with Docker |
+| W-V26-NAME | First sign-in (page `signin`): a new user sees the new-password page with the username field above the password fields; a user who only lacks a username sees the name-only page (one field, Save, Sign out); targets >= 44 px on a phone, nothing sticks out, a 21-character name and a name with `@` show an inline error. The name-only part clears the user's name in `xexam.db` with `--backend cargo`; with Docker a script in the page changes the answer of `GET /api/auth/state` instead |
 
 `W-V25-AI` (the amber AI button and its dialog) was retired in v2.6; the AI card is checked by `W-V26-CAP`. The page list of `walk.py`
 (`--pages`) has a new entry `profile`.
@@ -360,7 +362,7 @@ knowledge`) and `Everyday life` (holding `Kitchen basics`) through `POST /api/ba
 
 Every `seed.Session` sends a stable device cookie (`xexam_did`, derived from the login) and a plain desktop User-Agent, so the many
 sign-ins of one made-up user land on one device row; `sign_in(..., device='tag')` gives a user a second device (a second browser).
-`device.py` sets `localStorage['xexam.guide.v1'] = 'dismissed'` once per browser before its first page (a script that runs on a new
+`device.py` sets `localStorage['xexam.guide.v1'] = '{"dismissed":true}'` (the form the app reads; W-V38-HOME checks that it works) once per browser before its first page (a script that runs on a new
 document, guarded by a `sessionStorage` marker), so the phone guide card never covers another check; only the W-V31-GD / IN checks
 clear the key and each puts it back. Headless Chromium cannot grant notifications, so the step 2 -> 3 move of the guide and the
 insecure / unsupported branches are covered by `frontend/src/domain/push-env.test.ts`, not by the walk (the walk runs on 127.0.0.1, a
@@ -388,7 +390,7 @@ a large screen a desktop browser, so the three platforms of the guide are all re
 
 The CI plan puts `W-V31-CAT-*` into "banks and AI import", `W-V31-GD-*` into "home dashboard", `W-V31-DV-2` into "users, logs and
 records" and `W-V31-NT-*`, `W-V31-IN-*`, `W-V31-DV-1`, `W-V31-TZ-*`, `W-V31-SW-*` into "sign-in, profile and settings"; hand estimates of 45 s per id
-and language are in `ci-timings.json` until the first CI run refreshes them (`ci_plan.py --update-from`).
+and language stood in `ci-timings.json` until a CI run had measured them (`ci_plan.py --update-from`).
 
 ## v3.3 checks (`checks_v33.py`)
 
@@ -444,7 +446,7 @@ protocol (`DOM.setFileInputFiles`) with a made-up workbook copied to `Walk categ
 | W-V34-CAT-1b | Banks (admin): upload, pick `Science`, confirm: `#bk-done` names the category, the card ends the Science group, `GET /api/banks` agrees |
 | W-V34-CAT-2 | Banks (admin): `.catpick-new` opens `dialog.catpick-dlg` (focus on the title on touch screens, `#catpick-name` on a desktop); empty name -> `banks.cat.nameBad`, `science` -> "already exists" (dialog stays), `Walk v34` -> created, chosen and `#bk-catpick` focused |
 | W-V34-CAT-3 | Banks (sam, bank manager): no picker, no `categoryId` in the confirm body, the bank is uncategorised |
-| W-V34-CAT-4 | Banks: AI import confirm dialog (made-up job via `FAKE_JS`): admin has `.gen-cfm .catpick-sel` between name box and buttons and the confirm body carries `categoryId` (844x390: `.acts` scrolls into view); sam has no picker and no `categoryId` (skipped when the stack has no AI+ for sam) |
+| W-V34-CAT-4 | Banks: AI import confirm dialog (made-up job via `FAKE_JS`): admin has `.gen-cfm .catpick-sel` between name box and buttons and the confirm body carries `categoryId` (844x390: `.acts` scrolls into view); sam has no picker and no `categoryId` |
 | W-V34-CAT-5 | Exam & practice (admin): AI generation start dialog `#gen-cat`: one source category -> preselected + same-category hint; sources in two categories -> Uncategorised + mixed hint; only uncategorised -> no hint |
 | W-V34-CAT-6 | Banks (admin): category manager `#bkc-bmove-<id>` moves `Long sample bank` to Science and back (list, page behind and focus follow); row without overlap, controls >= 44 px; 320x640 checks the row layout only |
 
@@ -478,7 +480,7 @@ real ones.
 | W-V35-GAP-1 | Admin, 360x740 / 393x852 / 844x390: >= 8 px under the head of Study records and under `.ais-svc-ok` in AI settings; >= 6 px left padding in `.pf-tz`, `.act-sel` and `#bkc-name`; `.dash-doodle` (Home's paper plane) not drawn or >= 50 px wide |
 | W-V35-QZ-1 | Quiz (riley), a practice of 51 questions opened at question 45. 393x852: the closed drawer's `.rail-body` has `content-visibility: hidden`, on opening it shows at once and `.tile.cur` is inside it. 768x1024 / 1280x800: `.meter` and `#qz-rail` have the same right edge |
 | W-V35-LAND-1 | Exam & practice (lee), 844x390: with nothing ticked (both start buttons grey) and with two banks ticked (Start exam grey) `.home-scope` shows the whole reason, on its own line above the buttons, inside the bar and the screen |
-| W-V35-ACT-1 | Banks (admin), one fixed size per language (en 393x852, ja and zh 360x740; `--widths` does not change it): the `.bk-act` buttons of every bank are on one row, inside the card, no label cut, no overlapping tap areas |
+| W-V35-ACT-1 | Banks (admin), 360x740, in English also 393x852 (fixed; `--widths` does not change them): the `.bk-act` buttons of every bank are on one row, inside the card, no label cut, no overlapping tap areas |
 | W-V35-MISS-1 | Home (riley), 393x852 / 1440x900, Most missed. The boards are made once through the API (records deleted again, the statistics stay): five open questions in the biggest bank, a very long one first; two in the bank answered last, a minute later (up to a minute of waiting); none in the third. That last bank is on the board first. Choosing another one, with nothing opened and with the very long question opened: `scrollHeight`, `scrollY`, the card's box and every other block of the page stay the same, the focus is on `#dash-bank-btn`; `#dash-bank-menu` is inside the screen and lists the three banks (phones: rows >= 44 px, and with the menu scrolled off the screen the next tap is not lost). With a mouse the detail region is at most 320 px high. A question leaves after two right answers in a row, not after one |
 | W-V35-SAVE-1 | Quiz (riley), 393x852 / 844x390 / 1280x800, exam and practice of 2 open questions, `POST /api/attempt` held back in the page: every visible finish button (`q-submit`, `q-next`, `rail-submit`) keeps its box to 0.5 px, is grey and `aria-busy`, and `.saving-l` reads `quiz.saving` / `quiz.savingShort` inside it; a tapped answer changes nothing and the toast says `common.saving`; the result page follows; the record is deleted again (the practice's two open questions stay in riley's statistics as wrong) |
 
@@ -515,3 +517,57 @@ the bank through the API, adds one user who sees only that bank, and deletes bot
 
 Not covered, to be tried on real phones: pinch on the small picture and in the viewer, the long press (save / copy), the back swipe of an iPhone in a tab.
 The local stack has no Nginx, so the 429 limit of the picture route is checked by `tests/integration/nginx_check.py`.
+
+## v3.8 checks (`checks_v38_lists.py`)
+
+The first screen of Home, and review lists as long as those of people with real question banks. One group, registered at the end of
+`checks.py` (`GROUPS_V38_LISTS`); run alone with `--only 'W-V38-HOME,W-V38-LONG'`. The group adds a user of its own (AI+ paused) and a bank of
+300 sums through the API and deletes both at its end.
+
+| Check | What |
+|---|---|
+| W-V38-HOME | Home, 393x852 (an iPhone in the browser): no phone guide (`#gd-card`), the start tile begins above 300 px |
+| W-V38-LONG | 393x852 and 1280x800, a record of 300 wrong answers and the wrong-question notebook: the list is drawn within `BUDGET_MS` (generous: it finds a list that has become many times slower); cards outside the screen are skipped by the browser (`content-visibility: auto`); a jump to card 150 from the question strip ends 12 px under the top bar; the theme button redraws the page and the card stays where it is (within 10 px), with the strip folded and open; the tip of a greyed control in that card, opened with Tab, is beside its control and inside the window |
+
+## v3.8 checks (`checks_v38_look.py`)
+
+What a person sees first of v3.8. One group, registered at the end of `checks.py` (`GROUPS_V38_LOOK`); each check belongs to the function of its page
+in `ci_plan.py`. Every case keeps its own sizes under `--full` (`cases`; `--widths` replaces them, minus the sizes a check is not made for).
+
+| Check | What |
+|---|---|
+| W-V38-RES | Result (riley), 320x640 / 360x740 / 393x852: the main button is a full line of its own, the three `.res-act` below it are one row of equal keys, each with its name inside; the review filter is one line of whole names; `.rec-fab` comes after scrolling down and its question 9 is on the screen after a tap on 9 |
+| W-V38-NEXT | Quiz (riley), a practice, 360x740 / 375x667 / 393x852 / 1366x768, four questions: before the check Check answer is the only main button, after it Next is, and Next is in the window. An option whose tags fit beside the last line of its text keeps its height to 1 px (without that room the tags go below), and no text moves; `.pverdict` stands above `.pfoot` |
+| W-V38-RAIL | Quiz (riley), 1366x700, 51 questions: the answer sheet is not higher than the window; the tile of question 1, 47 and 48 is inside `.rail-body`; the filter "open" stays chosen after the arrow key |
+| W-V38-GO | Exam & practice (lee), 360x740 / 393x852: Count, Shuffle and Time limit on one line, the bar at most 180 px plus the safe area; a tap on Time limit shows `#home-limit-min` with the cursor in it; no explanation opens while typing; nothing cut, overlapping or outside the bar in any of these states |
+| W-V38-CK | Exam & practice (lee), 393x852, light and dark: the drawn tick boxes: a dash on a bank (and category) with only some sheets ticked, a tick on a ticked sheet, an outline and no mark on an empty one |
+| W-V38-UPD | Home and AI Chat (sam), 360x740 / 393x852 / 844x390 / 1280x800: the page is told that index.html names another script: one `.upd-bar` between the top bar and the page, nothing cut, the message box of AI Chat stays on the screen, both buttons >= 44 px on phones; closed it is gone |
+| W-V38-BAR | Banks (admin), 320x640 / 360x740 / 393x852 / 844x390: no `.bk-selbar` with nothing ticked; with the last bank ticked it is whole at the bottom of the screen (one row at 844x390), every button >= 44 px and not covered, the ticked box above it; it stays at the top of the list too; Clear takes it away |
+| W-V38-TOAST | Users (admin), 360x740 / 1280x800, one device of riley signed out in the device dialog: the message is drawn above the dialog, inside the screen, on a phone clear of the buttons; after its time the toast is back in the page |
+| W-V38-TABS | AI settings (admin), 320x640 / 360x740 / 393x852 / 768x1024 / 1280x800: five tabs in one row, icon and label inside their button, nothing scrolled out of sight; up to 520 px a row that follows the default shows no greyed model field |
+| W-V38-LOG | System log (admin), 393x852 / 1280x800, more than 20 entries: page 2 stays while the menu opens and closes; Enter on a filter, Refresh, Pause and the eye leaves the focus there; a number typed into `#act-days` and its focus survive a refresh of the list (12 s) |
+
+## v3.8 checks (`checks_v38_sync.py`)
+
+One unfinished exam / practice per account. Two browsers of one user, a phone (393x852) and a computer (1280x800), each signed in by itself with a
+device cookie of its own. One group, registered at the end of `checks.py` (`GROUPS_V38`), its own function "one account, two devices" in
+`ci_plan.py`; run alone with `--only 'W-V38-SY-*'`. The user is made for the group and deleted at its end; every case starts with nothing unfinished.
+Nothing sleeps for a fixed time to let news arrive: the page is told that the network is back (`online`) until the expected thing is there; only W-V38-SY-2 waits
+for the regular check (20 s). No case takes longer than about 30 s. The layout sizes are fixed (`--widths` replaces the phone's own size).
+
+| Check | What |
+|---|---|
+| W-V38-SY-1 | What the phone started: the card on the computer's Home and on Exam & practice, its last line names the iPhone; Continue opens the same question with the same answers, the phone's open quiz is covered ("goes on on another device"); the computer never loads the page again |
+| W-V38-SY-2 | The phone finishes an exam: within 26 s the card on the computer's Home is gone by itself, one record, listed on the computer |
+| W-V38-SY-3 | The cover of the open quiz, "goes on elsewhere" (320x640, 393x852, 1280x800) and "finished" (844x390, 393x852): its words and buttons, all inside the card and the screen, buttons >= 44 px, nothing cut, the title has the focus, the quiz behind it is `inert`, its clock stands still. "Continue here" shows the newest answer and covers the other device; "See the result" opens the record |
+| W-V38-SY-4 | Discard on the computer: the phone's open quiz says so (one button), no card and no copy left on either device or the server |
+| W-V38-SY-5 | An answer given without a network arrives later: three answers of two devices together on the server and on both devices |
+| W-V38-SY-6 | Finished without a network: the result page says it is not saved, no card, the result goes out by itself, the computer says "finished", one record |
+| W-V38-SY-7 | A timed exam goes on on the phone, the time runs out on the computer (its clock is moved on, an answer waits, its question to the server is refused): the computer submits nothing and is covered, the phone keeps its time and finishes, one record |
+| W-V38-SY-8 | Two windows of one browser: covered with the words for a window, "Continue here" works in both directions, the finish in one is told in the other |
+| W-V38-SY-9 | Continue on the phone right after an answer on the computer: that answer arrives, the computer is covered, never the phone (up to 20 s) |
+| W-V38-SY-10 | Two unfinished sessions: two cards on Exam & practice (360 px, 393 px, landscape) and Home (320 px, 393 px, landscape), nothing cut or sideways; a new practice names both and ends both |
+| W-V38-SY-11 | Like 7, but nothing gets out of the computer until it has tried to save once: that save is not repeated, "Save again" leads back to Exam & practice, the phone finishes, one record |
+
+`W-V38-SY-cover-*.png` in the output folder are the covers at every size, passed or not. Not covered, to be tried on real devices: a phone that is locked or
+sleeps for long, a laptop with its lid closed, the installed app.

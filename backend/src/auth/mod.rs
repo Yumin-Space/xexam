@@ -195,7 +195,13 @@ struct GateInner {
     users: std::collections::HashMap<i64, i64>,
     /// session token hash -> when its end was claimed (so two requests that find it ended record it once)
     ending: std::collections::HashMap<String, i64>,
+    /// session token hash -> when the purge deleted it, until its browser comes back ([`SessionGates::take_purged`])
+    purged: std::collections::HashMap<String, i64>,
 }
+
+/// How long, and for how many sessions, the gates remember that the purge ended them (the longest administrator cookie: 7 days).
+const PURGED_KEEP_SECS: i64 = 7 * 86_400;
+const PURGED_MAX: usize = 1000;
 
 /// In-memory gates that keep an untouched request read-only: at most one session write per session per
 /// [`SESSION_TOUCH_SECS`], one `last_active_at` write per user per minute, one cookie re-send per session per
@@ -253,6 +259,25 @@ impl SessionGates {
         let mut g = self.lock();
         g.ending.retain(|_, t| now.saturating_sub(*t) < 120);
         g.ending.insert(token_hash.to_string(), now).is_none()
+    }
+
+    /// The purge deleted this ended session (its entry is written). Beyond [`PURGED_MAX`] nothing is remembered: that browser
+    /// just gets the plain sign-in page.
+    pub fn note_purged(&self, token_hash: &str, now: i64) {
+        let mut g = self.lock();
+        g.purged
+            .retain(|_, t| now.saturating_sub(*t) < PURGED_KEEP_SECS);
+        if g.purged.len() < PURGED_MAX {
+            g.purged.insert(token_hash.to_string(), now);
+        }
+    }
+
+    /// Whether the purge ended this session; true once, like the answer of a request that finds the ended session itself.
+    pub fn take_purged(&self, token_hash: &str, now: i64) -> bool {
+        self.lock()
+            .purged
+            .remove(token_hash)
+            .is_some_and(|t| now.saturating_sub(t) < PURGED_KEEP_SECS)
     }
 
     /// The session ended (sign-out, expiry, rotation).

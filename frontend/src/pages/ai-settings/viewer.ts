@@ -24,15 +24,16 @@ import { num, when } from './state.ts';
 import { registerBackLayer, syncBack } from '../../state/app-back.ts';
 
 /** A message that has other versions (2 or more): previous / next, "Version 2 of 3"; only this view changes */
-function versionSwitch(m: AiMessage, show: (at: number) => void): HTMLElement | null {
+function versionSwitch(m: AiMessage, show: (at: number, dir: 'back' | 'fwd') => void): HTMLElement | null {
   const v = m.versions;
   if (!v || v.length < 2) return null;
   const i = v.indexOf(m.id);
   const prev = i > 0 ? v[i - 1] : undefined;
   const next = i >= 0 && i < v.length - 1 ? v[i + 1] : undefined;
   const btn = (label: string, to: number | undefined, icon: 'back' | 'fwd'): HTMLButtonElement => {
-    const b = iconButton({ icon, label, onClick: () => to !== undefined && show(to) });
+    const b = iconButton({ icon, label, onClick: () => to !== undefined && show(to, icon) });
     b.disabled = to === undefined;
+    b.dataset.vsw = icon;
     return b;
   };
   return h('div', { class: 'ais-vsw', role: 'group', 'aria-label': t('ai.version.of', { n: i + 1, total: v.length }) },
@@ -41,7 +42,19 @@ function versionSwitch(m: AiMessage, show: (at: number) => void): HTMLElement | 
     btn(t('ai.version.next'), next, 'fwd'));
 }
 
-function viewerMessage(m: AiMessage, show: (at: number) => void, open: Map<number, boolean>): HTMLElement {
+/** The line above a message as AI Chat has it, but a question carries the user's name: "You" would be the administrator */
+function viewerWho(m: AiMessage, userName: string): HTMLElement {
+  const line = whoLine(m, 'api', jobTime);
+  const mark = m.role === 'user' ? line.querySelector<HTMLElement>('.ai-who-mark') : null;
+  if (mark) {
+    mark.textContent = userName;
+    mark.title = userName;
+    mark.classList.add('vw-who');
+  }
+  return line;
+}
+
+function viewerMessage(m: AiMessage, userName: string, show: (at: number, dir: 'back' | 'fwd') => void, open: Map<number, boolean>): HTMLElement {
   const user = m.role === 'user';
   const f = footerOf(m);
   const foot = !f ? null
@@ -51,7 +64,7 @@ function viewerMessage(m: AiMessage, show: (at: number) => void, open: Map<numbe
           : f.kind === 'noAnswer' ? t('ai.status.noAnswer', { reason: aiCodeText(f.code) })
             : t('ai.status.truncated');
   return h('li', { class: 'ai-msg ' + (user ? 'user' : 'assistant') },
-    whoLine(m, 'api', jobTime),
+    viewerWho(m, userName),
     m.connection ? h('span', { class: 'tag k ais-vconn' }, m.connection) : null,
     versionSwitch(m, show),
     user ? null : reasoningEl(m, { idBase: 'ais-rs', userOpen: open.get(m.id), onToggle: (o) => open.set(m.id, o) }),
@@ -117,6 +130,7 @@ export async function openViewer(u: AiAdminUserRow, onChanged: () => void): Prom
   // The list scroll position when a chat is opened, restored on the way back
   let listScroll = 0;
   const bodyEl = (): HTMLElement | null => d.querySelector<HTMLElement>('.vw-body');
+  const twoPanes = (): boolean => onePaneMq?.matches !== true;
   const level = (): 'list' | 'chat' => (onePaneMq?.matches === true && vtab === 'chats' && chatId != null && detail != null ? 'chat' : 'list');
 
   const loadDetail = async (): Promise<void> => {
@@ -137,16 +151,21 @@ export async function openViewer(u: AiAdminUserRow, onChanged: () => void): Prom
     }
     draw();
   };
-  // `at`: the version whose branch is shown (null = the branch the user is viewing)
-  const openChat = async (id: number, at: number | null = null): Promise<void> => {
+  /** After a chat was opened: the back button where there is one, else the row of the list (both panes are visible) */
+  const focusOpened = (id: number): void => {
+    const back = document.getElementById('vw-back');
+    (back?.getClientRects().length ? back : document.getElementById(`vw-c-${id}`))?.focus({ preventScroll: true });
+  };
+  const openChat = async (id: number): Promise<void> => {
     if (chatId == null) listScroll = bodyEl()?.scrollTop ?? 0;
     chatId = id;
     chat = null;
     chatErr = null;
     const newest = chatReads.begin();
     draw();
+    focusOpened(id);
     try {
-      const got = await adminChat(u.id, id, at ?? undefined);
+      const got = await adminChat(u.id, id);
       if (!newest()) return;
       chat = got;
     } catch (e) {
@@ -158,7 +177,38 @@ export async function openViewer(u: AiAdminUserRow, onChanged: () => void): Prom
       chatErr = e;
     }
     draw();
-    document.getElementById('vw-back')?.focus();
+    focusOpened(id);
+  };
+  /** Shows the branch through another version of message `i`. The old one stays until the answer is there, then that message
+   *  is at the same place on the screen again, so two versions can be compared */
+  const openVersion = async (at: number, i: number, dir: 'back' | 'fwd'): Promise<void> => {
+    const id = chatId;
+    if (id == null) return;
+    const li = (): HTMLElement | null => d.querySelector<HTMLElement>(`.ai-msgs > li:nth-child(${i + 1})`);
+    const top = (): number => li()?.getBoundingClientRect().top ?? 0;
+    const newest = chatReads.begin();
+    d.querySelector('.ai-msgs')?.setAttribute('aria-busy', 'true');
+    let was = 0;
+    try {
+      const got = await adminChat(u.id, id, at);
+      if (!newest()) return;
+      was = top();
+      chat = got;
+    } catch (e) {
+      if (!newest()) return;
+      if (aiDown(e)) {
+        d.close();
+        return;
+      }
+      chat = null;
+      chatErr = e;
+    }
+    draw();
+    const scroller = twoPanes() ? d.querySelector<HTMLElement>('.vw-chat') : bodyEl();
+    if (chat && scroller) scroller.scrollTop += top() - was;
+    const btn = li()?.querySelector<HTMLButtonElement>(`[data-vsw="${dir}"]:not(:disabled)`) ?? li()?.querySelector<HTMLButtonElement>('[data-vsw]:not(:disabled)');
+    if (btn) btn.focus({ preventScroll: true });
+    else focusOpened(id);
   };
   const clear = async (what: 'chat' | 'chats' | 'memories'): Promise<void> => {
     const dt = detail;
@@ -207,8 +257,24 @@ export async function openViewer(u: AiAdminUserRow, onChanged: () => void): Prom
     if (was != null) document.getElementById(`vw-c-${was}`)?.focus({ preventScroll: true });
   };
 
+  /** What the chat pane shows: a redraw of the same thing keeps its scroll position */
+  const shown = (): string => `${vtab}|${chatId ?? ''}|${chat ? 'chat' : ''}`;
+  let drawn = '';
   function draw(): void {
+    const at = (sel: string): number => d.querySelector(sel)?.scrollTop ?? 0;
+    const was = { body: at('.vw-body'), list: at('.vw-list'), chat: at('.vw-chat') };
+    const same = drawn === shown();
     drawNow();
+    drawn = shown();
+    const back = (sel: string, y: number): void => {
+      const el = d.querySelector(sel);
+      if (el && y) el.scrollTop = y;
+    };
+    back('.vw-list', was.list);
+    if (same) {
+      back('.vw-body', was.body);
+      back('.vw-chat', was.chat);
+    }
     d.dataset.vwLevel = level();
     notifyViewer();
   }
@@ -298,7 +364,7 @@ export async function openViewer(u: AiAdminUserRow, onChanged: () => void): Prom
             ? h('p', { class: 'dim', role: 'status' }, t('common.loading'))
             : h('div', null,
               chat.messages.some((m) => (m.versions?.length ?? 0) > 1) ? h('p', { class: 'ais-note ais-vnote' }, t('ai.set.viewer.branch')) : null,
-              h('ol', { class: 'ai-msgs' }, chat.messages.map((m) => viewerMessage(m, (at) => void openChat(chatId ?? 0, at), reasoningOpen))));
+              h('ol', { class: 'ai-msgs' }, chat.messages.map((m, i) => viewerMessage(m, u.username, (at, dir) => void openVersion(at, i, dir), reasoningOpen))));
       body = h('div', { class: 'vw-panes ' + (chatId == null ? 'on-list' : 'on-chat') },
         h('div', { class: 'vw-list' }, dt.chats.length ? list : h('p', { class: 'ais-note' }, t('ai.empty'))),
         h('div', { class: 'vw-chat' },
@@ -311,7 +377,8 @@ export async function openViewer(u: AiAdminUserRow, onChanged: () => void): Prom
       h('div', { class: 'seg vw-tabs', role: 'group' },
         tabBtn('chats', `${t('ai.set.user.chats')} (${num(dt.chats.length)})`),
         tabBtn('memories', `${t('ai.set.user.memories')} (${num(dt.memories.length)})`)),
-      h('div', { class: 'vw-body' }, body),
+      // From 720 px up the list and the chat scroll on their own
+      h('div', { class: 'vw-body' + (vtab === 'chats' && (dt.chats.length || dt.memories.length) ? ' vw-two' : '') }, body),
       // PHONE has no bottom row (the duplicate Close and the red buttons moved to the header)
       ...(phone ? [] : [h('div', { class: 'acts vw-acts' },
         vtab === 'chats' && chatId != null

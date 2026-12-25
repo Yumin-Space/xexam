@@ -39,16 +39,32 @@ test('v3.5: a link and code inside bold: the inside goes through inlineTokens ag
   ]);
   const about = readFileSync(new URL('../pages/about.ts', import.meta.url), 'utf8');
   assert.match(about, /case 'bold':\s*return h\('strong', null, inline\(tok\.text\)\);/);
-  // Read the way the page draws them, the entries of the real changelogs show no Markdown link or code marks
-  const shown = (line: string): string => inlineTokens(line).map((x) => (x.kind === 'bold' ? shown(x.text) : x.kind === 'code' ? '' : x.text)).join('');
+  // Read the way the page draws them, the entries of the real changelogs show no Markdown link, code, bold or emphasis marks
+  const shown = (line: string): string =>
+    inlineTokens(line).map((x) => (x.kind === 'bold' || x.kind === 'em' ? shown(x.text) : x.kind === 'code' ? '' : x.text)).join('');
   for (const f of ['docs/en/changelog.md', 'docs/ja/changelog.md', 'docs/zh-CN/changelog.md']) {
     for (const e of parseChangelog(readFileSync(new URL(f, new URL('../../../', import.meta.url)), 'utf8'))) {
       for (const b of blocks(e.lines)) {
         const lines = b.kind === 'para' ? [b.text] : b.items.flatMap((it) => [it.text, ...it.children]);
-        for (const l of lines) assert.doesNotMatch(shown(l), /\]\(|`/, `${f} v${e.version}`);
+        for (const l of lines) assert.doesNotMatch(shown(l), /\]\(|`|\*/, `${f} v${e.version}`);
       }
     }
   }
+});
+
+test('v3.8: *emphasis*, and bold with a star in its code; a star that belongs to no pair stays as it is', () => {
+  assert.deepEqual(inlineTokens('placed *in* a cell'), [
+    { kind: 'text', text: 'placed ' }, { kind: 'em', text: 'in' }, { kind: 'text', text: ' a cell' },
+  ]);
+  assert.deepEqual(inlineTokens('**b** *two words* `*.example.com`'), [
+    { kind: 'bold', text: 'b' }, { kind: 'text', text: ' ' }, { kind: 'em', text: 'two words' }, { kind: 'text', text: ' ' }, { kind: 'code', text: '*.example.com' },
+  ]);
+  for (const s of ['a * b * c', 'only one *', '* a*', '']) assert.deepEqual(inlineTokens(s), s ? [{ kind: 'text', text: s }] : [], s);
+  assert.deepEqual(inlineTokens('**restore `backup-*.db` first** then `x*`'), [
+    { kind: 'bold', text: 'restore `backup-*.db` first' }, { kind: 'text', text: ' then ' }, { kind: 'code', text: 'x*' },
+  ]);
+  const about = readFileSync(new URL('../pages/about.ts', import.meta.url), 'utf8');
+  assert.match(about, /case 'em':\s*return h\('em', null, inline\(tok\.text\)\);/);
 });
 
 test('the three changelogs have the same entries, the newest equal to CODE_VERSION in VERSION; the READMEs have none', () => {

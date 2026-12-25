@@ -183,6 +183,21 @@ fn put(c: &Connection, key: &str, value: &str, at: &str, by: Option<i64>) -> Res
     Ok(())
 }
 
+fn retention_days(c: &Connection) -> Result<i64, DbError> {
+    Ok(get(c, ACTIVITY_RETENTION_DAYS)?
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .unwrap_or(DEFAULT_RETENTION_DAYS)
+        .clamp(MIN_RETENTION_DAYS, MAX_RETENTION_DAYS))
+}
+
+/// See [`Store::activity_settings`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActivitySettings {
+    pub retention_days: i64,
+    pub user_visits: bool,
+    pub signin_info: bool,
+}
+
 impl Store {
     /// The stored value of `key`, `None` = the default applies.
     pub fn system_setting(&self, key: &str) -> Result<Option<String>, DbError> {
@@ -204,11 +219,18 @@ impl Store {
 
     /// Days the activity log is kept: the stored value clamped to 7..=3650, default 90.
     pub fn activity_retention_days(&self) -> Result<i64, DbError> {
-        let g = self.lock();
-        Ok(get(&g, ACTIVITY_RETENTION_DAYS)?
-            .and_then(|v| v.trim().parse::<i64>().ok())
-            .unwrap_or(DEFAULT_RETENTION_DAYS)
-            .clamp(MIN_RETENTION_DAYS, MAX_RETENTION_DAYS))
+        retention_days(&self.lock())
+    }
+
+    /// The three switches the activity log page shows, in one short read that does not wait for a running import.
+    pub fn activity_settings(&self) -> Result<ActivitySettings, DbError> {
+        self.read_small(|c| {
+            Ok(ActivitySettings {
+                retention_days: retention_days(c)?,
+                user_visits: flag(c, ACTIVITY_USER_VISITS)?,
+                signin_info: flag(c, SIGNIN_INFO)?,
+            })
+        })
     }
 
     /// Whether visits of plain users are logged.

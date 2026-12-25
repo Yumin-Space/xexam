@@ -8,7 +8,7 @@
 //! - `ip`, `country` and `region` and `city` are written ONLY while the sign-in info switch (`users.signin_info`, the eye) is
 //!   open (backend and AI events alike; the English log line leaves the address out too). While it is closed nothing new is
 //!   recorded, and the read side (`Store::activity_page`, the users answer) also hides what was stored earlier; opening the
-//!   eye shows it again. Closing deletes nothing: stored values of sign-in rows (which never expire) go only with the explicit
+//!   eye shows it again. Closing deletes nothing: the stored values of accepted sign-in rows (which never expire) go only with the explicit
 //!   `POST /api/users/signin-info/clear`, in both states.
 //! - Entries anyone can cause without signing in (actor `anon`, failed sign-ins) are limited to 120 rows a minute; the rest
 //!   is counted into one `system.signinFlood` row per minute. Page visits are limited to 30 writes per user per minute.
@@ -44,6 +44,8 @@ pub const VISITS_PER_MIN: u32 = 30;
 pub const ROWS_CAP: i64 = 500_000;
 /// Seconds between two retention runs.
 pub const RETENTION_EVERY_SECS: i64 = 3600;
+/// Seconds between two `system.logPurge` rows: one a day with the sum, not one for every hourly run.
+pub const PURGE_ROW_EVERY_SECS: i64 = 86_400;
 const OBJECT_MAX: usize = 200;
 const UA_MAX: usize = 256;
 const PLACE_MAX: usize = 64;
@@ -324,6 +326,9 @@ struct Shared {
     flood: Mutex<Flood>,
     visits: Mutex<HashMap<i64, (i64, u32)>>,
     last_retention: AtomicI64,
+    /// When the last `system.logPurge` row was written, and the rows deleted since then
+    last_purge_row: AtomicI64,
+    purged: AtomicI64,
     rx: Mutex<Option<mpsc::Receiver<Msg>>>,
 }
 
@@ -356,6 +361,8 @@ impl Sink {
                 flood: Mutex::new(Flood::default()),
                 visits: Mutex::new(HashMap::new()),
                 last_retention: AtomicI64::new(0),
+                last_purge_row: AtomicI64::new(0),
+                purged: AtomicI64::new(0),
                 rx: Mutex::new(Some(rx)),
             }),
         }
@@ -602,6 +609,21 @@ async fn write_batch(store: &Arc<Store>, batch: &mut Vec<ActivityRow>) {
     }
 }
 
+impl Shared {
+    /// The rows deleted since the last `system.logPurge` row, when there are any and that row is at least a day old (or none
+    /// was written since the start).
+    fn take_purged(&self, now: i64) -> Option<i64> {
+        let last = self.last_purge_row.load(Ordering::Relaxed);
+        if self.purged.load(Ordering::Relaxed) == 0
+            || now.saturating_sub(last) < PURGE_ROW_EVERY_SECS
+        {
+            return None;
+        }
+        self.last_purge_row.store(now, Ordering::Relaxed);
+        Some(self.purged.swap(0, Ordering::Relaxed))
+    }
+}
+
 /// System rows the writer adds from its own bookkeeping (dropped entries, sign-in flood), and the hourly retention.
 async fn housekeeping(
     shared: &Arc<Shared>,
@@ -638,14 +660,17 @@ async fn housekeeping(
             Ok(Ok(0)) => {}
             Ok(Ok(n)) => {
                 tracing::info!("activity log: removed {n} old rows");
-                batch.push(to_row(
-                    Entry::system("system.logPurge", Some(serde_json::json!({ "deleted": n }))),
-                    unix_now(),
-                    false,
-                ));
+                shared.purged.fetch_add(n, Ordering::Relaxed);
             }
             Ok(Err(e)) => tracing::warn!("activity log retention failed: {e}"),
             Err(_) => tracing::warn!("activity log retention failed: the task ended abnormally"),
+        }
+        if let Some(n) = shared.take_purged(now) {
+            batch.push(to_row(
+                Entry::system("system.logPurge", Some(serde_json::json!({ "deleted": n }))),
+                now,
+                false,
+            ));
         }
     }
 }
@@ -831,6 +856,26 @@ pub fn spawn_monitors(state: &AppState) -> Vec<tokio::task::JoinHandle<()>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_clean_up_is_reported_once_a_day_with_the_sum() {
+        let sink = Sink::new();
+        let hour = |h: i64| 1_781_000_000 + h * RETENTION_EVERY_SECS;
+        let deleted = |n: i64| sink.shared.purged.fetch_add(n, Ordering::Relaxed);
+        assert_eq!(sink.shared.take_purged(hour(0)), None, "nothing deleted");
+        deleted(3);
+        assert_eq!(
+            sink.shared.take_purged(hour(1)),
+            Some(3),
+            "the first one at once"
+        );
+        for h in 2..25 {
+            deleted(2);
+            assert_eq!(sink.shared.take_purged(hour(h)), None, "{h}");
+        }
+        assert_eq!(sink.shared.take_purged(hour(25)), Some(46));
+        assert_eq!(sink.shared.take_purged(hour(60)), None, "nothing since");
+    }
     use crate::database::ActivityFilter;
     use axum::http::HeaderValue;
 

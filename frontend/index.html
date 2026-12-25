@@ -19,10 +19,14 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
 <title>Xexam</title>
+<!-- The chosen theme before anything is painted (a file of its own: the Content-Security-Policy allows no inline script) -->
+<script vite-ignore src="/src/boot.js"></script>
 </head>
 <body>
-<div id="app"></div>
+<!-- Seen while the script loads: the same markup as the app's own loading page, which replaces it in place -->
+<div id="app"><div class="solo" aria-hidden="true"><div class="solo-brand"><div class="brand"><img class="logo" src="/icon.svg" alt="" width="28" height="28"><span class="brand-name">Xexam</span></div></div><div class="boot-bar"></div></div></div>
 <div id="toast" role="status" aria-live="polite"></div>
+<div id="sr-live" class="sr-only" aria-live="polite"></div>
 <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

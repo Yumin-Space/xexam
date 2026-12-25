@@ -9,6 +9,10 @@ export default defineCatalog({
     'app.fatal.title': 'Cannot reach the service',
     'app.fatal.body': 'Make sure the program (or the Docker containers) is still running, then reload this page. If you open Xexam through your own domain, your sign-in may have expired: reload the page and sign in again.',
     'app.reload': 'Reload',
+    'app.update.text': 'A new version of Xexam is ready.',
+    'app.update.close': 'Close this message',
+    'app.part.failed': 'This page could not be loaded. Check the network and try again, or reload the page.',
+    'app.lang.failed': 'The texts of this language could not be loaded. Check the network and try again.',
     'app.tooMany.title': 'Too many requests',
     'app.tooMany.body': 'Too many requests in a short time. Wait a few seconds, then reload the page.',
 
@@ -41,7 +45,6 @@ export default defineCatalog({
     'footer.version': 'Xexam v{version}',
     'footer.disclaimer': 'Xexam only provides tools to import, organize and practise questions and answers. The software itself does not provide or include any exam questions, answers or related materials. Users must make sure that the materials they import and use come from lawful sources and that they have the right to use them.',
     'footer.github': 'GitHub',
-    'footer.release': 'Xexam v{version}',
     'footer.shutdown': 'Shut down',
     'shutdown.title': 'Shut down Xexam?',
     'shutdown.body': 'This page stops working after shutdown; start the program again next time. Your study records are already saved.',
@@ -83,10 +86,10 @@ export default defineCatalog({
 
     'act.submit.ok': 'Submit',
     'act.submit.back': 'Keep answering',
+    'act.submit.goTo': 'Go to question {n}',
     'act.submit.confirmTitle': 'Submit the exam?',
     'act.submit.confirmBody': 'The score, the answers and the explanations appear only after you submit.',
     'act.submit.check': 'Check again',
-    'act.submit.saveFailed': 'The result could not be saved to your study records. Your answers are still in this browser: reload the page (sign in again if asked), then use “Continue” on the Exam & practice page and submit again.',
     'act.resume.dropped': '{n} questions are no longer in the question banks and were skipped',
     'act.resume.dropped_one': '{n} question is no longer in the question banks and was skipped',
     'act.overwrite.title': 'Discard the unfinished exam?',
@@ -101,20 +104,14 @@ export default defineCatalog({
     'nav.aiSettings': 'AI settings',
     'nav.accountLabelAi': 'Signed in as {name} ({role}), AI+ on',
     'nav.accountLabelAiOff': 'Signed in as {name} ({role}); AI+: {reason}',
-    'forbidden.ai': 'AI Chat is not available for your account right now.',
     'forbidden.aiSettings': 'Only administrators can open AI settings.',
     // v1.0 shared (F2)
-    'common.more': 'More actions',
-    'common.backTo': 'Back to {name}',
     'common.toTop': 'Back to top',
-    'common.expand': 'Expand',
     'common.collapse': 'Collapse',
-    // v1.0 dialogs (F1)
     // v1.0 shell (F3)
     'nav.aiPaused': 'AI+ feature paused · ask an administrator',
     'nav.pushOn': 'Notifications are on for this device',
     'forbidden.users': 'Only administrators can manage users.',
-    // v1.0 records (F12)
     // v1.1
     'act.submit.emptyTitle': '{n} questions are not completed',
     'act.submit.emptyTitle_one': '{n} question is not completed',
@@ -136,6 +133,10 @@ export default defineCatalog({
     'app.fatal.title': '连不上服务',
     'app.fatal.body': '请确认程序（或 Docker 容器）还在运行，然后刷新这个页面。如果你是通过域名访问的，也可能是登录已过期，刷新后重新登录即可。',
     'app.reload': '刷新页面',
+    'app.update.text': 'Xexam 有新版本了。',
+    'app.update.close': '关闭提示',
+    'app.part.failed': '这个页面没能加载出来。请检查网络后重试，或刷新页面。',
+    'app.lang.failed': '这种语言的文字没能加载出来。请检查网络后再试。',
     'app.tooMany.title': '请求太频繁',
     'app.tooMany.body': '短时间内请求太多，请等几秒再刷新页面。',
 
@@ -168,7 +169,6 @@ export default defineCatalog({
     'footer.version': 'Xexam v{version}',
     'footer.disclaimer': 'Xexam 仅提供题目与答案的导入、整理及练习功能，软件本身不提供或收录考试题目、答案及相关资料。用户应确保导入和使用的资料来源合法，并拥有相应使用权限。',
     'footer.github': 'GitHub',
-    'footer.release': 'Xexam v{version}',
     'footer.shutdown': '关闭程序',
     'shutdown.title': '关闭程序？',
     'shutdown.body': '关闭后这个页面就用不了了，下次要重新启动。学习记录已经保存好了。',
@@ -208,10 +208,10 @@ export default defineCatalog({
 
     'act.submit.ok': '交卷',
     'act.submit.back': '回去继续',
+    'act.submit.goTo': '去第 {n} 题',
     'act.submit.confirmTitle': '确认交卷？',
     'act.submit.confirmBody': '交卷后才会计分，并显示答案和解析。',
     'act.submit.check': '再检查一下',
-    'act.submit.saveFailed': '成绩没能保存到学习记录。这一场的答案还留在浏览器里：刷新页面（需要的话重新登录）后，在考试&练习页「继续作答」里再交一次卷。',
     'act.resume.dropped': '有 {n} 道题已经不在题库里，已跳过',
     'act.overwrite.title': '放弃没交卷的考试？',
     'act.overwrite.body': '有一场暂存的考试还没交卷。现在开始新的考试，会把它覆盖掉。',
@@ -225,20 +225,14 @@ export default defineCatalog({
     'nav.aiSettings': 'AI 设置',
     'nav.accountLabelAi': '已登录：{name}（{role}），已开通 AI+',
     'nav.accountLabelAiOff': '已登录：{name}（{role}）；AI+：{reason}',
-    'forbidden.ai': '你的账号现在不能使用 AI 对话。',
     'forbidden.aiSettings': '只有管理员可以打开 AI 设置。',
     // v1.0 shared (F2)
-    'common.more': '更多操作',
-    'common.backTo': '返回{name}',
     'common.toTop': '回到顶部',
-    'common.expand': '展开',
     'common.collapse': '收起',
-    // v1.0 dialogs (F1)
     // v1.0 shell (F3)
     'nav.aiPaused': 'AI+ 功能已暂停 · 请联系管理员',
     'nav.pushOn': '本设备已开启通知',
     'forbidden.users': '只有管理员可以管理用户。',
-    // v1.0 records (F12)
     // v1.1
     'act.submit.emptyTitle': '还有 {n} 道题没有完成',
     'act.submit.emptyBody': '没有完成的题不算错题，也不进错题本，会单独列在「没有完成的题」里；分数按全部题目计算，没有完成的题不得分。现在交卷吗？',
@@ -257,6 +251,10 @@ export default defineCatalog({
     'app.fatal.title': 'サービスに接続できません',
     'app.fatal.body': 'プログラム（または Docker コンテナ）が動いていることを確認してから、このページを再読み込みしてください。独自ドメイン経由で開いている場合は、ログインの有効期限が切れている可能性があります。再読み込みしてログインし直してください。',
     'app.reload': '再読み込み',
+    'app.update.text': '新しいバージョンがあります。',
+    'app.update.close': 'このお知らせを閉じる',
+    'app.part.failed': 'このページを読み込めませんでした。ネットワークを確認してもう一度試すか、ページを再読み込みしてください。',
+    'app.lang.failed': 'この言語の表示を読み込めませんでした。ネットワークを確認してから、もう一度お試しください。',
     'app.tooMany.title': 'リクエストが多すぎます',
     'app.tooMany.body': '短時間にリクエストが多すぎました。数秒待ってから、ページを再読み込みしてください。',
 
@@ -289,7 +287,6 @@ export default defineCatalog({
     'footer.version': 'Xexam v{version}',
     'footer.disclaimer': 'Xexam は問題と解答のインポート・整理・練習の機能のみを提供するもので、ソフトウェア自体は試験問題・解答および関連資料を提供・収録していません。インポートして利用する資料は、入手元が適法であり、必要な使用権限を有していることをユーザー自身で確認してください。',
     'footer.github': 'GitHub',
-    'footer.release': 'Xexam v{version}',
     'footer.shutdown': 'プログラムを終了',
     'shutdown.title': 'プログラムを終了しますか？',
     'shutdown.body': '終了するとこのページは使えなくなります。次回はプログラムを起動し直してください。学習記録は保存済みです。',
@@ -329,10 +326,10 @@ export default defineCatalog({
 
     'act.submit.ok': '提出する',
     'act.submit.back': '回答を続ける',
+    'act.submit.goTo': '第 {n} 問へ',
     'act.submit.confirmTitle': '提出しますか？',
     'act.submit.confirmBody': '提出すると採点され、正解と解説が表示されます。',
     'act.submit.check': 'もう一度確認する',
-    'act.submit.saveFailed': '結果を学習記録に保存できませんでした。回答はこのブラウザに残っています。ページを再読み込みし（必要ならログインし直して）、試験・練習ページの「続きから回答」から改めて提出してください。',
     'act.resume.dropped': '{n} 問が問題集からなくなっていたため、スキップしました',
     'act.overwrite.title': '未提出の試験を破棄しますか？',
     'act.overwrite.body': '提出していない試験が保存されています。新しい試験を始めると、それは上書きされます。',
@@ -346,20 +343,14 @@ export default defineCatalog({
     'nav.aiSettings': 'AI 設定',
     'nav.accountLabelAi': '{name}（{role}）でログイン中、AI+ 有効',
     'nav.accountLabelAiOff': '{name}（{role}）でログイン中。AI+：{reason}',
-    'forbidden.ai': 'このアカウントでは現在 AI チャットを使えません。',
     'forbidden.aiSettings': 'AI 設定を開けるのは管理者だけです。',
     // v1.0 shared (F2)
-    'common.more': 'その他の操作',
-    'common.backTo': '{name}に戻る',
     'common.toTop': 'ページの先頭へ',
-    'common.expand': '展開',
     'common.collapse': '折りたたむ',
-    // v1.0 dialogs (F1)
     // v1.0 shell (F3)
     'nav.aiPaused': 'AI+ 機能は一時停止中 · 管理者に連絡してください',
     'nav.pushOn': 'この端末で通知がオンです',
     'forbidden.users': 'ユーザーを管理できるのは管理者だけです。',
-    // v1.0 records (F12)
     // v1.1
     'act.submit.emptyTitle': 'まだ {n} 問が未回答です',
     'act.submit.emptyBody': '未回答の問題は不正解に数えず、間違いノートにも追加しません（結果の「未回答」に一覧表示されます）。得点はすべての問題を対象に計算し、未回答の問題は 0 点です。提出しますか？',

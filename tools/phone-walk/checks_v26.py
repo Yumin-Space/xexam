@@ -452,7 +452,8 @@ def tiles_case(rc, lang, theme, size):
             p.append('tile order %s, want the order %s' % (t['hrefs'], TILE_ORDER))
         if not t['hand']:
             p.append('hand mode is not on by default (html[data-hand] missing)')
-        if not t['handBtn']:
+        # on the narrowest phones the switch steps aside for an administrator's tags (fit-0 of the top bar)
+        if not t['handBtn'] and not (w <= 320 and d.js("!!document.querySelector('.topbar.fit-0')")):
             p.append('the Aa hand-mode switch is not visible in the top bar')
         if t['minH'] < 88:
             p.append('a tile is %d px high (< 88)' % t['minH'])
@@ -663,6 +664,13 @@ const vals = %s; for (const k of Object.keys(vals)) set(k, vals[k]);
 const f = document.querySelector('.auth-form'); if (f) f.requestSubmit(); return !!f;"""
 
 
+# GET /api/auth/state answers for a user who has a password but no username yet
+NO_NAME_JS = """(() => { const real = window.fetch.bind(window); window.fetch = async (u, init) => { const r = await real(u, init);
+  if (!String(u).includes('/api/auth/state')) return r;
+  const j = await r.json(); if (j.user) { j.user.needsName = true; j.user.mustChangePassword = false; }
+  return new Response(JSON.stringify(j), {status: r.status, headers: {'Content-Type': 'application/json'}}); }; })()"""
+
+
 def fill_submit(d, vals):
     d.js('(() => { %s })()' % (SET_JS % json.dumps(vals)))
     time.sleep(0.7)
@@ -704,16 +712,19 @@ def name_case(rc, lang, theme, size):
         fill_submit(d, {'auth-name': 'Newbie%d' % (stamp % 100000), 'auth-new': seed.DEMO_PASSWORD, 'auth-repeat': seed.DEMO_PASSWORD})
         until(d, "document.querySelector('.page-dash')", 8.0)
 
-        # (2) a user who only lacks a username: needs the name removed from the database (cargo backend)
+        # (2) a user who only lacks a username: the name is removed from the database (cargo backend); the database of a
+        # container is out of reach, so there the page itself is told that the name is missing
         data = getattr(rc.walk.stack.backend, 'data', None)
         db = os.path.join(data, 'xexam.db') if data else ''
-        if not db or not os.path.isfile(db):
-            rc.rec('W-V26-NAME', 'signin', 'name-only', None, size, lang, theme, None,
-                   'skipped: the name-only page needs the user name cleared in the database (cargo backend only)')
-            return
-        with sqlite3.connect(db, timeout=15) as con:
-            con.execute('UPDATE users SET display_name = NULL WHERE username = ?', (login,))
+        script = None
+        if db and os.path.isfile(db):
+            with sqlite3.connect(db, timeout=15) as con:
+                con.execute('UPDATE users SET display_name = NULL WHERE username = ?', (login,))
+        else:
+            script = d.cdp.call('Page.addScriptToEvaluateOnNewDocument', source=NO_NAME_JS)['identifier']
         d.nav('#/', 1.8)
+        if script:
+            d.cdp.call('Page.removeScriptToEvaluateOnNewDocument', identifier=script)
         if not until(d, "document.getElementById('auth-name') && !document.getElementById('auth-new')", 8.0):
             rc.rec('W-V26-NAME', 'signin', 'name-only', None, size, lang, theme, False, 'no name-only page for a user without a username', d)
             return

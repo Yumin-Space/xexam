@@ -145,13 +145,10 @@ def parse_args(argv=None):
 
 def safe_port(host='127.0.0.1'):
     """A free port on `host` that is not one of the owner's preview ports."""
-    for _ in range(200):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.bind((host, 0))
-            port = s.getsockname()[1]
+    while True:
+        port = retake.free_port(host)
         if port not in FORBIDDEN_PORTS:
             return port
-    raise RuntimeError('no free port on %s' % host)
 
 
 def lan_address():

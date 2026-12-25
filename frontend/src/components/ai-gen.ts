@@ -4,19 +4,20 @@
 import '../styles/ai-gen.css';
 import { aiControlView, type ControlContext, type ControlView } from '../domain/ai-features.ts';
 import {
-  checkName, cardJobs, genCount, genView, NAME_MAX_HOME, placeholderOf, runningLine, stampText, waitingNow, type GenMode, type GenViewState,
+  cardJobs, cardShape, checkName, doneKey, genCount, genView, NAME_MAX_HOME, placeholderOf, runningLine, stampText, waitingNow, type GenMode,
+  type GenViewState,
 } from '../domain/ai-gen.ts';
 import { commonCategory } from '../domain/categories.ts';
 import { masterStreakOf, inNotebook } from '../domain/grading.ts';
-import { jobReasonText } from '../i18n/errors.ts';
+import { errorText, jobReasonText } from '../i18n/errors.ts';
 import { localeTag, t, tn, uiLang, type MsgKey } from '../i18n/index.ts';
-import { navigate } from '../state/actions.ts';
+import { navigate, refreshLibrary, render } from '../state/actions.ts';
 import { aiGenStatus, aiStatus } from '../state/ai.ts';
-import { cancelJob, currentUpload, dismissJob, jobItems, scrollToCard, startGeneration, subscribeGen } from '../state/ai-gen.ts';
-import { canManageBanks, S, sheetKey } from '../state/store.ts';
+import { cancelJob, currentUpload, dismissJob, jobItems, scrollToCard, startGeneration, subscribeGen, type UploadView } from '../state/ai-gen.ts';
+import { canManageBanks, S, selectBank, sheetKey } from '../state/store.ts';
 import type { GenItem, GenJob, GenStatus } from '../types/api.ts';
 import { ask, formDialog } from '../utils/dialog.ts';
-import { h } from '../utils/dom.ts';
+import { h, keepFocus } from '../utils/dom.ts';
 import { PHONE_MQ, matches } from '../utils/media.ts';
 import { toast } from '../utils/toast.ts';
 import { fileCard } from './ai-import.ts';
@@ -142,12 +143,24 @@ function control(o: {
   return withReason(btn, reasonText(s), { tapTip: true });
 }
 
+/** Draws only when what it shows changed: the job state is polled every 2 s, and a control drawn anew loses its open tip and the tap in progress */
+export function onlyOnChange(): (shown: unknown, draw: () => void) => void {
+  let last: string | null = null;
+  return (shown, draw) => {
+    const now = JSON.stringify(shown);
+    if (now === last) return;
+    last = now;
+    draw();
+  };
+}
+
 /**
  * Home's header button (C-F1): `mode` follows the 全部 / 错题本 switch, `scope` = the checked sheets. Null when the control is
  * hidden (no AI+ or no bank management, M-7). It redraws itself when the job state changes.
  */
 export function homeGenButton(mode: 'all' | 'wrong', scope: Array<{ bank: number; sheet: string }>): HTMLElement | null {
   const host = h('span', { class: 'gen-host' });
+  const changed = onlyOnChange();
   const draw = (): void => {
     const gen = aiGenStatus();
     const sc = scopeQuestions(scope);
@@ -156,14 +169,16 @@ export function homeGenButton(mode: 'all' | 'wrong', scope: Array<{ bank: number
       mode: m, checkedSheets: sc.checked, onlyAi: sc.onlyAi, skippedAi: sc.skippedAi, hasAi: sc.hasAi, have: mode === 'wrong' ? sc.haveWrong : sc.have,
     });
     const n = gen ? genCount(gen, mode === 'wrong' ? 'wrong' : 'bank') : 0;
-    const el = control({
-      state: st, icon: 'aiGen', label: t(mode === 'wrong' ? 'aigen.home.wrong' : 'aigen.home.scope'),
-      short: mode === 'wrong' ? ['aigen.home.wrong', 'aigen.home.wrongShort'] : ['aigen.home.scope', 'aigen.home.scopeShort'],
-      tip: t(mode === 'wrong' ? 'aigen.home.wrongTip' : 'aigen.home.scopeTip', { n }), cls: 'gen-btn gen-home',
-      onClick: () => void startScopeGeneration(m === 'wrong' ? 'wrong' : 'scope', scope), showLabel: true,
+    changed([st, n], () => {
+      const el = control({
+        state: st, icon: 'aiGen', label: t(mode === 'wrong' ? 'aigen.home.wrong' : 'aigen.home.scope'),
+        short: mode === 'wrong' ? ['aigen.home.wrong', 'aigen.home.wrongShort'] : ['aigen.home.scope', 'aigen.home.scopeShort'],
+        tip: t(mode === 'wrong' ? 'aigen.home.wrongTip' : 'aigen.home.scopeTip', { n }), cls: 'gen-btn gen-home',
+        onClick: () => void startScopeGeneration(m === 'wrong' ? 'wrong' : 'scope', scope), showLabel: true,
+      });
+      host.replaceChildren(...(el ? [el] : []));
+      host.hidden = el == null;
     });
-    host.replaceChildren(...(el ? [el] : []));
-    host.hidden = el == null;
   };
   draw();
   subscribeGen(host, draw);
@@ -176,15 +191,18 @@ export function homeGenButton(mode: 'all' | 'wrong', scope: Array<{ bank: number
  */
 export function selectedGenButton(sheets: Array<{ bank: number; sheet: string }>): HTMLElement | null {
   const host = h('span', { class: 'gen-host' });
+  const changed = onlyOnChange();
   const draw = (): void => {
     const sc = scopeQuestions(sheets);
     const st = genView(viewOf('generate'), aiGenStatus(), { mode: 'scope', checkedSheets: sc.checked, onlyAi: sc.onlyAi, skippedAi: sc.skippedAi, hasAi: sc.hasAi, have: sc.have });
-    const el = control({
-      state: st, icon: 'aiGen', label: t('aigen.sel.action'), cls: 'gen-btn gen-sel', showLabel: true,
-      onClick: () => void startScopeGeneration('scope', sheets),
+    changed(st, () => {
+      const el = control({
+        state: st, icon: 'aiGen', label: t('aigen.sel.action'), cls: 'gen-btn gen-sel', showLabel: true,
+        onClick: () => void startScopeGeneration('scope', sheets),
+      });
+      host.replaceChildren(...(el ? [el] : []));
+      host.hidden = el == null;
     });
-    host.replaceChildren(...(el ? [el] : []));
-    host.hidden = el == null;
   };
   draw();
   subscribeGen(host, draw);
@@ -193,15 +211,42 @@ export function selectedGenButton(sheets: Array<{ bank: number; sheet: string }>
 
 // ---------------------------------------------------------------- the progress cards (GB-7)
 
-function bar(pct: number | null, label: string): HTMLElement {
-  return h('div', {
-    class: 'gen-bar' + (pct == null ? ' ind' : ''), role: 'progressbar', 'aria-label': label,
-    'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': pct == null ? null : String(pct),
-  }, h('div', { class: 'gen-fill', style: pct == null ? '' : `width:${pct}%` }));
+/**
+ * A drawn card. `update` puts a newer state of the same shape (domain/ai-gen.ts cardShape) into it without replacing an element
+ * the person may be using: only texts, the bar, the figures and new rows change.
+ */
+export interface DrawnCard {
+  el: HTMLElement;
+  update: (job: GenJob | null, upload: UploadView | null) => void;
+}
+
+/** Changes a text only when it differs (a live region would be read again otherwise) */
+export function setText(el: Element, text: string): void {
+  if (el.textContent !== text) el.textContent = text;
+}
+
+/** The progress bar; `pct` null = running without a known share */
+export function progressBar(pct: number | null, label: string): { el: HTMLElement; set: (pct: number | null) => void } {
+  const fill = h('div', { class: 'gen-fill' });
+  const el = h('div', { class: 'gen-bar', role: 'progressbar', 'aria-label': label, 'aria-valuemin': '0', 'aria-valuemax': '100' }, fill);
+  const set = (p: number | null): void => {
+    el.classList.toggle('ind', p == null);
+    fill.style.width = p == null ? '' : `${p}%`;
+    if (p == null) el.removeAttribute('aria-valuenow');
+    else el.setAttribute('aria-valuenow', String(p));
+  };
+  set(pct);
+  return { el, set };
+}
+
+/** The job as the status has it now (a card keeps its buttons while the numbers move on) */
+export function liveJob(job: GenJob): GenJob {
+  const now = aiGenStatus()?.job;
+  return now?.id === job.id ? now : job;
 }
 
 async function askCancel(job: GenJob, btn: HTMLButtonElement): Promise<void> {
-  const free = job.calls === 0;
+  const free = liveJob(job).calls === 0;
   const ok = await ask({
     title: t('aigen.card.cancelAsk'), body: t(free ? 'aigen.card.cancelBodyFree' : 'aigen.card.cancelBody'),
     ok: t('aigen.card.cancelOk'), cancel: t('aigen.card.cancelKeep'), danger: true,
@@ -214,23 +259,12 @@ async function askCancel(job: GenJob, btn: HTMLButtonElement): Promise<void> {
  * A-OWNER-67: the job's live figures (calls, input and output tokens, exact, with separators). A plain note, no live region
  * (the progress line above stays the only polite one); kept on the end states. Empty while the job has made no call.
  */
-export function usageNote(job: GenJob): HTMLElement[] {
-  const u = job.usage;
-  if (!u || u.calls <= 0 || job.state === 'queued') return [];
-  const f = (n: number): string => n.toLocaleString(localeTag());
-  // A-OWNER-84: one grid, three max-content columns: "本轮调用 N 次，" | label | numbers; row 2 (cache) only when write or read > 0.
-  // The exact numbers stay in the tip (tap / hover / focus).
-  const { io, cache } = tokenFigures(u);
-  const exactCache = cache ? t('ai.set.usage.sumCached', { w: f(u.tokensCacheWrite ?? 0), r: f(u.tokensCached ?? 0) }) : '';
-  const exact = tn('aigen.card.usage', u.calls, { calls: f(u.calls), tin: f(u.tokensIn), tout: f(u.tokensOut) }) + exactCache;
+export function usageView(job: GenJob): { el: HTMLElement; update: (job: GenJob) => void } {
+  const slot = h('div');
   const id = `gen-usage-tip-${job.id}`;
   const cell = (cls: string, ...kids: Array<string | HTMLElement>): HTMLElement => h('span', { class: cls }, ...kids);
-  const rows: HTMLElement[] = [
-    cell('gu-n', tn('aigen.card.calls', u.calls, { calls: f(u.calls) }), cell('gu-c', t('aigen.card.callsSep'))),
-    cell('gu-l', t('aigen.card.ioLabel')), cell('gu-v', t('aigen.card.tokens', { n: io })),
-  ];
-  if (cache) rows.push(cell('gu-n gu-e', ''), cell('gu-l', t('aigen.card.cacheLabel')), cell('gu-v', t('aigen.card.tokens', { n: cache })));
-  const p: HTMLElement = h('div', { class: 'dim gen-note gen-usage', tabindex: '0', 'aria-describedby': id }, ...rows);
+  const p: HTMLElement = h('div', { class: 'dim gen-note gen-usage', tabindex: '0', 'aria-describedby': id });
+  const tip = tipEl(id, '');
   // Never break a row: when the three columns do not fit, the call count takes its own line (no comma) and the label rows sit
   // under each other; if even that is too wide the type shrinks a little
   const fit = (): void => {
@@ -242,16 +276,37 @@ export function usageNote(job: GenJob): HTMLElement[] {
     // last step, any font: each label on its own line above its figure
     if (p.scrollWidth > p.clientWidth) p.classList.add('gu-stack');
   };
+  const update = (j: GenJob): void => {
+    const u = j.usage;
+    if (!u || u.calls <= 0 || j.state === 'queued') return;
+    const f = (n: number): string => n.toLocaleString(localeTag());
+    // A-OWNER-84: one grid, three max-content columns: "本轮调用 N 次，" | label | numbers; row 2 (cache) only when write or read > 0.
+    // The exact numbers stay in the tip (tap / hover / focus).
+    const { io, cache } = tokenFigures(u);
+    const exactCache = cache ? t('ai.set.usage.sumCached', { w: f(u.tokensCacheWrite ?? 0), r: f(u.tokensCached ?? 0) }) : '';
+    const exact = tn('aigen.card.usage', u.calls, { calls: f(u.calls), tin: f(u.tokensIn), tout: f(u.tokensOut) }) + exactCache;
+    if (tip.textContent === exact) return;
+    tip.textContent = exact;
+    const rows: HTMLElement[] = [
+      cell('gu-n', tn('aigen.card.calls', u.calls, { calls: f(u.calls) }), cell('gu-c', t('aigen.card.callsSep'))),
+      cell('gu-l', t('aigen.card.ioLabel')), cell('gu-v', t('aigen.card.tokens', { n: io })),
+    ];
+    if (cache) rows.push(cell('gu-n gu-e', ''), cell('gu-l', t('aigen.card.cacheLabel')), cell('gu-v', t('aigen.card.tokens', { n: cache })));
+    p.replaceChildren(...rows);
+    if (!slot.firstChild) slot.append(h('span', { class: 'has-tip tip-tap gen-usage-wrap' }, p, tip));
+    fit();
+  };
   if (typeof ResizeObserver !== 'undefined') new ResizeObserver(fit).observe(p);
-  return [h('span', { class: 'has-tip tip-tap gen-usage-wrap' }, p, tipEl(id, exact))];
+  update(job);
+  return { el: slot, update };
 }
 
 /**
  * A-OWNER-68: the cancel button of a running AI bank job: a red outline, a cancel mark (x in a circle) before the label. The
- * handler gets the button so it can grey it while the cancel is sent.
+ * handler gets the button so it can grey it while the cancel is sent. `id` keeps the focus when the card is drawn anew.
  */
-export function cancelButton(label: string, onClick: (btn: HTMLButtonElement) => void): HTMLButtonElement {
-  const btn: HTMLButtonElement = h('button', { type: 'button', class: 'btn gen-cancel', onclick: () => onClick(btn) }, miniIcon('xCircle', 'gen-cancel-ic'), label);
+export function cancelButton(label: string, onClick: (btn: HTMLButtonElement) => void, id?: string): HTMLButtonElement {
+  const btn: HTMLButtonElement = h('button', { type: 'button', class: 'btn gen-cancel', id: id ?? null, onclick: () => onClick(btn) }, miniIcon('xCircle', 'gen-cancel-ic'), label);
   return btn;
 }
 
@@ -267,34 +322,58 @@ export async function whileSending(btn: HTMLButtonElement, run: () => Promise<st
 
 // ---------------------------------------------------------------- the questions written so far (v1.3, COST 3.5)
 
-/** The list's own state across redraws (the card is rebuilt on every poll): open / closed, expanded rows, scroll, rows already drawn */
+/** The list's own state when a page render draws the card anew: open / closed, expanded rows, scroll, rows already drawn */
 const listUi = { open: null as boolean | null, expanded: new Set<number>(), scroll: 0, drawn: new Set<number>(), jobId: -1 };
 
 /**
  * The collapsible list of the questions the job has written so far: collapsed on phones, open on wide screens until the
  * reader chooses. Each row = number, type chip, stem (2 lines); a tap expands options and explanation, and only then the
- * correct option(s) show in green. New rows fade in; the scroll position is kept across redraws. Nothing for an empty list.
+ * correct option(s) show in green. New rows are added in place and fade in. Nothing for an empty list.
  */
-function itemsList(job: GenJob): HTMLElement[] {
+function itemsView(job: GenJob): { el: HTMLElement; update: () => void } {
   if (listUi.jobId !== job.id) {
     Object.assign(listUi, { open: null, scroll: 0, jobId: job.id });
     listUi.expanded.clear();
     listUi.drawn.clear();
   }
-  const items = jobItems(job.id);
-  if (items.length === 0 || job.source === 'file') return [];
+  const slot = h('div');
+  const sum = h('summary', { class: 'gen-list-sum' });
   const rows = h('div', { class: 'gen-items', role: 'list' });
-  for (const it of items) rows.append(itemRow(it, !listUi.drawn.has(it.no)));
-  for (const it of items) listUi.drawn.add(it.no);
-  rows.addEventListener('scroll', () => { listUi.scroll = rows.scrollTop; }, { passive: true });
-  const det = h('details', { class: 'gen-list' },
-    h('summary', { class: 'gen-list-sum' }, t('aigen.items.title', { n: items.length })),
-    rows,
-    h('p', { class: 'dim gen-note' }, t('aigen.items.note')));
+  const det = h('details', { class: 'gen-list' }, sum, rows, h('p', { class: 'dim gen-note' }, t('aigen.items.note')));
   det.open = listUi.open ?? !matches(PHONE_MQ);
   det.addEventListener('toggle', () => { listUi.open = det.open; });
-  queueMicrotask(() => { rows.scrollTop = listUi.scroll; });
-  return [det];
+  rows.addEventListener('scroll', () => { listUi.scroll = rows.scrollTop; }, { passive: true });
+  /** The rows on screen and the question each was drawn from */
+  const drawn = new Map<number, { it: string; el: HTMLElement }>();
+  const update = (): void => {
+    const items = jobItems(job.id);
+    const nos = new Set(items.map((it) => it.no));
+    for (const [no, r] of drawn) {
+      if (nos.has(no)) continue;
+      r.el.remove();
+      drawn.delete(no);
+    }
+    items.forEach((it, i) => {
+      const text = JSON.stringify(it);
+      let r = drawn.get(it.no);
+      if (r?.it !== text) {
+        const el = itemRow(it, !listUi.drawn.has(it.no));
+        r?.el.replaceWith(el);
+        r = { it: text, el };
+        drawn.set(it.no, r);
+        listUi.drawn.add(it.no);
+      }
+      if (rows.children[i] !== r.el) rows.insertBefore(r.el, rows.children[i] ?? null);
+    });
+    setText(sum, t('aigen.items.title', { n: items.length }));
+    if (items.length === 0) det.remove();
+    else if (!det.parentNode) {
+      slot.append(det);
+      queueMicrotask(() => { rows.scrollTop = listUi.scroll; });
+    }
+  };
+  update();
+  return { el: slot, update };
 }
 
 function itemRow(it: GenItem, fresh: boolean): HTMLElement {
@@ -322,41 +401,59 @@ function itemRow(it: GenItem, fresh: boolean): HTMLElement {
 }
 
 /** The card of a generation job (running, done, failed) */
-function genCard(job: GenJob): HTMLElement {
+function genCard(job: GenJob): DrawnCard {
   const active = job.state === 'queued' || job.state === 'running';
   const card = h('section', { class: 'panel gen-card', 'data-gen-card': String(job.id), tabindex: '-1', 'aria-label': t('aigen.card.title', { name: job.name }) });
+  const usage = usageView(job);
   if (active) {
-    const line = runningLine(job);
+    const lineOf = (j: GenJob): string => t(runningLine(j).key, { made: j.made, goal: j.goal });
+    const pctOf = (j: GenJob): number => (j.state === 'queued' ? 0 : runningLine(j).pct);
+    const barView = progressBar(pctOf(job), t('aigen.card.progressLabel'));
+    const line = h('p', { class: 'gen-line', 'aria-live': 'polite' }, lineOf(job));
+    const items = itemsView(job);
+    const cancelId = `gen-cancel-${job.id}`;
     card.append(
       h('h3', { class: 'gen-title' }, t('aigen.card.title', { name: job.name })),
-      bar(job.state === 'queued' ? 0 : line.pct, t('aigen.card.progressLabel')),
-      h('p', { class: 'gen-line', 'aria-live': 'polite' }, t(line.key, { made: job.made, goal: job.goal })),
+      barView.el,
+      line,
       ...(waitingNow(job) ? [h('p', { class: 'gen-line gen-wait dim', 'aria-live': 'polite' }, t('aigen.card.waiting'))] : []),
       h('p', { class: 'dim gen-note' }, t('aigen.card.leave')),
-      ...itemsList(job),
-      ...usageNote(job),
+      items.el,
+      usage.el,
       job.phase === 'saving'
-        ? withReason(cancelButton(t('aigen.card.cancel'), () => undefined), t('aigen.err.tooLate'))
-        : cancelButton(t('aigen.card.cancel'), (btn) => void askCancel(job, btn)));
-    return card;
+        ? withReason(cancelButton(t('aigen.card.cancel'), () => undefined, cancelId), t('aigen.err.tooLate'))
+        : cancelButton(t('aigen.card.cancel'), (btn) => void askCancel(job, btn), cancelId));
+    return {
+      el: card,
+      update: (j) => {
+        if (!j) return;
+        barView.set(pctOf(j));
+        setText(line, lineOf(j));
+        items.update();
+        usage.update(j);
+      },
+    };
   }
   // A-OWNER-33: the close button first, floated into the card's top-right corner, so the text wraps beside it
   card.append(dismissButton(job));
   if (job.state === 'done') {
     card.append(
       h('p', { class: 'gen-line gen-done' }, miniIcon('check', 'gen-ic'), // v2.4: a bank with fewer questions than asked (questions that kept failing the checks were left out) says so
-      t(job.goal > job.made ? 'aigen.card.donePartial' : 'aigen.card.done', { name: job.name, made: job.made, goal: job.goal, n: job.goal - job.made })),
-      ...usageNote(job),
-      h('div', { class: 'acts gen-acts' },
-        h('button', { type: 'button', class: 'btn primary', onclick: () => practiceBank(job) }, t('aigen.card.practice'))));
+      t(doneKey(job), { name: job.name, made: job.made, goal: job.goal, n: job.goal - job.made })),
+      ...(job.stop ? [h('p', { class: 'dim gen-note' }, t('aigen.card.stopped', { reason: stopReason(job) }))] : []),
+      usage.el,
+      h('div', { class: 'acts gen-acts' }, practiceButton(job)));
   } else {
     card.append(
       h('p', { class: 'gen-line gen-failed', role: 'status' }, miniIcon('xCircle', 'gen-ic'), t('aigen.card.failed', { reason: jobReasonText(job) })),
       h('p', { class: 'dim gen-note' }, t('aigen.card.notCounted')),
-      ...usageNote(job));
+      usage.el);
   }
-  return card;
+  return { el: card, update: () => {} };
 }
+
+/** v3.8: why a job that was saved ended early (`job.stop`) */
+export const stopReason = (job: GenJob): string => jobReasonText({ error: job.stop ?? null, errorArg: null });
 
 /**
  * v1.3: the placeholder row of the bank a running generation will create (Home and Bank management): name, AI+ badge and
@@ -366,16 +463,26 @@ function genCard(job: GenJob): HTMLElement {
  */
 export function placeholderRow(where: 'study' | 'banks'): HTMLElement {
   const host = h('div', { class: `gen-ph-host gen-ph-${where}` });
+  let row: { id: number; btn: HTMLElement; state: HTMLElement } | null = null;
   const draw = (): void => {
     const ph = placeholderOf(aiGenStatus(), S.route.name);
+    host.hidden = !ph;
     if (!ph) {
       host.replaceChildren();
-      host.hidden = true;
+      row = null;
       return;
     }
     const state = t('aigen.placeholder', { made: ph.made, goal: ph.goal });
-    host.hidden = false;
-    host.replaceChildren(h('button', {
+    if (row?.id === ph.id) {
+      // the same job: only its count moves on
+      if (row.state.textContent !== state) {
+        row.state.textContent = state;
+        row.btn.setAttribute('aria-label', `${ph.name} · ${state}`);
+      }
+      return;
+    }
+    const stateEl = h('span', { class: 'gen-ph-state num', 'aria-live': 'polite' }, state);
+    const btn = h('button', {
       type: 'button', class: 'gen-ph', 'data-gen-placeholder': String(ph.id), 'aria-label': `${ph.name} · ${state}`, title: ph.name,
       onclick: () => {
         const det = document.querySelector<HTMLDetailsElement>('[data-gen-card] details.gen-list');
@@ -385,7 +492,9 @@ export function placeholderRow(where: 'study' | 'banks'): HTMLElement {
     },
     h('span', { class: 'gen-ph-name' }, ph.name),
     h('span', { class: 'ai-badge ai-set', 'aria-hidden': 'true' }, 'AI+'),
-    h('span', { class: 'gen-ph-state num', 'aria-live': 'polite' }, state)));
+    stateEl);
+    row = { id: ph.id, btn, state: stateEl };
+    host.replaceChildren(btn);
   };
   draw();
   subscribeGen(host, draw);
@@ -397,37 +506,92 @@ export function dismissButton(job: GenJob): HTMLButtonElement {
   return h('button', { type: 'button', class: 'gen-x', 'aria-label': t('aigen.card.dismiss'), title: t('aigen.card.dismiss'), onclick: () => void dismissJob(job) }, miniIcon('x'));
 }
 
-/** 去练习: Home, the new bank's sheets checked, mode all, the start bar in view, then the card is dismissed */
-export function practiceBank(job: GenJob): void {
-  const bank = job.bankId != null ? S.banks.find((b) => b.id === job.bankId) : undefined;
-  if (bank) {
-    S.cfg.selected = new Set(bank.sheets.filter((s) => s.usable > 0).map((s) => sheetKey(bank.id, s.name)));
-    S.cfg.mode = 'all';
-  }
+/** Exam & practice with only this bank ticked and the start panel in view; false (and no page change) when the bank is not in the list */
+export function openBankSetup(bankId: number): boolean {
+  if (!selectBank(bankId)) return false;
+  openSetup();
+  return true;
+}
+
+function openSetup(): void {
   navigate({ name: 'study' });
-  void dismissJob(job);
   setTimeout(() => document.getElementById('home-setup-h')?.scrollIntoView({ block: 'start' }), 80);
+}
+
+let opening = false;
+
+/**
+ * 去练习: Exam & practice with the new bank ticked, then the card is dismissed. The card can be there before the bank list was
+ * read again (or that read failed): then the list is read first, and the card stays when the bank cannot be opened.
+ */
+async function practiceBank(job: GenJob, btn: HTMLButtonElement): Promise<void> {
+  if (opening) return;
+  const id = job.bankId;
+  if (id != null && !S.banks.some((b) => b.id === id)) {
+    const from = S.route.name;
+    opening = true;
+    btn.disabled = true;
+    btn.setAttribute('aria-busy', 'true');
+    try {
+      await refreshLibrary();
+    } catch (e) {
+      if (S.route.name === from) toast(errorText(e), 4000);
+      return;
+    } finally {
+      opening = false;
+      btn.disabled = false;
+      btn.removeAttribute('aria-busy');
+    }
+    if (S.route.name !== from) return;
+    if (!S.banks.some((b) => b.id === id)) {
+      toast(t('aigen.card.bankGone'), 4000);
+      render();
+      return;
+    }
+  }
+  if (id == null) openSetup();
+  else openBankSetup(id);
+  void dismissJob(job);
+}
+
+export function practiceButton(job: GenJob): HTMLButtonElement {
+  const btn: HTMLButtonElement = h('button', { type: 'button', class: 'btn primary', onclick: () => void practiceBank(job, btn) }, t('aigen.card.practice'));
+  return btn;
 }
 
 /**
  * The card host (C-F1): the client-only upload card first, then the active job and the unseen finished ones (at most 3).
- * It draws itself from state/ai-gen.ts. Never on the quiz page (no page puts it there).
+ * It draws itself from state/ai-gen.ts. Never on the quiz page (no page puts it there). A card whose shape did not change is
+ * kept and updated in place (the job is polled every 2 s, an upload reports every percent).
  */
 export function genCardHost(where: 'study' | 'banks'): HTMLElement {
   const host = h('div', { class: 'gen-cards', 'data-gen-host': where });
+  let drawn: Array<{ shape: string; card: DrawnCard }> = [];
   const draw = (): void => {
-    const gen = aiGenStatus();
-    const kids: HTMLElement[] = [];
     const up = currentUpload();
-    if (up && S.route.name !== 'quiz') kids.push(fileCard(null, up));
-    if (S.route.name !== 'quiz') {
-      for (const j of cardJobs(gen)) kids.push(j.source === 'file' ? fileCard(j, null) : genCard(j));
+    const want: Array<{ shape: string; job: GenJob | null; up: UploadView | null }> = S.route.name === 'quiz' ? [] : [
+      ...(up ? [{ shape: `upload ${up.name}`, job: null, up }] : []),
+      ...cardJobs(aiGenStatus()).map((job) => ({ shape: cardShape(job), job, up: null })),
+    ];
+    const next = want.map((w) => {
+      const old = drawn.find((d) => d.shape === w.shape);
+      if (!old) return { shape: w.shape, card: w.job && w.job.source !== 'file' ? genCard(w.job) : fileCard(w.job, w.up) };
+      old.card.update(w.job, w.up);
+      return old;
+    });
+    if (next.length !== drawn.length || next.some((d, i) => d !== drawn[i])) {
+      keepFocus(() => {
+        for (const d of drawn) if (!next.includes(d)) d.card.el.remove();
+        // a card that stays is not moved, so its list keeps its place
+        next.forEach((d, i) => {
+          if (host.children[i] !== d.card.el) host.insertBefore(d.card.el, host.children[i] ?? null);
+        });
+      });
     }
-    host.replaceChildren(...kids);
-    host.hidden = kids.length === 0;
+    drawn = next;
+    host.hidden = next.length === 0;
   };
   draw();
   subscribeGen(host, draw);
   return host;
 }
-

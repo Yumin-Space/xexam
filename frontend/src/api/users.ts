@@ -16,13 +16,14 @@ export interface UsersList {
   aiServiceUp: boolean;
 }
 
-/** An answer as the page uses it: `aiAvailable` and each row's `aiSuspended` count only when they are exactly true */
+/** An answer as the page uses it: `aiAvailable` and each row's `aiSuspended` and `online` count only when they are exactly true */
 export function usersListOf(a: UsersResponse): UsersList {
   return {
     users: a.users.map((u) => ({
       ...u,
       canDownloadBanks: u.canDownloadBanks === true,
       aiSuspended: u.aiSuspended === true,
+      online: u.online === true,
       lastActiveAt: typeof u.lastActiveAt === 'string' ? u.lastActiveAt : null,
       lastLoginIp: typeof u.lastLoginIp === 'string' ? u.lastLoginIp : null,
       lastLoginLocation: u.lastLoginLocation ?? null,

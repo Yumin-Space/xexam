@@ -3,9 +3,10 @@
 //! top of each. The file imports again as it is: the cells are the inverse of the six-column parser
 //! (`parser::question::parse_six_columns`), and a sheet name Excel accepts is kept exactly, so the question ids stay.
 //!
-//! What cannot round-trip is accepted: option or item text that itself looks like an option or number line, a hotspot
-//! choice that contains `/ ( ) ; ,`, a note that contains parentheses, text that holds a recognised `【…】` heading, and a
-//! sheet name that had to be changed for Excel (its questions then get new ids on a re-import).
+//! What cannot round-trip is accepted: option or item text that itself looks like an option or number line, a question text
+//! with a list A, B, ... that is longer than the options (the import lists that row as unreadable), a hotspot choice that
+//! contains `/ ( ) ; ,`, a note that contains parentheses, a question or memory aid that holds a recognised `【…】` heading (an
+//! explanation may, since v3.8), and a sheet name that had to be changed for Excel (its questions then get new ids).
 //!
 //! v3.7: the pictures of a question lie small over the cell of their side and language, at the right end of its upper edge,
 //! where they cover the least text; the file inside is the original in full size.

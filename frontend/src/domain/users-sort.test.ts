@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { UserRow } from '../types/api.ts';
-import { ONLINE_MS, isOnline, serverMs, sortUsers } from './users-sort.ts';
+import { serverMs, sortUsers } from './users-sort.ts';
 
 const u = (id: number, username: string, lastLoginAt: string | null, lastActiveAt: string | null): UserRow =>
   ({ id, username, lastLoginAt, lastActiveAt } as UserRow);
@@ -33,12 +33,4 @@ test('serverMs parses minutes and seconds, rejects junk', () => {
   assert.equal(serverMs('2026-01-01 00:01:30'), Date.UTC(2026, 0, 1, 0, 1, 30));
   assert.equal(serverMs('x'), null);
   assert.equal(serverMs(null), null);
-});
-
-test('isOnline: within five minutes only', () => {
-  const now = Date.UTC(2026, 0, 1, 12, 0, 0);
-  assert.equal(isOnline('2026-01-01 11:56:00', now), true);
-  assert.equal(isOnline('2026-01-01 11:54:00', now), false);
-  assert.equal(isOnline(null, now), false);
-  assert.equal(ONLINE_MS, 300000);
 });

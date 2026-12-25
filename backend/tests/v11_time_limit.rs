@@ -584,20 +584,33 @@ async fn thirty_right_of_forty_is_seventy_five_percent() {
 }
 
 #[tokio::test]
-async fn a_practice_session_keeps_the_v10_rule() {
+async fn a_practice_question_never_checked_counts_in_the_score_only() {
     let a = app();
     mix_library(&a);
     let w = user(&a, "rex", &[1]);
+    // a question mastered before, left unchecked this time
+    raw(&a.db)
+        .execute(
+            "INSERT INTO user_stats(user_id, question_id, attempts, correct, wrong, streak, last, at) \
+             VALUES(?1, 'q3', 2, 2, 0, 2, 1, '2026-01-01 08:00')",
+            params![w.id],
+        )
+        .expect("mastered");
     let (id, record, rows) =
         save_mix(&a, &w, r#","kind":"practice","limit":3600,"end":"timeUp""#).await;
     let c = raw(&a.db);
     let row = attempt_row(&c, id);
     assert_eq!((row.3, row.4, row.5.as_str()), (None, None, "practice"));
-    // every empty answer is wrong and written to the statistics
-    assert_eq!(
-        user_stats_ids(&c, w.id),
-        vec!["q1", "q2", "q3", "q4", "q5", "q6", "q7", "q8"]
-    );
+    // v3.8: only the checked ones write statistics; the mastered one keeps its streak
+    assert_eq!(user_stats_ids(&c, w.id), vec!["q1", "q2", "q3", "q6", "q7"]);
+    let mastered: (i64, i64, String) = c
+        .query_row(
+            "SELECT attempts, streak, at FROM user_stats WHERE user_id=?1 AND question_id='q3'",
+            params![w.id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .expect("q3");
+    assert_eq!(mastered, (2, 2, "2026-01-01 08:00".to_string()));
     let wrong: i64 = c
         .query_row(
             "SELECT SUM(wrong) FROM user_stats WHERE user_id=?1",
@@ -605,7 +618,7 @@ async fn a_practice_session_keeps_the_v10_rule() {
             |r| r.get(0),
         )
         .expect("sum");
-    assert_eq!(wrong, 6);
+    assert_eq!(wrong, 2);
     // `[]` and `[null, null]` stay stored (only a malformed one is NULL, as before)
     let stored = items(&c, id);
     let find = |q: &str| stored.iter().find(|i| i.0 == q).expect("item").clone();

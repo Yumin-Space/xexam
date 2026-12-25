@@ -3,7 +3,6 @@
 // filter) lives in this module; the filter rules are in domain/records-filter.ts.
 import '../styles/records.css';
 import { ApiError } from '../api/client.ts';
-import { deleteAllRecords, deleteRecord } from '../api/progress.ts';
 import { bankName, modeName, pageHead, recordBankNames } from '../components/common.ts';
 import { aiPlusNow, naTag } from '../components/ai-plus-controls.ts';
 import { openAiSummary } from '../components/ai-summary.ts';
@@ -18,20 +17,22 @@ import {
 import { pager } from '../components/pager.ts';
 import { matches, PHONE_MQ } from '../utils/media.ts';
 import { UR, cachedUserRecord, clearUserRecords, enterUserRecords, loadUserRecord, loadUserRecords, newListUi, type ListUi } from '../state/user-records.ts';
-import { reviewItem, reviewParts, stripKey, type ReviewFilter, type ReviewParts, type ReviewRow } from '../components/review.ts';
+import { jumpButton } from '../components/review-jump.ts';
+import { reviewList } from '../components/review-list.ts';
+import { reviewItem, reviewParts, type ReviewFilter, type ReviewRow } from '../components/review.ts';
 import { groupBanks } from '../domain/categories.ts';
 import { defaultFilter, resultCounts } from '../domain/exam-timer.ts';
 import { inNotebook, masterStreakOf, percentOf, shuffle } from '../domain/grading.ts';
 import { errorText } from '../i18n/errors.ts';
 import { t, tn, type MsgKey } from '../i18n/index.ts';
 import { routeHash, type Route } from '../router.ts';
-import { applyRecordsDeleted, loadRecord, navigate, onRouteChange, onSignedIn, refreshRecords, render, startExam } from '../state/actions.ts';
+import { loadRecord, navigate, onRouteChange, onSignedIn, render, startExam } from '../state/actions.ts';
+import { refreshRecords } from '../state/digests.ts';
 import { S, bankIdsOf } from '../state/store.ts';
 import type { Mode, Question, RecordBank, RecordDetail, RecordItem, RecordSummary, UserRecordDetail, UserRef } from '../types/api.ts';
-import { ask, askCheck, dialogTitleId } from '../utils/dialog.ts';
-import { h, scrollToY } from '../utils/dom.ts';
+import { h } from '../utils/dom.ts';
 import { fmtTime } from '../utils/format.ts';
-import { liftToastAbove, toast } from '../utils/toast.ts';
+import { DELETE_ALL_ID, deleteBusy, leaveRecord, removeAll, removeOne } from './records-delete.ts';
 
 // ---------------------------------------------------------------- page-local state
 
@@ -42,8 +43,6 @@ const own: ListUi = newListUi();
 const uiOf = (tg: number | null): ListUi => (tg == null ? own : UR.ui);
 /** The user an administrator is reading, from a route (null on the own pages) */
 const targetOf = (r: Route): number | null => (r.name === 'userRecords' || r.name === 'userRecord' ? r.user : null);
-/** A delete request is running */
-let busy = false;
 /** Loading the record list when it is not in the store yet */
 const listLoading = new Set<number | 'own'>();
 const listError = new Map<number | 'own', unknown>();
@@ -54,8 +53,6 @@ const failures = new Map<number, unknown>();
 let wrongBank: number | 'all' = 'all';
 /** After a delete (RC-11): the record whose date link takes the focus, null = the list heading; undefined = nothing to do */
 let pendingFocus: number | null | undefined;
-/** The observer of the record detail's floating question-number button (RC-9) */
-let jumpWatch: IntersectionObserver | null = null;
 
 /** Drilled in from a list (users -> records, list -> record): the page heading takes the focus once the page is drawn */
 let focusHeading = false;
@@ -71,8 +68,6 @@ const sameDetail = (a: Route, b: Route): boolean =>
   || (a.name === 'userRecord' && b.name === 'userRecord' && a.id === b.id && a.user === b.user);
 
 onRouteChange((from, to) => {
-  jumpWatch?.disconnect();
-  jumpWatch = null;
   failures.clear();
   listError.clear();
   // The administrator's view of a user: another user starts fresh, leaving the view forgets everything
@@ -122,62 +117,6 @@ function backButton(label: string, to: Route, name?: string): HTMLElement {
 
 /** The list a detail page goes back to */
 const listRoute = (tg: number | null): Route => (tg == null ? { name: 'records' } : { name: 'userRecords', user: tg });
-
-// ---------------------------------------------------------------- deleting
-
-/** `next`: where the focus goes after the list is redrawn (RC-11): a record id, or null = the list heading */
-async function removeOne(r: RecordSummary, after?: () => void, next?: number | null): Promise<void> {
-  if (busy) return;
-  const ok = await ask({
-    title: t('records.deleteOne.title'),
-    body: t(kindOf(r) === 'practice' ? 'records.deleteOne.bodyPractice' : 'records.deleteOne.body', { at: r.at, pct: r.percent }),
-    ok: t('records.deleteOne.ok'),
-    cancel: t('common.cancel'),
-    danger: true,
-  });
-  if (!ok) return;
-  busy = true;
-  render();
-  try {
-    const res = await deleteRecord(r.id);
-    if (next !== undefined) pendingFocus = next;
-    applyRecordsDeleted(res);
-    toast(t('records.deleteOne.done'));
-    after?.();
-  } catch (e) {
-    toast(t('records.deleteFailed', { reason: errorText(e) }), 6000);
-    // The record may already be gone (deleted in another tab): bring the list up to date
-    if (e instanceof ApiError && e.status === 404) refreshRecords().then(render, () => {});
-  } finally {
-    busy = false;
-    render();
-  }
-}
-
-async function removeAll(): Promise<void> {
-  const n = S.records?.length ?? 0;
-  if (busy || !n) return;
-  const r = await askCheck({
-    title: t('records.deleteAll.title'),
-    body: tn('records.deleteAll.body', n),
-    ok: t('records.deleteAll.ok'),
-    cancel: t('common.cancel'),
-    danger: true,
-    check: { label: t('records.deleteAll.check'), hint: t('records.deleteAll.checkHint') },
-  });
-  if (!r.ok) return;
-  busy = true;
-  render();
-  try {
-    applyRecordsDeleted(await deleteAllRecords(r.checked));
-    toast(r.checked ? t('records.deleteAll.doneStats') : t('records.deleteAll.done'), 4500);
-  } catch (e) {
-    toast(t('records.deleteFailed', { reason: errorText(e) }), 6000);
-  } finally {
-    busy = false;
-    render();
-  }
-}
 
 // ---------------------------------------------------------------- list (#/records)
 
@@ -278,7 +217,7 @@ function aiNote(state: ControlState): HTMLElement | null {
 /** The red trash button of a record (SH-16): icon only in the list; the detail page adds the text where there is room */
 function deleteButton(r: RecordSummary, onClick: () => void, label = t('records.row.deleteLabel', { at: r.at })): HTMLButtonElement {
   const btn = iconButton({ icon: 'trash', label, tone: 'danger', onClick });
-  btn.disabled = busy;
+  btn.disabled = deleteBusy();
   return btn;
 }
 
@@ -333,9 +272,18 @@ function field(id: string, label: string, control: HTMLElement): HTMLElement {
   return h('div', { class: 'fld rec-field' }, h('label', { class: 'fld-l', for: id }, label), control);
 }
 
+/** A date filter. A date typed only in part has no value yet, so that field itself moves on to the redrawn page. */
+function dateInput(id: string, value: string): HTMLInputElement {
+  const cur = document.getElementById(id);
+  if (cur instanceof HTMLInputElement && cur.validity.badInput) return cur;
+  return h('input', { type: 'date', value });
+}
+
 function clearFilters(ui: ListUi): void {
   Object.assign(ui.filters, NO_FILTERS);
   ui.page = 1;
+  // (a half typed date goes too, else its field would move on, see dateInput)
+  document.querySelectorAll<HTMLInputElement>('.rec-field input').forEach((i) => { i.value = ''; });
   render();
 }
 
@@ -440,8 +388,8 @@ function renderList(tg: number | null): HTMLElement {
     h('option', { value: 'exam' }, t('records.filter.exams')),
     h('option', { value: 'practice' }, t('records.filter.practice')));
   kindSel.value = filters.kind;
-  const fromIn = h('input', { type: 'date', value: filters.from });
-  const toIn = h('input', { type: 'date', value: filters.to });
+  const fromIn = dateInput('rec-f-from', filters.from);
+  const toIn = dateInput('rec-f-to', filters.to);
   const scoreSel = h('select', null,
     h('option', { value: 'any' }, t('records.filter.anyScore')),
     h('option', { value: 'low' }, t('records.filter.low')),
@@ -468,13 +416,16 @@ function renderList(tg: number | null): HTMLElement {
   const listBox = h('div', { class: 'rec-list' });
   // Which rows are on screen, read out for screen readers (v2.7)
   const range = h('p', { class: 'sr-only', role: 'status', 'aria-live': 'polite' });
-  const deleteAllBtn = ro ? null : h('button', { class: 'btn danger', type: 'button', disabled: busy, onclick: () => void removeAll() }, t('records.deleteAll'));
+  const deleteAllBtn = ro ? null : h('button', { class: 'btn danger', id: DELETE_ALL_ID, type: 'button', disabled: deleteBusy(), onclick: () => void removeAll() }, t('records.deleteAll'));
   const view = ro ? null : aiPlusNow();
   /** The rows of the current page, in order (the neighbour of a deleted record is looked up here) */
   let shownIds: number[] = [];
 
   const onDelete = ro ? null : (r: RecordSummary): void => {
-    void removeOne(r, undefined, focusAfterDelete(shownIds, r.id));
+    const next = focusAfterDelete(shownIds, r.id);
+    void removeOne(r, () => {
+      if (S.route.name === 'records') pendingFocus = next;
+    });
   };
 
   const update = (): void => {
@@ -519,14 +470,14 @@ function renderList(tg: number | null): HTMLElement {
     filters.kind = isKindFilter(kindSel.value) ? kindSel.value : 'all';
     refilter();
   });
-  fromIn.addEventListener('change', () => {
+  fromIn.onchange = () => {
     filters.from = fromIn.value;
     refilter();
-  });
-  toIn.addEventListener('change', () => {
+  };
+  toIn.onchange = () => {
     filters.to = toIn.value;
     refilter();
-  });
+  };
   scoreSel.addEventListener('change', () => {
     const v = scoreSel.value;
     filters.score = v === 'low' || v === 'mid' || v === 'high' ? v : 'any';
@@ -657,7 +608,7 @@ function detailView(d: RecordDetail, tg: number | null): HTMLElement {
     }
     const retakeText = t(kind === 'practice' ? 'records.detail.retakePractice' : 'records.detail.retake');
     retakeBtn = labelled(iconButton({
-      icon: 'retake', label: retakeText, onClick: () => void startExam(shuffle(retakeQs), mode, kind),
+      icon: 'retake', label: retakeText, onClick: () => void startExam(shuffle(retakeQs), mode, kind, { limit: rec.limit ?? null }),
     }), retakeText);
     (retakeBtn as HTMLButtonElement).disabled = !retakeQs.length;
     if (!retakeQs.length) hints.push(t('records.detail.retakeNone'));
@@ -667,7 +618,7 @@ function detailView(d: RecordDetail, tg: number | null): HTMLElement {
   const aiBtn = ro ? null : summaryControl(rec, controlState(aiPlusNow(), recordSummaryExtra(rec), 'summary'));
   // The red trash button, set apart from the study actions (the dialog still asks before anything is deleted)
   const delBtn = ro ? null : labelled(
-    deleteButton(rec, () => void removeOne(rec, () => navigate({ name: 'records' })), t('records.detail.delete')),
+    deleteButton(rec, () => void removeOne(rec, () => leaveRecord(rec.id)), t('records.detail.delete')),
     t('records.detail.delete'));
   delBtn?.classList.add('rec-del');
 
@@ -708,76 +659,13 @@ function detailView(d: RecordDetail, tg: number | null): HTMLElement {
   }));
   // The default filter: wrong answers first, else the not-completed ones, else all (TL-7); a record from before v1.1 keeps v1.0's
   const dflt: ReviewFilter = rec.ended ? defaultFilter(counts) : 'wrong';
-  const parts = reviewParts(rows, { get: () => ui.detailFilter ?? dflt, set: (f) => { ui.detailFilter = f; } });
+  const parts = reviewParts(ro ? `record:${tg}:${rec.id}` : `record:${rec.id}`, rows, { get: () => ui.detailFilter ?? dflt, set: (f) => { ui.detailFilter = f; } });
   page.append(...parts.els);
   // After reading through the answers, practise the wrong ones without scrolling back up
   if (!ro && wrongIds.length && retryQs.length) page.append(h('div', { class: 'acts wr-foot' }, retryButton()));
-  page.append(jumpButton(rows, parts));
+  const jump = jumpButton(rows, parts);
+  if (jump) page.append(jump);
   return page;
-}
-
-/**
- * The floating question-number button of a long detail page (RC-9, phones): it shows once the answer strip has scrolled
- * out above the screen and hides again near the top. A tap opens a bottom sheet with the strip (a tap on a number jumps
- * to the card and closes the sheet) and 回到顶部.
- */
-function jumpButton(rows: readonly ReviewRow[], parts: ReviewParts): HTMLElement {
-  const fab = h('button', {
-    class: 'rec-fab', type: 'button', 'aria-label': t('records.jump.title'), 'aria-haspopup': 'dialog',
-    onclick: () => openJumpSheet(rows, parts),
-  }, miniIcon('grid', 'rec-fab-ic'));
-  jumpWatch?.disconnect();
-  if (typeof IntersectionObserver !== 'undefined') {
-    // The button shows once the strip is above the screen, and hides while the page footer is on screen (it would cover the
-    // disclaimer's last lines for good)
-    let stripAbove = false;
-    let footOn = false;
-    const apply = (): void => { fab.classList.toggle('show', stripAbove && !footOn); };
-    const watch = new IntersectionObserver((entries) => {
-      for (const e of entries) {
-        if (e.target === parts.strip) stripAbove = !e.isIntersecting && e.boundingClientRect.bottom < 0;
-        else footOn = e.isIntersecting;
-      }
-      apply();
-    });
-    jumpWatch = watch;
-    watch.observe(parts.strip);
-    // The shell footer is outside this page and mounted after it is built: look it up on the next tick
-    setTimeout(() => {
-      const foot = document.querySelector('footer.foot');
-      if (foot && jumpWatch === watch) watch.observe(foot);
-    }, 0);
-  }
-  // Toasts sit above the button while it is on screen (a hidden button counts as not visible)
-  liftToastAbove(fab);
-  return fab;
-}
-
-function openJumpSheet(rows: readonly ReviewRow[], parts: ReviewParts): void {
-  const titleId = dialogTitleId();
-  const close = (): void => d.close();
-  const keys = h('div', { class: 'strip', role: 'group', 'aria-label': t('result.strip.label') }, rows.map((r, i) => stripKey(r, i, () => {
-    close();
-    parts.jump(i);
-  })));
-  const d = h('dialog', { class: 'dlg rec-jump', 'aria-labelledby': titleId },
-    h('h3', { id: titleId, tabindex: '-1' }, t('records.jump.title')),
-    keys,
-    h('div', { class: 'acts' },
-      h('button', {
-        class: 'btn', type: 'button',
-        onclick: () => {
-          close();
-          scrollToY(0, true);
-          // The button hides at the top: keep the focus on the page heading so the next Tab continues from there
-          const head = document.querySelector<HTMLElement>('.page-record h1');
-          if (head) { head.tabIndex = -1; head.focus({ preventScroll: true }); }
-        },
-      }, miniIcon('up', 'rec-up-ic'), t('common.toTop')),
-      h('button', { class: 'btn', type: 'button', onclick: close }, t('common.close'))));
-  d.addEventListener('close', () => d.remove());
-  document.body.append(d);
-  d.showModal();
 }
 
 function renderDetail(id: number, tg: number | null): HTMLElement {
@@ -832,11 +720,15 @@ function renderWrong(): HTMLElement {
   }
 
   const count = h('p', { class: 'wr-count', role: 'status' });
-  const list = h('div', { class: 'rvlist' });
+  const list = reviewList('wrong');
   const update = (): void => {
     const qs = current();
     count.textContent = tn('records.wrong.count', qs.length);
-    list.replaceChildren(...qs.map((q, i) => reviewItem({ q, ans: null, correct: false }, { no: i + 1, showMine: false, stats: notebookStats(q, ms) })));
+    list.show(qs.map((q, i) => ({
+      // (the number belongs to the card: another filter gives it another one)
+      key: `${i + 1}:${q.id}`,
+      render: () => reviewItem({ q, ans: null, correct: false }, { no: i + 1, showMine: false, stats: notebookStats(q, ms) }),
+    })));
   };
 
   let bankFilter: HTMLElement | null = null;
@@ -856,7 +748,8 @@ function renderWrong(): HTMLElement {
   page.append(
     h('p', { class: 'wr-intro' }, tn('records.wrong.intro', ms)),
     h('div', { class: 'wr-tools' }, bankFilter, count),
-    list);
+    h('h2', { class: 'sr-only' }, t('result.review.heading')),
+    list.el);
   if (all.length > 3) page.append(h('div', { class: 'acts wr-foot' }, practise()));
   return page;
 }

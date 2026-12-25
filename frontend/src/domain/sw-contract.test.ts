@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import vm, { createContext, runInContext } from 'node:vm';
 
 const src = readFileSync(new URL('../../public/sw.js', import.meta.url), 'utf8');
 const listeners = [...src.matchAll(/addEventListener\(\s*['"]([a-z]+)['"]/g)].map((m) => m[1]);
@@ -27,7 +28,7 @@ test('sw.js carries the three fallback texts', () => {
 });
 
 test('sw.js shows the notification the way the contract says', () => {
-  for (const part of ['showNotification', 'renotify: false', "icon: '/icon-192.png'", "badge: '/badge-96.png'", 'timestamp: Date.now()']) {
+  for (const part of ['showNotification', "icon: '/icon-192.png'", "badge: '/badge-96.png'", 'timestamp: Date.now()']) {
     assert.ok(src.includes(part), part);
   }
   // a click opens or focuses a same-origin window and tells it where to go
@@ -36,6 +37,34 @@ test('sw.js shows the notification the way the contract says', () => {
   assert.ok(src.includes("type: 'xexam.open'"));
   assert.ok(src.includes('openWindow'));
   assert.ok(src.includes("startsWith('/#/')"));
+});
+
+/** Runs sw.js with a fake worker scope and returns the options of the notification shown for a payload. */
+async function shown(payload: Record<string, unknown> | null) {
+  const handlers: Record<string, (event: unknown) => void> = {};
+  const notes: { title: string; options: Record<string, unknown> }[] = [];
+  runInContext(src, createContext({
+    URL,
+    self: {
+      addEventListener: (type: string, fn: (event: unknown) => void) => { handlers[type] = fn; },
+      registration: { showNotification: async (title: string, options: Record<string, unknown>) => { notes.push({ title, options }); } },
+      navigator: { language: 'en' },
+    },
+  }));
+  let done: unknown;
+  handlers['push']!({ data: payload && { json: () => payload }, waitUntil: (p: unknown) => { done = p; } });
+  await done;
+  assert.equal(notes.length, 1);
+  return notes[0]!.options;
+}
+
+test('a repeated reminder or test alerts again, every other note replaces the shown one quietly', async () => {
+  for (const [tag, renotify] of [['remind', true], ['test', true], ['bank', false], ['version', false]] as const) {
+    const o = await shown({ title: 'Xexam', body: 'text', tag, url: '/#/quiz', lang: 'en' });
+    assert.deepEqual([o['tag'], o['renotify']], [tag, renotify]);
+  }
+  const o = await shown(null);
+  assert.deepEqual([o['tag'], o['renotify']], ['xexam', false]);
 });
 
 test('sw.js re-subscribes with endpoint, keys, expirationTime and keyId', () => {
@@ -61,4 +90,28 @@ test('manifest.webmanifest is the contract JSON', () => {
   assert.deepEqual(m.icons.map((i: { src: string; purpose: string }) => `${i.purpose}:${i.src}`), [
     'any:/icon-192.png', 'any:/icon-512.png', 'maskable:/icon-maskable-192.png', 'maskable:/icon-maskable-512.png',
   ]);
+});
+
+/** Runs the click on a notification with these open windows; says what happened */
+async function tap(windows: string[]): Promise<string[]> {
+  const seen: string[] = [];
+  const handlers = new Map<string, (e: unknown) => void>();
+  const clients = windows.map((url) => ({ url, focus: async () => { seen.push(`focus ${url}`); }, postMessage: (m: { url: string }) => { seen.push(`open ${m.url} in ${url}`); } }));
+  const self = {
+    location: { origin: 'https://xexam.example.com' }, addEventListener: (type: string, fn: (e: unknown) => void) => handlers.set(type, fn),
+    clients: { matchAll: async () => clients, openWindow: async (url: string) => { seen.push(`window ${url}`); } },
+  };
+  vm.runInNewContext(src, { self, URL });
+  let done: Promise<unknown> = Promise.resolve();
+  handlers.get('notificationclick')!({ notification: { close: () => {}, data: { url: '/#/study' } }, waitUntil: (p: Promise<unknown>) => { done = p; } });
+  await done;
+  return seen;
+}
+
+test('a tapped notification goes to a window of the app, not to another page of the same address', async () => {
+  const licence = 'https://xexam.example.com/fonts/Xiaolai-OFL.txt';
+  const app = 'https://xexam.example.com/#/records';
+  assert.deepEqual(await tap([licence, app]), [`focus ${app}`, `open /#/study in ${app}`]);
+  assert.deepEqual(await tap([licence, 'https://elsewhere.example/']), ['window /#/study']);
+  assert.deepEqual(await tap(['https://xexam.example.com/index.html#/']), ['focus https://xexam.example.com/index.html#/', 'open /#/study in https://xexam.example.com/index.html#/']);
 });

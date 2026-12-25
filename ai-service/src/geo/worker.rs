@@ -97,9 +97,12 @@ async fn serve_batch(app: &AppState, jobs: Vec<GeoJob>) {
             let result: Result<GeoPlace, FailureCode> = match r {
                 Ok(place) => Ok(place),
                 Err(f) => {
-                    app.0
-                        .geo
-                        .log_failure(&host_for_log(app), f.code, crate::util::unix_now());
+                    // The 429 that started a pause has its line; the lookups held back after it get none
+                    if !f.is_own_limit() {
+                        app.0
+                            .geo
+                            .log_failure(&host_for_log(app), f.code, crate::util::unix_now());
+                    }
                     Err(f.code)
                 }
             };

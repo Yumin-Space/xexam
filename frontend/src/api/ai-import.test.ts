@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import { ApiError, errorFromResponse, getJson, setAuthHandler, setRetryPause, type AuthProblem } from './client.ts';
-import { abortError, UPLOAD_PATH, uploadImport, type XhrLike } from './ai-import.ts';
+import { UPLOAD_PATH, uploadImport } from './ai-import.ts';
+import { abortError, type XhrLike } from './upload-xhr.ts';
 
 class FakeXhr implements XhrLike {
   method = '';

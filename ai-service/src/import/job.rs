@@ -14,13 +14,14 @@ use crate::gen::prompt::Prompt;
 use crate::gen::run::{FailCode, JobLimits, Outcome, Run};
 use crate::gen::runner::{
     create_bank, drive, fail_job, log_failed, random_bytes, run_detail, static_up_code,
-    wait_for_place, CallOpts, CallResult, CreateStop, Ctx, Stop, StopWhy,
+    wait_for_place, written, CallOpts, CallResult, CreateStop, Ctx, Stop, StopWhy,
 };
 use crate::gen::Composition;
 use crate::identity::Identity;
 use crate::import::classify::{self, Verdict};
 use crate::import::convert::{self, ConvertSpec};
 use crate::import::count;
+use crate::import::key::{self, KeyAnswer};
 use crate::import::lines::{lines, total_chars, windows, Window};
 use crate::import::material::{self, Excerpt};
 use crate::import::segment::{self, Seg};
@@ -228,11 +229,14 @@ async fn run_import(
             return;
         }
     };
+    let (pages, unreadable) = (doc.pages, doc.unreadable);
     drop(doc);
     let Recognised {
         mode,
         lines,
         segs,
+        key,
+        too_long,
         total: questions_total,
         approx,
         whole,
@@ -244,46 +248,71 @@ async fn run_import(
         Mode::Questions => segs.len(),
         Mode::Material => job.comp.single + job.comp.multi,
     };
+    let specs: Vec<ConvertSpec> = segs
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let mut spec = convert::make_spec(&segment::region(&lines, s), s.kind);
+            if let Some(answer) = key.get(&i) {
+                spec.apply_key(answer);
+            }
+            spec
+        })
+        .collect();
+    // questions whose answer the model decides (the file gives none)
+    let ai_answers = |taken: &dyn Fn(usize) -> bool| {
+        let open = specs
+            .iter()
+            .enumerate()
+            .filter(|(i, s)| !s.stated && taken(*i));
+        open.count()
+    };
     let confirm_secs = Knobs::get(&app.0.knobs.confirm_secs);
     let now = unix_now();
-    let wrote = app
-        .0
-        .store
-        .write(|tx| -> rusqlite::Result<usize> {
-            let Some(row) = jobs::get(tx, job.task)? else {
-                return Ok(0);
-            };
-            if !row.active() {
-                return Ok(0);
-            }
-            let mut p = row.payload.clone();
-            if let Some(o) = p.as_object_mut() {
-                o.insert("mode".into(), json!(mode.as_str()));
-                if mode == Mode::Questions {
-                    // A-OWNER-47: the confirm says "N found, the first M are imported"
-                    // `found` repeats `total` (the name the front end of v1.1 reads, A-OWNER-70)
-                    o.insert("total".into(), json!(questions_total));
-                    o.insert("found".into(), json!(questions_total));
-                    o.insert("taken".into(), json!(segs.len()));
-                    // "about N": the model and the local count of answer choices disagree
-                    o.insert("approx".into(), json!(approx));
+    let wrote = app.0.store.write(|tx| -> rusqlite::Result<usize> {
+        let Some(row) = jobs::get(tx, job.task)? else {
+            return Ok(0);
+        };
+        if !row.active() {
+            return Ok(0);
+        }
+        let mut p = row.payload.clone();
+        if let Some(o) = p.as_object_mut() {
+            o.insert("mode".into(), json!(mode.as_str()));
+            if mode == Mode::Questions {
+                // A-OWNER-47: the confirm says "N found, the first M are imported"
+                // `found` repeats `total` (the name the front end of v1.1 reads, A-OWNER-70)
+                o.insert("total".into(), json!(questions_total));
+                o.insert("found".into(), json!(questions_total));
+                o.insert("taken".into(), json!(segs.len()));
+                // "about N": the model and the local count of answer choices disagree
+                o.insert("approx".into(), json!(approx));
+                // questions over the length limit: left out, named before the confirm
+                if !too_long.is_empty() {
+                    o.insert("tooLong".into(), json!(too_long));
                 }
-                o.insert(
-                    "confirmBy".into(),
-                    json!(now + i64::try_from(confirm_secs).unwrap_or(1800)),
-                );
+                let n = ai_answers(&|i| !too_long.contains(&(i + 1)));
+                o.insert("aiAnswers".into(), json!(n));
             }
-            jobs::update_payload(
-                tx,
-                job.task,
-                &p,
-                Some(i64::try_from(goal).unwrap_or(0)),
-                now,
-            )?;
-            jobs::set_phase(tx, job.task, "confirm", now)
-        })
-        .unwrap_or(0);
-    if wrote == 0 {
+            if unreadable > 0 {
+                o.insert("unreadable".into(), json!(unreadable));
+                o.insert("pages".into(), json!(pages));
+            }
+            o.insert(
+                "confirmBy".into(),
+                json!(now + i64::try_from(confirm_secs).unwrap_or(1800)),
+            );
+        }
+        jobs::update_payload(
+            tx,
+            job.task,
+            &p,
+            Some(i64::try_from(goal).unwrap_or(0)),
+            now,
+        )?;
+        jobs::set_phase(tx, job.task, "confirm", now)
+    });
+    if written(job.task, wrote) == 0 {
         return;
     }
     tracing::info!(
@@ -341,8 +370,8 @@ async fn run_import(
     let changed = app
         .0
         .store
-        .write(|tx| jobs::mark_running(tx, job.task, now, false))
-        .unwrap_or(0);
+        .write(|tx| jobs::mark_running(tx, job.task, now, false));
+    let changed = written(job.task, changed);
     if changed == 0 {
         return;
     }
@@ -369,19 +398,15 @@ async fn run_import(
     let seed = crate::gen::rng::Rng::seed_from_key(&job.key);
     // The per-job call ceiling of a file import, from the AI settings (A-OWNER-36b): the same for everyone
     let hard_cap = usize::try_from(app.0.limits().import_max_calls).unwrap_or(25);
-    let (mut run, specs, excerpts): (Run, Vec<ConvertSpec>, Vec<Excerpt>) = match mode {
+    let (mut run, excerpts): (Run, Vec<Excerpt>) = match mode {
         Mode::Questions => {
-            let specs: Vec<ConvertSpec> = segs
-                .iter()
-                .map(|s| convert::make_spec(&segment::region(&lines, s), s.kind))
-                .collect();
             let plan = convert::convert_plan(&specs, job.call_chars, seed);
             let limits = JobLimits::for_convert(&plan);
             (
                 Run::new_convert(plan, specs.clone(), limits, job.call_chars)
+                    .with_skipped(&too_long)
                     .with_hard_cap(hard_cap)
                     .with_unlimited(unlimited),
-                specs,
                 Vec::new(),
             )
         }
@@ -402,7 +427,6 @@ async fn run_import(
                 Run::new(plan, Deduper::new(Vec::new(), Vec::new()), limits)
                     .with_hard_cap(hard_cap)
                     .with_unlimited(unlimited),
-                Vec::new(),
                 ex,
             )
         }
@@ -537,8 +561,8 @@ async fn run_import(
     let set = app
         .0
         .store
-        .write(|tx| jobs::set_phase(tx, job.task, "saving", now))
-        .unwrap_or(0);
+        .write(|tx| jobs::set_phase(tx, job.task, "saving", now));
+    let set = written(job.task, set);
     if set == 0 {
         return;
     }
@@ -570,31 +594,28 @@ async fn run_import(
                 o.insert("found".into(), json!(questions_total));
                 o.insert("taken".into(), json!(goal));
                 o.insert("approx".into(), json!(approx));
+                o.insert("aiAnswers".into(), json!(ai_answers(&|i| run.is_filled(i))));
             }
             let now = unix_now();
-            let n = app
-                .0
-                .store
-                .write(|tx| -> rusqlite::Result<usize> {
-                    tx.execute(
-                        "UPDATE tasks SET made = ?2 WHERE id = ?1",
-                        rusqlite::params![job.task, questions.len() as i64],
-                    )?;
-                    jobs::finish(
-                        tx,
-                        job.task,
-                        &End {
-                            state: "done",
-                            error: None,
-                            charged: true,
-                            result: Some(&result),
-                            seen: false,
-                        },
-                        now,
-                    )
-                })
-                .unwrap_or(0);
-            if n > 0 {
+            let n = app.0.store.write(|tx| -> rusqlite::Result<usize> {
+                tx.execute(
+                    "UPDATE tasks SET made = ?2 WHERE id = ?1",
+                    rusqlite::params![job.task, questions.len() as i64],
+                )?;
+                jobs::finish(
+                    tx,
+                    job.task,
+                    &End {
+                        state: "done",
+                        error: None,
+                        charged: true,
+                        result: Some(&result),
+                        seen: false,
+                    },
+                    now,
+                )
+            });
+            if written(job.task, n) > 0 {
                 app.0.activity(
                     crate::activity::Event::new(Some(&job.who), "ai.import.create", &job.client)
                         .object(reply.name.clone())
@@ -667,6 +688,10 @@ struct Recognised {
     mode: Mode,
     lines: Vec<String>,
     segs: Vec<Seg>,
+    /// The answers of the file's answer key, by position in `segs`
+    key: HashMap<usize, KeyAnswer>,
+    /// Questions whose source text is over the limit (1-based): left out
+    too_long: Vec<usize>,
     /// Questions in the file (>= `segs.len()`; more when the import takes only the first ones, A-OWNER-47)
     total: usize,
     /// The count is shown as "about N": the model and the local count of answer choices differ by more than a few
@@ -930,6 +955,8 @@ async fn recognise_whole(
         mode: Mode::Material,
         lines: lines.to_vec(),
         segs: Vec::new(),
+        key: HashMap::new(),
+        too_long: Vec::new(),
         total: 0,
         approx: false,
         whole: Some(whole.clone()),
@@ -952,15 +979,15 @@ async fn recognise_whole(
     }
     // the file's own count is exact (A-OWNER-70); the import takes the first `max_questions` (A-OWNER-47)
     let total = segs.len();
+    let key = key::answer_key(lines, &mut segs);
     segs.truncate(max_questions);
-    if let Some(n) = segment::too_long(lines, &segs, MAX_QUESTION_CHARS) {
-        *error_arg = Some(json!(n));
-        return Err(Stop::Fail("ai.import.tooLongQuestion"));
-    }
+    let too_long = too_long_of(lines, &segs, error_arg)?;
     Ok(Some(Recognised {
         mode: Mode::Questions,
         lines: lines.to_vec(),
         segs,
+        key,
+        too_long,
         total,
         approx: count::uncertain(total, lines),
         whole: Some(whole.clone()),
@@ -1029,8 +1056,8 @@ async fn recognise(
     let changed = app
         .0
         .store
-        .write(|tx| jobs::mark_running(tx, job.task, now, false))
-        .unwrap_or(0);
+        .write(|tx| jobs::mark_running(tx, job.task, now, false));
+    let changed = written(job.task, changed);
     if changed == 0 {
         return Err(Stop::Cancelled(StopWhy::Cancel));
     }
@@ -1109,6 +1136,8 @@ async fn recognise(
                     mode: Mode::Material,
                     lines: full,
                     segs: Vec::new(),
+                    key: HashMap::new(),
+                    too_long: Vec::new(),
                     total: 0,
                     approx: false,
                     whole: None,
@@ -1150,6 +1179,8 @@ async fn recognise(
             mode: Mode::Material,
             lines: full,
             segs: Vec::new(),
+            key: HashMap::new(),
+            too_long: Vec::new(),
             total: 0,
             approx: false,
             whole: None,
@@ -1157,10 +1188,8 @@ async fn recognise(
             route: route.clone(),
         });
     }
-    if let Some(n) = segment::too_long(&full, &found, MAX_QUESTION_CHARS) {
-        *error_arg = Some(json!(n));
-        return Err(Stop::Fail("ai.import.tooLongQuestion"));
-    }
+    let key = key::answer_key(&uncut, &mut found);
+    let too_long = too_long_of(&full, &found, error_arg)?;
     // the number of questions in the file: exact when every window was read, else what the local count and the model saw
     let total_found = if seen >= job.max_questions {
         seen.max(local.question_like)
@@ -1172,12 +1201,29 @@ async fn recognise(
         mode: Mode::Questions,
         lines: full,
         segs: found,
+        key,
+        too_long,
         total: total_found,
         approx,
         whole: None,
         at: Instant::now(),
         route,
     })
+}
+
+/// The questions over the length limit. They are left out of the import; a file with nothing else fails, with the number
+/// of the first one.
+fn too_long_of(
+    lines: &[String],
+    segs: &[Seg],
+    error_arg: &mut Option<Value>,
+) -> Result<Vec<usize>, Stop> {
+    let long = segment::too_long(lines, segs, MAX_QUESTION_CHARS);
+    if !long.is_empty() && long.len() == segs.len() {
+        *error_arg = Some(json!(long[0]));
+        return Err(Stop::Fail("ai.import.tooLongQuestion"));
+    }
+    Ok(long)
 }
 
 /// A prompt with the retry note appended to its user text (after everything that can be cached).

@@ -15,11 +15,11 @@ import { EFFORT_FAMILIES, EFFORT_PARAM, PROVIDER_NAME, providerIcon, type Effort
 import { refreshAi } from '../../state/actions.ts';
 import {
   blankForm, confirmHostOf, connBad, connGroups, connOn, connPayload, connResult, defaultUrl, fieldOfError, fieldsOf, FORMATS, formOf, formProblem, GATEWAY_AUTHS,
-  GATEWAY_PLACEHOLDER, headerClash, hostOf, httpWarning, inferFormat, isDirty, isRotation, keyAfter, keyLine, newDefaultChoices,
+  GATEWAY_PLACEHOLDER, headerClash, hostOf, httpWarning, inferFormat, isDirty, isRotation, keyAfter, keyLine, mergeConnForm, newDefaultChoices,
   PROVIDERS, refKey, parseRefKey, reusableFrom, suggestName, urlAfterSwitch, type ConnForm, type ConnResult,
 } from '../../domain/ai-settings.ts';
 import { aiCodeText, errorText } from '../../i18n/errors.ts';
-import { t, uiLang, type MsgKey } from '../../i18n/index.ts';
+import { t, tn, uiLang, type MsgKey } from '../../i18n/index.ts';
 import type { AiConnection, AiProvider, AiSettings, AiSlot, ModelRef } from '../../types/api.ts';
 import { ask, dialogTitleId } from '../../utils/dialog.ts';
 import { h } from '../../utils/dom.ts';
@@ -27,7 +27,7 @@ import { toast } from '../../utils/toast.ts';
 import { followFamily, inferFamily, savedFamily, type FamilyChoice } from './family.ts';
 import { loadModels } from './models.ts';
 import { reasonText, aiDown } from './status.ts';
-import { A, adopt, listSep, redraw, setGroupOpen } from './state.ts';
+import { A, adopt, connErrorText, connTurns, listSep, redraw, restoreFocus, setGroupOpen } from './state.ts';
 
 const PROVIDER_LABEL: Record<AiProvider, MsgKey> = {
   openai: 'ai.set.provider.openai', anthropic: 'ai.set.provider.anthropic', gateway: 'ai.set.provider.gateway',
@@ -36,7 +36,7 @@ const GATEWAY_AUTH_LABEL: Record<string, string> = {
   bearer: 'Authorization: Bearer', 'x-api-key': 'x-api-key', 'cf-aig-authorization': 'cf-aig-authorization',
 };
 
-const resultText = (r: ConnResult): string => (r.ok ? t(r.key, { n: r.n }) : t(r.key, { reason: aiCodeText(r.code) }));
+const resultText = (r: ConnResult): string => (r.ok ? tn(r.key, r.n) : t(r.key, { reason: aiCodeText(r.code) }));
 
 /** The names of the slots a connection serves ("Default, Chat") */
 export const usedByText = (slots: readonly AiSlot[]): string => slots.map((k) => t(`ai.set.slot.${k}` as MsgKey)).join(listSep(uiLang()));
@@ -84,6 +84,7 @@ function openForm(c: AiConnection | null): void {
   if (!s || A.connBusy) return;
   A.open = c ? c.id : 'new';
   A.form = c ? formOf(c) : blankForm(s.defaults);
+  A.formBase = c;
   fam = c ? savedFamily(c.effortFamily, A.form.provider, A.form.format, A.form.baseUrl) : { value: inferFamily(A.form.provider, A.form.format, A.form.baseUrl), byHand: false };
   A.fieldErr = {};
   A.connMsg = null;
@@ -96,6 +97,7 @@ export function closeForm(): void {
   const was = A.open;
   A.open = null;
   A.form = null;
+  A.formBase = null;
   A.fieldErr = {};
   A.connMsg = null;
   stopTicker();
@@ -107,16 +109,40 @@ export function closeForm(): void {
 export function forgetConnectionForm(): void {
   A.open = null;
   A.form = null;
+  A.formBase = null;
   A.fieldErr = {};
   A.connMsg = null;
   stopTicker();
+}
+
+/** The connection of the open form was changed or deleted elsewhere: reads it again. Fields not touched here follow it, the
+ *  rest stays for the administrator to check; the next save starts from the new state */
+async function rebaseForm(base: AiConnection): Promise<void> {
+  try {
+    adopt(await fetchAiSettings());
+  } catch {
+    A.connMsg = { ok: false, text: t('ai.err.conflict') };
+    return;
+  }
+  const now = A.settings?.connections.find((c) => c.id === base.id);
+  if (!A.form || A.open !== base.id) return;
+  if (!now) {
+    forgetConnectionForm();
+    toast(t('ai.set.conn.gone', { name: base.name }), 6000);
+    return;
+  }
+  A.form = mergeConnForm(A.form, base, now);
+  if (fam.value === base.effortFamily) fam = savedFamily(now.effortFamily, A.form.provider, A.form.format, A.form.baseUrl);
+  A.formBase = now;
+  A.connMsg = { ok: false, text: t('ai.set.conn.changedElsewhere') };
 }
 
 async function saveForm(confirmHost?: string): Promise<void> {
   const s = A.settings;
   const f = A.form;
   if (!s || !f || A.connBusy || A.open == null) return;
-  const saved = typeof A.open === 'number' ? s.connections.find((c) => c.id === A.open) ?? null : null;
+  // As it was when the form opened, not the newest one: its `rev` tells the service when someone else changed it meanwhile
+  const saved = A.formBase;
   if (formProblem(f)) {
     A.fieldErr = { name: aiCodeText('ai.badName') };
     redraw();
@@ -136,13 +162,17 @@ async function saveForm(confirmHost?: string): Promise<void> {
   startTicker('ai-c-save');
   let again: string | null = null;
   try {
-    const a = await saveConnection({ ...connPayload(saved, f, confirmHost), effortFamily: fam.value });
+    const save = (): ReturnType<typeof saveConnection> => saveConnection({ ...connPayload(saved, f, confirmHost), effortFamily: fam.value });
+    const a = saved ? await connTurns.run(saved.id, save) : await save();
+    // Signed out while it waited
+    if (!a) return;
     adopt(a.settings);
     const r = connResult(a, rotation);
     if (a.ok && a.saved) {
       // Saved: the typed keys are forgotten, the card shows the result line
       A.open = null;
       A.form = null;
+      A.formBase = null;
       A.connMsg = { ok: true, text: resultText(r) };
       // The new connection starts on: its group opens so it can be seen
       setGroupOpen('on', true);
@@ -162,18 +192,12 @@ async function saveForm(confirmHost?: string): Promise<void> {
       stopTicker();
       redraw();
       if (!(await ask({ title: t('ai.set.reuse.title'), body: t('ai.set.reuse.body', { host, oldHost }), ok: t('ai.set.reuse.ok'), danger: true }))) again = null;
+    } else if (saved && e instanceof ApiError && (e.code === 'ai.conflict' || e.code === 'ai.notFound')) {
+      await rebaseForm(saved);
     } else {
       const where = e instanceof ApiError ? fieldOfError(e) : null;
       if (where) A.fieldErr[where] = errorText(e);
-      else if (!aiDown(e)) A.connMsg = { ok: false, text: errorText(e) };
-      // Someone else saved this connection meanwhile: read it again (the form keeps what is typed)
-      if (e instanceof ApiError && e.code === 'ai.conflict') {
-        try {
-          adopt(await fetchAiSettings());
-        } catch {
-          /* the error line is shown anyway */
-        }
-      }
+      else if (!aiDown(e)) A.connMsg = { ok: false, text: connErrorText(e) };
     }
   }
   A.connBusy = false;
@@ -183,7 +207,7 @@ async function saveForm(confirmHost?: string): Promise<void> {
     await saveForm(again);
     return;
   }
-  document.getElementById(A.open == null ? 'ai-c-add' : 'ai-c-save')?.focus();
+  restoreFocus(A.open == null ? 'ai-c-add' : 'ai-c-save');
 }
 
 async function retest(c: AiConnection): Promise<void> {
@@ -193,7 +217,9 @@ async function retest(c: AiConnection): Promise<void> {
   redraw();
   startTicker(`ai-c-retest-${c.id}`);
   try {
-    const a = await testConnection(c.id);
+    // Waits while a model of this connection is being tested
+    const a = await connTurns.run(c.id, () => testConnection(c.id));
+    if (!a) return;
     adopt(a.settings);
     A.retest[c.id] = { busy: false, msg: { ok: a.ok, text: resultText(connResult(a, false)) } };
     if (a.ok) {
@@ -202,11 +228,11 @@ async function retest(c: AiConnection): Promise<void> {
     }
     void refreshAi(true);
   } catch (e) {
-    A.retest[c.id] = { busy: false, msg: aiDown(e) ? null : { ok: false, text: errorText(e) } };
+    A.retest[c.id] = { busy: false, msg: aiDown(e) ? null : { ok: false, text: connErrorText(e) } };
   }
   stopTicker();
   redraw();
-  document.getElementById(`ai-c-retest-${c.id}`)?.focus();
+  restoreFocus(`ai-c-retest-${c.id}`);
 }
 
 // ---------------------------------------------------------------- on / off (v1.9)
@@ -238,7 +264,7 @@ async function toggleConn(c: AiConnection, on: boolean): Promise<void> {
   }
   A.connOnBusy = null;
   redraw();
-  document.getElementById(`ai-c-on-${c.id}`)?.focus();
+  restoreFocus(`ai-c-on-${c.id}`);
 }
 
 // ---------------------------------------------------------------- delete
@@ -314,7 +340,7 @@ async function removeConnection(c: AiConnection): Promise<void> {
     }
   }
   redraw();
-  document.getElementById('ai-c-add')?.focus();
+  restoreFocus('ai-c-add');
 }
 
 // ---------------------------------------------------------------- the cards

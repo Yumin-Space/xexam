@@ -6,7 +6,7 @@
 // Mouse hover or visible keyboard focus shows a question, a tap / click pins it (again unpins), Escape clears a pin; the
 // detail region under the board is aria-live polite.
 import { htmlLang } from '../domain/language.ts';
-import { boardLayout, detailId, podiumOrder, togglePin, type BoardLayout, type WrongRow } from '../domain/dash.ts';
+import { boardLayout, boardWidthIn, detailId, podiumOrder, togglePin, type BoardLayout, type WrongRow } from '../domain/dash.ts';
 import { circlePoly, hachure, rng, sketchCircle, sketchCurve } from '../domain/sketch.ts';
 import { t } from '../i18n/index.ts';
 import { onClearUserData } from '../state/store.ts';
@@ -23,8 +23,9 @@ export function keepPick(ids: readonly string[]): void {
   if (!ids.includes(pick.hover ?? '')) pick.hover = null;
 }
 
-/** The last width a board was drawn at: the next render starts from it, so a repaint does not jump */
-let boardWidth = 270;
+/** The last width a board was drawn at: the next render starts from it, so a repaint does not jump (0 = none yet: a guess) */
+let boardWidth = 0;
+const startWidth = (): number => boardWidth || boardWidthIn(document.documentElement.clientWidth, window.innerHeight);
 
 const SVGNS = 'http://www.w3.org/2000/svg';
 
@@ -44,7 +45,7 @@ export const strokes = (ds: readonly string[], cls: string): SVGPathElement[] =>
  * ResizeObserver; it stops once the board has left the page).
  */
 export function fitBoard(board: HTMLElement, draw: (w: number) => void): void {
-  let drawn = boardWidth;
+  let drawn = startWidth();
   draw(drawn);
   if (typeof ResizeObserver === 'undefined') return;
   const ro = new ResizeObserver(() => {
@@ -123,7 +124,7 @@ export function chalkBoard(rows: readonly WrongRow[], stats: (row: WrongRow) => 
   for (const r of rows) { labels[r.rank] = missesText(r.wrong); counts[r.rank] = r.wrong; }
   const buttons = new Map<string, HTMLButtonElement>();
   const rankOf = new Map(rows.map((r) => [r.id, r.rank]));
-  let lay = boardLayout(boardWidth, labels, counts);
+  let lay = boardLayout(startWidth(), labels, counts);
   // The ring around the shown point lives in its own group: hover, focus and taps redraw only it (and the buttons' state)
   const ring = svg('g', { class: 'dash-chalk-ring' });
   const drawRing = (): void => {

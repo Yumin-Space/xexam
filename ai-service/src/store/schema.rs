@@ -1,4 +1,5 @@
-//! Schema of the AI database `xexam-ai.db` (spec 2.2, plus the `limits` table of 14.1). Schema version 10 (v2.0: the
+//! Schema of the AI database `xexam-ai.db` (spec 2.2, plus the `limits` table of 14.1). Schema version 12
+//! (v3.8) only adds `messages.answer_key` (`V38_COLUMNS`) and the index `idx_study_shared_stats`, 11 (v2.1) the `V21_COLUMNS`. Schema version 10 (v2.0: the
 //! retired `secrets` table and the retired `settings` / `limits` / `chats` columns are dropped, see `RETIRED_TABLES` and
 //! `RETIRED_COLUMNS`; the history texts below still create them, every path drops them at the end). Schema 9 (v1.9: the
 //! `V9_COLUMNS`, the rebuilt `model_slots` with `hint` + `explain` instead of `study`, the Gemma effort fold). Schema 8: the tables of
@@ -8,10 +9,10 @@
 //! `geo_settings` table (external IP-location lookup); nothing is backfilled.
 
 /// Value of `meta.schema` written by this version.
-pub const SCHEMA_VERSION: &str = "11";
+pub const SCHEMA_VERSION: &str = "12";
 
 /// The schema versions upgraded by this version (after a backup copy).
-pub const UPGRADABLE: [&str; 10] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"];
+pub const UPGRADABLE: [&str; 11] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"];
 
 /// Retired before v2.0, dropped by the schema-10 step (only when present). The history lists `V*_COLUMNS` still add them
 /// (a new file and an upgrade replay the same steps); the same-version repair never re-adds them.
@@ -430,6 +431,10 @@ pub const V21_COLUMNS: [(&str, &str, &str); 2] = [
     ("chats", "pick_effort", "pick_effort TEXT"),
 ];
 
+/// v3.8 (schema 12): the answer key an explanation was written for (JSON array of letters or choice indexes, in the
+/// order of the bank), on the assistant message only. NULL = a message of before v3.8, a hint, a summary or AI Chat.
+pub const V38_COLUMNS: [(&str, &str, &str); 1] = [("messages", "answer_key", "answer_key TEXT")];
+
 /// v1.9 (schema 9), added at open like `V16_COLUMNS`: the per-connection on/off switch and the global provider pacing
 /// (one setting for AI generation and import).
 pub const V9_COLUMNS: [(&str, &str, &str); 4] = [
@@ -531,6 +536,7 @@ CREATE TABLE IF NOT EXISTS study_shared (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_study_shared_key ON study_shared(question_id, content_hash, kind, lang);
 CREATE INDEX IF NOT EXISTS idx_study_shared_used ON study_shared(COALESCE(last_hit_at, updated_at));
+CREATE INDEX IF NOT EXISTS idx_study_shared_stats ON study_shared(last_hit_at, hits);
 
 CREATE TABLE IF NOT EXISTS gen_items (
   task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,

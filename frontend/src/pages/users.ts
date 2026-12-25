@@ -12,8 +12,8 @@
 // (performance.now() + retryAfter, so the computer clocks of server and browser need not agree), a one-second timer rewrites the
 // tags while the page is open and a lock runs, and when a lock ends the list is read again (the next round, tries left).
 // The list is also read again quietly when the window comes back into view or gets the focus, and every 30 seconds while the
-// page is visible, so a lock that starts while the page is open shows up (never while a form or dialog is open, or a change
-// runs, so nothing typed or focused is redrawn away).
+// page is visible, so a lock that starts while the page is open shows up (never while a form or dialog is open, a select is in use
+// or a change runs, so nothing typed or focused is redrawn away); the page is drawn again only when the answer differs (listKey).
 // v0.8: each plain user's row has an "AI+ service" switch (no confirmation; switching off keeps their AI data) and the AI+
 // badge; the New user form has an AI+ box under the role. Round 2 (owner): the switches and the box exist only while AI+
 // is available (ai-service connected and the AI+ service on in AI settings; `aiAvailable` of every list answer,
@@ -45,7 +45,7 @@ import { signOutTargets } from '../domain/devices.ts';
 import { pager } from '../components/pager.ts';
 import { planeState } from '../domain/push-plane.ts';
 import { FROM_HOURS, PUSH_KINDS, TO_HOURS, hourLabel, kindView, windowChange, windowIsAllDay, windowWraps } from '../domain/push-kinds.ts';
-import { field, passwordLengthOk, usernameOk } from '../components/fields.ts';
+import { field, passwordLengthOk, usernameOk, type Field } from '../components/fields.ts';
 import { looksLikeEmail } from '../domain/user-name.ts';
 import { iconButton, shortLabel, withReason } from '../components/icon-button.ts';
 import { miniIcon, type MiniIcon } from '../components/mini-icons.ts';
@@ -60,9 +60,9 @@ import {
   placeLocation, presetDraft, type GeoForm, type GeoProblem,
 } from '../domain/geo-source.ts';
 import { USER_TABS, hashOfUserTab, userTabOfHash, type UserTab } from '../domain/users-tabs.ts';
-import { USERS_PAGE_SIZE, USERS_PAGE_SIZE_PHONE, USER_SORTS, inUsersArea, isOnline, pageOfUser, pageUsers, viewQuery, viewSort, type UserSort } from '../domain/users-sort.ts';
+import { USERS_PAGE_SIZE, USERS_PAGE_SIZE_PHONE, USER_SORTS, inUsersArea, pageOfUser, pageUsers, viewQuery, viewSort, type UserSort } from '../domain/users-sort.ts';
 import { lockNote, lockView } from '../domain/lock.ts';
-import { SEARCH_FROM, aiLineKind, createAi, factPlan, isServiceOff, lockUntilLabel, fullAt } from '../domain/user-admin.ts';
+import { SEARCH_FROM, aiLineKind, createAi, factPlan, isServiceOff, listKey, lockUntilLabel, fullAt } from '../domain/user-admin.ts';
 import { secondsLeft } from '../domain/wait.ts';
 import { errorText } from '../i18n/errors.ts';
 import { t, tn, uiLang, type MsgKey } from '../i18n/index.ts';
@@ -124,6 +124,8 @@ let asking = false;
 /** The inline "Add user" form */
 const add = {
   open: false, username: '', password: '', role: 'user' as Role, shown: false, busy: false, error: null as string | null,
+  /** The field `error` is about: marked, with the text under it (null: the text stands above the buttons) */
+  errorField: null as 'us-add-name' | 'us-add-pass' | null,
   /**
    * The question banks the new user sees: nothing ticked and "Include banks imported later" off by default (owner, v0.6.5),
    * so they see none until chosen; with (v0.8) "Manage banks", the bank-manager permission (off by default)
@@ -134,6 +136,8 @@ const add = {
 };
 /** The element to focus after the next render */
 let focusNext: string | null = null;
+/** Also scroll it into the free area under the top bar (a refused form: its field may be far above the button) */
+let focusScroll = false;
 /** US-8: the row of the user just created: scrolled into view, highlighted for 2 s, its name focused (after the next render) */
 let newRowId: number | null = null;
 let newRowShown = false;
@@ -153,7 +157,7 @@ const POLL_MS = 30_000;
 
 function resetAdd(): void {
   Object.assign(add, {
-    open: false, username: '', password: '', role: 'user', shown: false, busy: false, error: null, banks: draftOf([], false), ai: false,
+    open: false, username: '', password: '', role: 'user', shown: false, busy: false, error: null, errorField: null, banks: draftOf([], false), ai: false,
   });
 }
 
@@ -205,6 +209,8 @@ onSignedIn(() => {
   pushError = null;
   loadError = null;
   actionError = null;
+  // a key typed by the administrator before must not be shown to the next one
+  geoReset();
 });
 
 const onUsersPage = (): boolean => S.route.name === 'users';
@@ -273,7 +279,9 @@ function startTicker(): void {
 function quietRefresh(): void {
   if (!onUsersPage() || S.authView || document.visibilityState !== 'visible') return;
   if (!users || loading || busyId != null || asking || add.open) return;
-  void load();
+  // the list of a select may be open: a redraw would close it while the person chooses
+  if (document.activeElement instanceof HTMLSelectElement && document.activeElement.closest('.page-users')) return;
+  void load(true);
 }
 
 function stopPoller(): void {
@@ -289,23 +297,46 @@ function startPoller(): void {
 document.addEventListener('visibilitychange', quietRefresh);
 window.addEventListener('focus', quietRefresh);
 
-async function load(): Promise<void> {
+/** What the page is drawn from (without the seconds of the locks, which run on every read) */
+const pageKey = (): string => JSON.stringify([
+  users && listKey({ users, aiAvailable, signinInfo, geoSource, aiServiceUp }), pushData, pushError == null ? null : errorText(pushError),
+]);
+/** The key of what is on screen (renderUsers): memory may be newer, a read or a change can fill it without a draw */
+let shownKey = '';
+
+/**
+ * Reads the list and draws the page when something on it differs from the screen. `quiet` (the poll, the window coming back): the notification data
+ * is read at the same time, so the page is drawn once at most.
+ */
+async function load(quiet = false): Promise<void> {
   wanted = false;
-  pushWanted = true;
   loading = true;
   const mine = ++seq;
+  const push = quiet && !pushLoading && (pushFeatureOn() || pushData != null) ? readPush() : null;
+  if (!push) pushWanted = true;
+  let changed = false;
   try {
     const answer = await fetchUsers();
-    if (mine !== seq) return;
-    take(answer);
-    loadError = null;
+    if (mine === seq) {
+      // (geo: the location settings are read again by the next draw, see take)
+      changed = loadError != null;
+      take(answer);
+      loadError = null;
+      changed ||= !geo.loaded;
+    }
   } catch (e) {
-    if (mine !== seq) return;
-    loadError = e;
-  } finally {
-    if (mine === seq) loading = false;
+    if (mine === seq) {
+      loadError = e;
+      changed = true;
+    }
   }
-  if (onUsersPage()) render();
+  if (mine === seq) loading = false;
+  // A newer list took over: only the notification data of this read is left to draw
+  else if (!push) return;
+  await push;
+  if (!onUsersPage()) return;
+  if (changed || pageKey() !== shownKey) render();
+  else if (pushWanted && !pushLoading && pushFeatureOn()) void loadPush();
 }
 
 /** The list and the AI+ availability of an answer (every answer has both) */
@@ -315,6 +346,8 @@ function take(answer: UsersList): void {
   signinInfo = answer.signinInfo;
   geoSource = answer.geoSource;
   aiServiceUp = answer.aiServiceUp;
+  // ai-service is back: the location settings, shown as "not reachable" until now, can be read
+  if (aiServiceUp && geo.noService) geo.loaded = false;
   noteLocks(answer.users);
 }
 
@@ -339,11 +372,39 @@ function refreshAfter(e: unknown): void {
 
 function focusAfter(root: HTMLElement): void {
   const id = focusNext;
+  const scroll = focusScroll;
   focusNext = null;
+  focusScroll = false;
   if (!id) return;
   queueMicrotask(() => {
-    if (root.isConnected) document.getElementById(id)?.focus({ preventScroll: true });
+    const el = root.isConnected ? document.getElementById(id) : null;
+    el?.focus({ preventScroll: true });
+    if (el && scroll) showField(el);
   });
+}
+
+/** Scrolls a field with its label and message into the free area under the top bar, unless it is there already */
+function showField(el: HTMLElement): void {
+  const box = (el.closest('.fld') ?? el).getBoundingClientRect();
+  const topH = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--top-h')) || 0;
+  if (box.top >= topH && box.bottom <= window.innerHeight) return;
+  scrollToY(Math.max(0, box.top + window.scrollY - topH - 12), true);
+}
+
+/**
+ * After a dialog: when the focus was lost (the list was drawn again behind it, so the button that opened it is gone), it goes to the
+ * same button of the new list, else to the row's name, else to the heading of the list
+ */
+function refocus(opener: string): void {
+  if (!onUsersPage() || focusNext) return;
+  const now = document.activeElement;
+  if (now && now !== document.body && now.isConnected) return;
+  const row = /-(\d+)$/.exec(opener)?.[1];
+  const usable = (id: string): HTMLElement | null => {
+    const el = id ? document.getElementById(id) : null;
+    return el instanceof HTMLButtonElement && el.disabled ? null : el;
+  };
+  (usable(opener) ?? usable(row ? `us-name-${row}` : '') ?? usable('us-list-h'))?.focus({ preventScroll: true });
 }
 
 // ---------------------------------------------------------------- the rules the backend enforces, shown in advance
@@ -647,24 +708,49 @@ function aiBox(): { el: HTMLElement; setRole: (r: Role) => void } | null {
 
 // ---------------------------------------------------------------- add a user
 
+/** The form is refused because of one field: it is marked, says why, gets the focus and is scrolled into view */
+function refuseAdd(fieldId: 'us-add-name' | 'us-add-pass', text: string): void {
+  add.error = text;
+  add.errorField = fieldId;
+  focusNext = fieldId;
+  focusScroll = true;
+}
+
+/** Marks the field the form was refused for, with the reason under it; typing takes the mark away */
+function markRefused(f: Field, id: 'us-add-name' | 'us-add-pass'): void {
+  if (add.errorField !== id || !add.error) return;
+  const why = h('p', { class: 'us-ferr', id: `${id}-err` }, add.error);
+  const described = f.input.getAttribute('aria-describedby');
+  f.input.setAttribute('aria-invalid', 'true');
+  f.input.setAttribute('aria-describedby', [why.id, described].filter(Boolean).join(' '));
+  (f.input.closest('.fld-pw') ?? f.input).after(why);
+  f.input.addEventListener('input', () => {
+    add.error = null;
+    add.errorField = null;
+    f.input.removeAttribute('aria-invalid');
+    if (described) f.input.setAttribute('aria-describedby', described);
+    else f.input.removeAttribute('aria-describedby');
+    why.remove();
+  }, { once: true });
+}
+
 async function submitAdd(): Promise<void> {
   if (add.busy) return;
   const name = add.username.trim();
   // v2.6: the login is an e-mail address (the server keeps accepting the old plain names; this form asks for the e-mail shape)
   if (!usernameOk(name) || !looksLikeEmail(name)) {
-    add.error = t(usernameOk(name) ? 'users.check.email' : 'users.check.username');
-    focusNext = 'us-add-name';
+    refuseAdd('us-add-name', t(usernameOk(name) ? 'users.check.email' : 'users.check.username'));
     render();
     return;
   }
   if (!passwordLengthOk(add.password)) {
-    add.error = t('auth.check.length');
-    focusNext = 'us-add-pass';
+    refuseAdd('us-add-pass', t('auth.check.length'));
     render();
     return;
   }
   add.busy = true;
   add.error = null;
+  add.errorField = null;
   render();
   try {
     const access = accessOf(add.banks, S.banks);
@@ -694,7 +780,8 @@ async function submitAdd(): Promise<void> {
     // disappears and the form can be sent again without it. Any other 409 is a username that is taken.
     const serviceOff = isServiceOff(e);
     if (serviceOff) void load();
-    focusNext = e instanceof ApiError && e.status === 409 && !serviceOff ? 'us-add-name' : null;
+    focusNext = null;
+    if (e instanceof ApiError && e.status === 409 && !serviceOff) refuseAdd('us-add-name', errorText(e));
     // A chosen bank was deleted meanwhile: show the banks as they are now (the boxes of the others stay ticked)
     if (e instanceof ApiError && e.status === 400) refreshLibrary().then(() => onUsersPage() && render(), () => {});
   }
@@ -702,8 +789,9 @@ async function submitAdd(): Promise<void> {
 }
 
 function addForm(): HTMLElement {
+  // maxlength 200: a pasted address that is too long is refused with a message, never cut to 40 characters without a word
   const name = field({
-    id: 'us-add-name', label: t('users.field.username'), value: add.username, hint: t('users.field.usernameHint'), inputmode: 'email', maxlength: 40,
+    id: 'us-add-name', label: t('users.field.username'), value: add.username, hint: t('users.field.usernameHint'), inputmode: 'email', maxlength: 200,
     autocomplete: 'off', disabled: add.busy,
     onInput: (v) => {
       add.username = v;
@@ -719,6 +807,8 @@ function addForm(): HTMLElement {
       add.shown = v;
     },
   });
+  markRefused(name, 'us-add-name');
+  markRefused(pass, 'us-add-pass');
   // The bank choice, Manage banks and AI+ only matter for plain users (administrators always have all of it)
   const banks = bankChecklist({
     id: 'us-add-banks', banks: S.banks, disabled: add.busy, role: add.role,
@@ -744,7 +834,7 @@ function addForm(): HTMLElement {
   }), ai?.el ?? null)),
   h('div', { class: 'us-add-access' }, banks.el),
   h('p', { class: 'us-add-note' }, t('users.add.note')),
-  add.error ? h('div', { class: 'err', role: 'alert' }, h('p', null, add.error)) : null,
+  add.error && !add.errorField ? h('div', { class: 'err', role: 'alert' }, h('p', null, add.error)) : null,
   h('div', { class: 'acts' },
     h('button', { class: 'btn primary', type: 'submit', disabled: add.busy }, t(add.busy ? 'users.creating' : 'users.create')),
     h('button', {
@@ -816,10 +906,12 @@ async function change(u: UserRow, run: () => Promise<UsersList>, done: string, c
 async function guarded(fn: () => Promise<void>): Promise<void> {
   if (asking || busyId != null) return;
   asking = true;
+  const opener = document.activeElement?.id ?? '';
   try {
     await fn();
   } finally {
     asking = false;
+    refocus(opener);
   }
 }
 
@@ -837,12 +929,14 @@ function devicesDialog(u: UserRow, changed: () => void): Promise<void> {
     let allBusy = false;
     let gone = false;
     const titleId = dialogTitleId();
+    // A failed sign-out stays readable here while the list below is read again; the next try clears it
+    const fail = h('p', { class: 'us-dev-fail err', role: 'alert' });
     const body = h('div', { class: 'us-devbody', tabindex: '-1' });
     const acts = h('div', { class: 'acts' });
     const dlg = h('dialog', { class: 'dlg dlg-wide us-devdlg', 'aria-labelledby': titleId },
       h('h3', { id: titleId, tabindex: '-1' }, t('users.devices.title', { name: u.username })),
       h('p', { class: 'us-dev-note' }, t('users.devices.note')),
-      body, acts);
+      fail, body, acts);
 
     const close = h('button', { class: 'btn', type: 'button', id: 'us-dev-close', onclick: () => dlg.close('cancel') }, t('common.close'));
 
@@ -884,13 +978,14 @@ function devicesDialog(u: UserRow, changed: () => void): Promise<void> {
       if (busyDev != null || allBusy) return;
       const stop = d.state === 'expired';
       busyDev = d.id;
+      fail.textContent = '';
       draw();
       try {
         data = await signOutUserDevice(u.id, d.id);
         changed();
         toast(t(stop ? 'devices.stop.done' : 'devices.signOut.done'));
       } catch (e) {
-        toast(t('devices.signOut.failed', { reason: errorText(e) }), 6000);
+        fail.textContent = t('devices.signOut.failed', { reason: errorText(e) });
         data = null;
         void load();
       } finally {
@@ -913,13 +1008,14 @@ function devicesDialog(u: UserRow, changed: () => void): Promise<void> {
       if (!yes || gone || !data) return;
       const n = signOutTargets(data.devices).length;
       allBusy = true;
+      fail.textContent = '';
       draw();
       try {
         data = await signOutUserDevice(u.id, null);
         changed();
         toast(tn('users.devices.allOut.done', n, { name: u.username }));
       } catch (e) {
-        toast(t('devices.signOut.failed', { reason: errorText(e) }), 6000);
+        fail.textContent = t('devices.signOut.failed', { reason: errorText(e) });
         data = null;
         void load();
       } finally {
@@ -950,17 +1046,14 @@ function devicesDialog(u: UserRow, changed: () => void): Promise<void> {
 
 /**
  * The devices icon (or, v3.1, the paper plane) of a row: opens the dialog, refreshes the list quietly afterwards when something
- * changed, and gives the focus back to the icon that opened it
+ * changed (guarded gives the focus back to the icon that opened it)
  */
-async function openDevices(u: UserRow, from: 'devices' | 'push' = 'devices'): Promise<void> {
+async function openDevices(u: UserRow): Promise<void> {
   let changed = false;
   await guarded(() => devicesDialog(u, () => {
     changed = true;
   }));
-  if (changed) {
-    focusNext = `us-${from}-${u.id}`;
-    quietRefresh();
-  }
+  if (changed) quietRefresh();
 }
 
 function editUser(u: UserRow, lim: Limits): Promise<void> {
@@ -969,7 +1062,7 @@ function editUser(u: UserRow, lim: Limits): Promise<void> {
     const draft = { username: u.username, role: u.role, enabled: !u.disabled, canManageBanks: u.canManageBanks };
     const locked = lim.self || lim.lastAdmin;
     const name = field({
-      id: 'us-edit-name', label: t('users.field.username'), value: u.username, hint: t('users.field.usernameHint'), inputmode: 'email', maxlength: 40,
+      id: 'us-edit-name', label: t('users.field.username'), value: u.username, hint: t('users.field.usernameHint'), inputmode: 'email', maxlength: 200,
       onInput: (v) => {
         draft.username = v;
       },
@@ -1067,12 +1160,51 @@ async function currentBanks(): Promise<BankSummary[]> {
 
 /** v3.5: the user's row read afresh (a bank imported meanwhile may have been added to it), or the one in memory when that fails */
 async function currentRow(u: UserRow): Promise<UserRow> {
+  const at = seq;
   try {
     const answer = await fetchUsers();
-    adopt(answer);
+    // a newer list may have arrived meanwhile (this read may come back after the dialog gave up waiting for it)
+    if (at === seq) {
+      adopt(answer);
+      // that late, the dialog may be closed already and nothing else draws the list
+      if (!asking && onUsersPage() && pageKey() !== shownKey) render();
+    }
     return answer.users.find((x) => x.id === u.id) ?? u;
   } catch {
     return u;
+  }
+}
+
+/** The dialog waits this long for the current banks and row, then opens with the ones in memory */
+const BANKS_READ_MS = 8000;
+/** The row says it is busy only when the reads take longer than this (no flicker on a fast connection) */
+const BUSY_AFTER_MS = 150;
+
+/** `p`, or `fallback` when it takes longer than BANKS_READ_MS (neither of the two reads rejects) */
+function within<T>(p: Promise<T>, fallback: () => T): Promise<T> {
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(() => resolve(fallback()), BANKS_READ_MS);
+    void p.then((v) => {
+      window.clearTimeout(timer);
+      resolve(v);
+    });
+  });
+}
+
+/** The two reads of the bank dialog; a slow connection shows the row busy meanwhile */
+async function readForBanks(row: UserRow): Promise<[BankSummary[], UserRow]> {
+  const timer = window.setTimeout(() => {
+    busyId = row.id;
+    if (onUsersPage()) render();
+  }, BUSY_AFTER_MS);
+  try {
+    return await Promise.all([within(currentBanks(), () => S.banks), within(currentRow(row), () => row)]);
+  } finally {
+    window.clearTimeout(timer);
+    if (busyId === row.id) {
+      busyId = null;
+      if (onUsersPage()) render();
+    }
   }
 }
 
@@ -1082,7 +1214,7 @@ async function currentRow(u: UserRow): Promise<UserRow> {
  */
 function chooseBanks(row: UserRow): Promise<void> {
   return guarded(async () => {
-    const [banks, u] = await Promise.all([currentBanks(), currentRow(row)]);
+    const [banks, u] = await readForBanks(row);
     if (!onUsersPage()) return;
     let draft = draftOf(u.banks, u.newBanks, u.canManageBanks, u.canDownloadBanks);
     const list = bankChecklist({
@@ -1168,7 +1300,10 @@ async function clearSignin(): Promise<void> {
   let done = false;
   try {
     const yes = await ask({ title: t('users.signinInfo.clear'), body: t('users.signinInfo.clear.ask'), ok: t('users.signinInfo.clear.ok'), danger: true });
-    if (!yes) return;
+    if (!yes) {
+      refocus('us-signin-clear');
+      return;
+    }
     signinBusy = true;
     actionError = null;
     render();
@@ -1216,7 +1351,7 @@ function signinPanel(): HTMLElement | null {
 
 /**
  * The state of the "Location source" block. The draft (form values, typed key, "remove key" flag, open states, last result)
- * lives here, so it survives every redraw of the page and the quiet re-read of the list; the inputs are rebuilt from it and the
+ * lives here, so it survives every redraw of the page and the quiet re-read of the list (leaving the page or a new sign-in drops it); the inputs are rebuilt from it and the
  * focus is restored by id.
  */
 const geo = {
@@ -1236,6 +1371,8 @@ const geo = {
   busy: null as null | 'test' | 'save' | 'enable' | 'cf' | 'delete',
   result: null as { kind: 'ok' | 'fail' | 'info'; text: string } | null,
   problem: null as GeoProblem | null,
+  /** Bumped by geoReset: an answer from before is dropped */
+  seq: 0,
 };
 
 const geoForm = (): GeoForm => (geo.form ??= blankForm(uiLang()));
@@ -1246,6 +1383,13 @@ function geoReset(): void {
   geo.result = null;
   geo.problem = null;
   geo.busy = null;
+  geo.form = null;
+  geo.dirty = false;
+  geo.keyInput = '';
+  geo.keyCleared = false;
+  geo.cfgOpen = null;
+  geo.mapOpen = false;
+  geo.seq += 1;
 }
 
 /** The text of a refused or failed geo call: the `ai.geo.*` texts by code, else the generic error text */
@@ -1273,8 +1417,10 @@ function geoFieldId(field: string): string {
 async function loadGeo(): Promise<void> {
   if (geo.loading) return;
   geo.loading = true;
+  const mine = geo.seq;
   try {
     const st = await fetchGeo();
+    if (mine !== geo.seq) return;
     geo.state = st;
     geo.noService = false;
     if (st.settings && !geo.dirty) {
@@ -1282,12 +1428,15 @@ async function loadGeo(): Promise<void> {
       geo.keyCleared = false;
     }
   } catch (e) {
+    if (mine !== geo.seq) return;
     geo.state = null;
     geo.noService = isServiceDown(e instanceof ApiError ? e : null);
     if (!geo.noService) geo.result = { kind: 'fail', text: geoErrorText(e) };
   } finally {
-    geo.loading = false;
-    geo.loaded = true;
+    if (mine === geo.seq) {
+      geo.loading = false;
+      geo.loaded = true;
+    }
   }
   if (onUsersPage()) render();
 }
@@ -1411,7 +1560,10 @@ async function geoDelete(): Promise<void> {
   let done = false;
   try {
     const yes = await ask({ title: t('users.geo.delete'), body: t('users.geo.delete.ask'), ok: t('users.geo.delete'), danger: true });
-    if (!yes) return;
+    if (!yes) {
+      refocus('us-geo-del');
+      return;
+    }
     geo.busy = 'delete';
     geo.result = null;
     render();
@@ -1733,7 +1885,7 @@ function planeIcon(u: UserRow, blocked: boolean): HTMLElement[] {
   if (!pushData || !pushData.enabled || !pushFeatureOn()) return [];
   const st = planeState(pushData.users.find((r) => r.id === u.id));
   const label = tn(st.key, st.count, { k: st.k, n: st.n, name: u.username });
-  const el = act(`us-push-${u.id}`, 'plane', label, blocked, null, () => void openDevices(u, 'push'));
+  const el = act(`us-push-${u.id}`, 'plane', label, blocked, null, () => void openDevices(u));
   el.classList.add('us-plane', st.tone === 'on' ? 'on' : 'off');
   // (owner) "on" is the plain plane with the small green check in its corner, exactly like a bank manager's bank icon
   if (st.tone === 'on') markManager(el);
@@ -1869,7 +2021,7 @@ function userRow(u: UserRow, list: readonly UserRow[]): HTMLElement {
     !u.disabled && u.mustChangePassword ? h('span', { class: 'tag k' }, t('users.status.mustChange')) : null,
     // v0.6.5: a plain user who may import and manage their own question banks (administrators always may)
     u.role === 'user' && u.canManageBanks ? h('span', { class: 'tag b' }, t('users.tag.manager')) : null,
-    isOnline(u.lastActiveAt, Date.now()) ? h('span', { class: 'tag g us-online' }, t('users.online')) : null,
+    u.online ? h('span', { class: 'tag g us-online' }, t('users.online')) : null,
     rowBadge(u),
     // US-9: a paused AI+ function links to the users tab of AI settings (the two-switch model stays)
     aiAvailable && u.role === 'user' && u.ai && u.aiSuspended
@@ -1956,9 +2108,10 @@ function listPanel(): HTMLElement {
     // search field keeps its focus; the shared pager (always drawn) keeps the focus on the pressed control
     const paint = (): void => {
       // the search only applies while its box is there (a list that shrank to SEARCH_FROM or fewer has no box to clear it)
-      const r = pageUsers(list, { query: list.length > SEARCH_FROM ? searchText : '', sort: sortBy, page: listPage }, pageSize());
+      const all = users ?? list;
+      const r = pageUsers(all, { query: all.length > SEARCH_FROM ? searchText : '', sort: sortBy, page: listPage }, pageSize());
       listPage = r.page;
-      rows.replaceChildren(...r.items.map((u) => userRow(u, list)));
+      rows.replaceChildren(...r.items.map((u) => userRow(u, all)));
       none.hidden = r.total > 0;
       pagerHost.replaceChildren(pager({
         id: 'us', page: r.page, pages: r.pages, scrollTarget: rows, preventScroll: true,
@@ -2043,7 +2196,8 @@ function showNewRow(root: HTMLElement): void {
 
 // ---------------------------------------------------------------- v3.1: the notification tab
 
-async function loadPush(): Promise<void> {
+/** Reads the notification data into memory; the caller draws it */
+async function readPush(): Promise<void> {
   pushWanted = false;
   pushLoading = true;
   const mine = ++pushSeq;
@@ -2058,7 +2212,11 @@ async function loadPush(): Promise<void> {
   } finally {
     if (mine === pushSeq) pushLoading = false;
   }
-  if (onUsersPage()) render();
+}
+
+async function loadPush(): Promise<void> {
+  await readPush();
+  if (onUsersPage() && pageKey() !== shownKey) render();
 }
 
 /**
@@ -2242,6 +2400,7 @@ function signinTab(): Child {
 }
 
 export function renderUsers(): HTMLElement {
+  shownKey = pageKey();
   if (wanted && !loading) void load();
   if (!geo.loaded && !geo.loading) void loadGeo();
   const keepFocus = focusNext ? null : geoFocus();

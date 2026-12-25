@@ -154,7 +154,7 @@ pub async fn get(ctx: Ctx) -> Answer {
     ok(json!({
         "settings": row.as_deref().map(|r| settings_json(app, r)),
         "testIp": GEO_TEST_IP,
-        "perMinute": crate::app::Knobs::get(&app.knobs.geo_per_minute),
+        "perMinute": geo::GEO_PER_MIN,
         "timeoutMs": u64::try_from(app.geo.total.as_millis()).unwrap_or(u64::MAX),
     }))
 }
@@ -204,7 +204,8 @@ async fn run_test(ctx: &Ctx, draft: &Draft, saved: Option<&GeoRow>) -> Tested {
     };
     let ip: IpAddr = GEO_TEST_IP.parse().unwrap_or(IpAddr::from([8, 8, 8, 8]));
     let result = if geo::filter::is_public(ip) {
-        geo::lookup_with(app, &draft.cfg, key.as_ref().map(|k| k.as_str()), ip).await
+        let key = key.as_ref().map(|k| k.as_str());
+        geo::lookup_with(app, geo::Lane::Test, &draft.cfg, key, ip).await
     } else {
         Err(Failure::code(FailureCode::Refused))
     };

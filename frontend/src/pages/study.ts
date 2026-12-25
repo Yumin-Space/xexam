@@ -12,14 +12,18 @@ import { icon } from '../components/shell.ts';
 import { controlState, recordSummaryExtra } from '../domain/ai-plus.ts';
 import { kindOf } from '../domain/attempt.ts';
 import { groupBanks, triState } from '../domain/categories.ts';
+import { effectiveCount, wishOf } from '../domain/count.ts';
+import { agoOf, placeName } from '../domain/devices.ts';
 import { LIMIT_MAX_MINUTES, LIMIT_MIN_MINUTES, autoTick, countdownText, readLimitControls, resumeView } from '../domain/exam-timer.ts';
 import { inNotebook, masterStreakOf, pickQuestions, poolOf } from '../domain/grading.ts';
+import { lastScope } from '../domain/last-scope.ts';
 import { serverText } from '../i18n/errors.ts';
 import { t, tn } from '../i18n/index.ts';
 import { routeHash, type Route } from '../router.ts';
-import { navigate, onRouteChange, render, resumeAndSubmit, resumeSession, startExam } from '../state/actions.ts';
-import { noteDiscarded } from '../state/saved-marker.ts';
-import { clearSaved, loadSaved } from '../state/session-storage.ts';
+import { isSendingUnsent, navigate, onRouteChange, render, resumeAndSubmit, resumeSession, sendUnsentNow, startExam } from '../state/actions.ts';
+import { noteDiscarded } from '../state/saved-sync.ts';
+import { drawUnfinished, type Unfinished } from '../state/unfinished.ts';
+import { unsentResults } from '../state/unsent-results.ts';
 import { S, bankIdsOf, canManageBanks, isAdmin, onClearUserData, pool, questionSheetKey, sheetKey } from '../state/store.ts';
 import type { AttemptKind, BankCategory, BankSummary, Mode } from '../types/api.ts';
 import { ask } from '../utils/dialog.ts';
@@ -32,13 +36,17 @@ import { liftToastAbove } from '../utils/toast.ts';
  * typed; back to the defaults (unticked, empty) when an exam starts, when the route leaves Home, on sign-out and on reload.
  * Never written to localStorage, the settings or `S.cfg`.
  */
-const limitDraft = { checked: false, raw: '' };
+/** `bad`: a start was refused because of it (the message stays until the field changes, also over a redraw) */
+const limitDraft = { checked: false, raw: '', bad: false };
 const resetLimitDraft = (): void => {
   limitDraft.checked = false;
   limitDraft.raw = '';
+  limitDraft.bad = false;
 };
 onRouteChange((from) => {
-  if (from.name === 'study') resetLimitDraft();
+  if (from.name !== 'study') return;
+  resetLimitDraft();
+  countDraft = null;
 });
 onClearUserData(resetLimitDraft);
 
@@ -96,7 +104,7 @@ function subLine(base: string, review: number): HTMLElement {
 /** The small clock at the left of the unfinished-exam banner */
 const ICON_RESUME = [{ cx: 12, cy: 12, r: 8.5 }, { d: 'M12 7.5V12l3 2' }];
 
-async function discardSaved(practice: boolean): Promise<void> {
+async function discardSaved(key: string, practice: boolean): Promise<void> {
   const yes = await ask({
     title: t(practice ? 'home.resume.discardTitlePractice' : 'home.resume.discardTitle'),
     body: t('home.resume.discardBody'),
@@ -105,39 +113,79 @@ async function discardSaved(practice: boolean): Promise<void> {
     danger: true,
   });
   if (!yes) return;
-  // v3.1: tell the server the saved session is gone (no reminder for it), then forget it here
-  const sv = loadSaved(S.bank);
-  if (sv) noteDiscarded(sv.key);
-  clearSaved();
+  // v3.8: gone here at once, and on every other device of the account (the server is told, no reminder comes for it either)
+  noteDiscarded(key);
   render();
 }
 
-export function resumeCard(): HTMLElement | null {
-  const sv = loadSaved(S.bank);
-  if (!sv) return null;
+/** v3.8: the small line of a session that another device wrote last: "上次在 iPhone · Safari · 5 分钟前" */
+function lastOn(last: Unfinished['last']): HTMLElement | null {
+  if (!last) return null;
+  const { unit, n } = agoOf(last.at, Date.now() / 1000);
+  return h('p', { class: 'rs-meta rs-last' }, t('home.resume.last', {
+    where: placeName(last, t('devices.app'), t('devices.unknown')), ago: unit === 'now' ? t('home.ago.now') : tn(`home.ago.${unit}`, n),
+  }));
+}
+
+/** v3.8: one card per unfinished session of the account, newest first (normally exactly one); above them the results that wait */
+export function resumeCards(): HTMLElement[] {
+  return [unsentNote(), ...drawUnfinished().map(resumeCard)].filter((x): x is HTMLElement => x != null);
+}
+
+/** An arrow out of a tray */
+const ICON_UNSENT = [{ d: 'M12 15V4.5' }, { d: 'M8 8.5l4-4 4 4' }, { d: 'M4.5 14.5v5h15v-5' }];
+
+/** v3.8: finished without a connection: the result is on this device and goes out by itself (null: nothing waits) */
+function unsentNote(): HTMLElement | null {
+  const n = unsentResults().length;
+  if (!n) return null;
+  const busy = isSendingUnsent();
+  return h('section', { class: 'resume home-resume home-unsent', 'aria-labelledby': 'home-unsent-h' },
+    h('div', { class: 'rs-text' },
+      icon(ICON_UNSENT, 'ico rs-ico'),
+      h('h2', { id: 'home-unsent-h' }, tn('home.unsent.title', n)),
+      h('p', { class: 'rs-meta' }, t('home.unsent.body'))),
+    h('div', { class: 'rs-acts' },
+      h('button', {
+        id: 'home-unsent-go', class: 'btn', type: 'button', 'aria-disabled': busy ? 'true' : null, 'aria-busy': busy ? 'true' : null, onclick: () => void sendUnsentNow(),
+      }, t(busy ? 'home.unsent.sending' : 'home.unsent.go'))));
+}
+
+function resumeCard({ sv, last }: Unfinished, i: number): HTMLElement {
   const practice = sv.kind === 'practice';
-  // HM-6: one line, "Unfinished practice · Question 12/51", then Continue and Discard (what was saved stays in the title)
+  // HM-6: "Unfinished practice · Question 12/51", the bank, then Continue and Discard (what was saved stays in the title)
   const names = bankIdsOf(sv.qs).map(bankName).join(t('common.listSep'));
   const detail = [names, sv.mode !== 'all' ? modeName(sv.mode) : '', t('home.resume.lead')].filter(Boolean).join(' · ');
   // TL-6: a timed exam shows the time left instead of the time used; a session whose time ran out can only be submitted
   const timed = practice ? { left: null, timeUp: false } : resumeView(sv.timed, sv.elapsed);
-  return h('section', { class: 'resume home-resume', 'aria-labelledby': 'home-resume-h' },
+  const total = sv.qs.length;
+  const done = practice ? t('home.resume.checked', { n: sv.checked.size, total }) : t('home.resume.answered', { n: sv.answered, total });
+  const titleId = i ? `home-resume-h${i + 1}` : 'home-resume-h';
+  return h('section', { class: 'resume home-resume', 'aria-labelledby': titleId },
     h('div', { class: 'rs-text', title: detail },
       icon(ICON_RESUME, 'ico rs-ico'),
       h('div', { class: 'rs-head' },
-        h('h2', { id: 'home-resume-h' }, t(practice ? 'home.resume.titlePractice' : 'home.resume.title')),
-        h('span', { class: 'rs-where num' }, t('home.resume.pos', { i: sv.idx + 1, n: sv.qs.length }))),
+        h('h2', { id: titleId }, t(practice ? 'home.resume.titlePractice' : 'home.resume.title')),
+        h('span', { class: 'rs-where num' }, t('home.resume.pos', { i: sv.idx + 1, n: total }))),
+      // Which bank it is: said on the card, a touch screen never shows a title (a long name is cut, the count is not)
+      h('p', { class: 'rs-meta rs-bank' }, h('span', { class: 'rs-bank-t' }, names), timed.timeUp || timed.left != null ? null : h('span', { class: 'rs-bank-n num' }, done)),
       timed.timeUp ? h('p', { class: 'rs-meta' }, t('home.resume.timeUp'))
-        : timed.left != null ? h('p', { class: 'rs-meta' }, t('home.resume.progressTimed', { answered: sv.answered, total: sv.qs.length, left: countdownText(timed.left) })) : null,
+        : timed.left != null ? h('p', { class: 'rs-meta' }, t('home.resume.progressTimed', { answered: sv.answered, total, left: countdownText(timed.left) })) : null,
+      lastOn(last),
       sv.dropped ? h('p', { class: 'rs-meta' }, tn('home.resume.dropped', sv.dropped)) : null),
     h('div', { class: 'rs-acts' },
       timed.timeUp
-        ? h('button', { class: 'btn primary', type: 'button', onclick: () => resumeAndSubmit() }, t('home.resume.submitNow'))
-        : h('button', { class: 'btn primary', type: 'button', onclick: () => resumeSession() }, t('home.resume.continue')),
-      h('button', { class: 'btn quiet', type: 'button', onclick: () => void discardSaved(practice) }, t('home.resume.discard'))));
+        ? h('button', { class: 'btn primary', type: 'button', id: `resume-go-${sv.key}`, onclick: () => resumeAndSubmit(sv.key) }, t('home.resume.submitNow'))
+        : h('button', { class: 'btn primary', type: 'button', id: `resume-go-${sv.key}`, onclick: () => resumeSession(sv.key) }, t('home.resume.continue')),
+      h('button', { class: 'btn quiet', type: 'button', id: `resume-drop-${sv.key}`, onclick: () => void discardSaved(sv.key, practice) }, t('home.resume.discard'))));
 }
 
 // ---------------------------------------------------------------- start an exam
+// v3.8: the page is drawn again when another device changes something, also while somebody is using it. The controls carry an id, so
+// they keep the focus then (utils/dom.ts keepFocus).
+
+/** The number being typed into the count field (null: nobody is typing); a redraw must not fill a field that was just emptied */
+let countDraft: string | null = null;
 
 /** "All questions": a stack of sheets. "Wrong-answer notebook": a notebook with a cross. */
 const ICON_ALL = [{ d: 'M12 4 3.5 8.5 12 13l8.5-4.5L12 4Z' }, { d: 'M3.5 12.5 12 17l8.5-4.5' }, { d: 'M3.5 16.5 12 21l8.5-4.5' }];
@@ -181,6 +229,42 @@ function emptyState(): HTMLElement {
   return h('div', { class: 'emptybank' }, h('p', null, t(some ? 'home.empty.noQuestionsUser' : 'home.empty.noAccess')));
 }
 
+/**
+ * "Same as last time" beside "select a sheet": ticks what the newest record was drawn from (domain/last-scope.ts), only while
+ * nothing is ticked. Nothing is ever ticked by itself (owner, v2.4). Order and time limit stay at their defaults.
+ * Not offered after a notebook round whose banks have nothing left in the notebook: it would start all of their questions.
+ */
+function againButton(selected: Set<string>, nb: Notebook): HTMLElement | null {
+  const last = lastScope(S.records, S.banks);
+  if (!last || (last.weak && !last.banks.some((b) => b.sheets.some((s) => nb.byKey.has(sheetKey(b.id, s)))))) return null;
+  const names = last.banks.map((b) => b.name).join(t('common.listSep'));
+  const label = t('home.again.of', { names });
+  return h('button', {
+    id: 'home-again', class: 'btn quiet home-again', type: 'button', title: label, 'aria-label': label,
+    onclick: () => {
+      for (const b of last.banks) for (const s of b.sheets) selected.add(sheetKey(b.id, s));
+      S.cfg.mode = last.weak ? 'weak' : 'all';
+      S.cfg.count = !last.weak && last.total < pool().length ? last.total : null;
+      countDraft = null;
+      // A bank with only some of its sheets ticked shows which ones
+      for (const b of last.banks) {
+        const bank = S.banks.find((x) => x.id === b.id);
+        if (bank && b.sheets.length < bank.sheets.filter((s) => s.usable > 0).length) openBanks.set(b.id, true);
+        foldedCats.delete(bank?.categoryId ?? 0);
+      }
+      render();
+      const go = document.querySelector<HTMLButtonElement>('.home-go-exam');
+      (go?.disabled ? document.querySelector<HTMLButtonElement>('.home-go-practice') : go)?.focus({ preventScroll: true });
+      // The first bank that was ticked comes into view when it is behind the edge of the screen or the start bar
+      const row = document.getElementById(`home-bank-${last.banks[0]!.id}`)?.closest('.home-bank');
+      const box = row?.getBoundingClientRect();
+      const bar = document.querySelector('.home-go')?.getBoundingClientRect().top ?? window.innerHeight;
+      if (row && box && (box.top < 60 || box.bottom > bar)) row.scrollIntoView({ block: 'center' });
+    },
+  }, t('home.again'), h('span', { class: 'home-again-of' }, names));
+}
+
+/** Every control has an id: a redraw in the background (a sync, the AI status) then gives the focus back (utils/dom.ts keepFocus) */
 function startPanel(nb: Notebook): HTMLElement {
   const b = S.bank;
   const cfg = S.cfg;
@@ -213,7 +297,7 @@ function startPanel(nb: Notebook): HTMLElement {
       if (on) selected.add(k);
       else selected.delete(k);
     }
-    refresh();
+    scopeChanged();
   };
 
   /** A tap anywhere on a head except its checkbox (and its own buttons / tips) presses the head's fold button */
@@ -229,7 +313,7 @@ function startPanel(nb: Notebook): HTMLElement {
     const usable = bank.sheets.filter((s) => s.usable > 0);
     const keys = usable.map((s) => sheetKey(bank.id, s.name));
     const box = h('input', {
-      type: 'checkbox', 'aria-controls': `home-sheets-${bank.id}`, 'aria-label': bank.name,
+      id: `home-bank-${bank.id}`, type: 'checkbox', 'aria-controls': `home-sheets-${bank.id}`, 'aria-label': bank.name,
       onchange: () => toggle(keys, box.checked),
     });
     // Folded banks keep the list short without a scrolling box inside the page (nested scrolling fights the page on phones)
@@ -244,7 +328,7 @@ function startPanel(nb: Notebook): HTMLElement {
         info));
     const sheetBox = h('div', { class: 'home-sheets', id: `home-sheets-${bank.id}`, role: 'group', 'aria-label': bank.name, hidden: !open });
     const expand = h('button', {
-      class: 'home-expand', type: 'button', 'aria-expanded': String(open), 'aria-controls': `home-sheets-${bank.id}`,
+      id: `home-expand-${bank.id}`, class: 'home-expand', type: 'button', 'aria-expanded': String(open), 'aria-controls': `home-sheets-${bank.id}`,
       'aria-label': t(open ? 'home.pick.hideSheets' : 'home.pick.showSheets', { name: bank.name }),
       title: t(open ? 'home.pick.hideSheets' : 'home.pick.showSheets', { name: bank.name }),
       onclick: () => {
@@ -268,9 +352,9 @@ function startPanel(nb: Notebook): HTMLElement {
     picks.push(pick);
 
     // v3.1.1 (owner): a sheet whose questions are all retired is not listed, and no retired counts are shown
-    const sheetRows = bank.sheets.filter((s) => s.usable > 0).map((s) => {
+    const sheetRows = usable.map((s, i) => {
       const key = sheetKey(bank.id, s.name);
-      const sbox = h('input', { type: 'checkbox', onchange: () => toggle([key], sbox.checked) });
+      const sbox = h('input', { id: `home-sheet-${bank.id}-${i}`, type: 'checkbox', onchange: () => toggle([key], sbox.checked) });
       pick.sheets.push({ key, box: sbox });
       return h('label', { class: 'home-sheetrow' }, sbox,
         h('span', { class: 'grow' },
@@ -292,14 +376,14 @@ function startPanel(nb: Notebook): HTMLElement {
     const bodyId = `home-catbody-${id}`;
     const open = !foldedCats.has(id);
     const box = h('input', {
-      type: 'checkbox', class: 'home-catbox', 'aria-label': t('banks.cat.selectAll', { name }), disabled: keys.length === 0,
+      id: `home-cat-${id}`, type: 'checkbox', class: 'home-catbox', 'aria-label': t('banks.cat.selectAll', { name }), disabled: keys.length === 0,
       onchange: () => toggle(keys, box.checked),
     });
     catBoxes.push({ keys, box });
     const label = (isOpen: boolean): string => t(isOpen ? 'banks.cat.fold' : 'banks.cat.unfold', { name });
     const body = h('div', { class: 'home-catbody', id: bodyId, hidden: !open }, banks.map(bankGroup));
     const fold = h('button', {
-      class: 'home-catfold', type: 'button', 'aria-expanded': String(open), 'aria-controls': bodyId, 'aria-label': label(open),
+      id: `home-catfold-${id}`, class: 'home-catfold', type: 'button', 'aria-expanded': String(open), 'aria-controls': bodyId, 'aria-label': label(open),
       onclick: () => {
         const now = body.hidden;
         body.hidden = !now;
@@ -331,17 +415,17 @@ function startPanel(nb: Notebook): HTMLElement {
     h('div', { class: 'home-pick-head' },
       h('span', { class: 'home-pick-title', 'aria-hidden': 'true' }, t('home.pick.legend')),
       allKeys.length > 1 ? h('div', { class: 'home-pickacts' },
-        h('button', { class: 'btn quiet', type: 'button', onclick: () => toggle(allKeys, true) }, t('home.pick.all')),
-        h('button', { class: 'btn quiet', type: 'button', onclick: () => toggle(allKeys, false) }, t('home.pick.none'))) : null),
+        h('button', { id: 'home-pick-all', class: 'btn quiet', type: 'button', onclick: () => toggle(allKeys, true) }, t('home.pick.all')),
+        h('button', { id: 'home-pick-none', class: 'btn quiet', type: 'button', onclick: () => toggle(allKeys, false) }, t('home.pick.none'))) : null),
     h('div', { class: 'home-picklist' }, placeholderRow('study'), groups),
     hidden ? h('p', { class: 'dim home-note' }, tn('home.pick.hiddenBanks', hidden)) : null);
 
   // Range (mode)
   const modeBox = (val: Mode): HTMLInputElement => h('input', {
-    type: 'radio', name: 'home-mode', value: val,
+    id: `home-mode-${val}`, type: 'radio', name: 'home-mode', value: val,
     onchange: () => {
       cfg.mode = val;
-      refresh();
+      scopeChanged();
     },
   });
   const allBox = modeBox('all');
@@ -363,9 +447,9 @@ function startPanel(nb: Notebook): HTMLElement {
   head.after(modeHint);
 
   // Count, order, start
-  const countInput = h('input', { type: 'number', min: '1', step: '1', inputmode: 'numeric', 'aria-label': t('home.count.label') });
+  const countInput = h('input', { id: 'home-count', type: 'number', min: '1', step: '1', inputmode: 'numeric', 'aria-label': t('home.count.label') });
   const shuffleBox = h('input', {
-    type: 'checkbox', checked: cfg.shuffle,
+    id: 'home-shuffle', type: 'checkbox', checked: cfg.shuffle,
     onchange: () => {
       cfg.shuffle = shuffleBox.checked;
     },
@@ -373,21 +457,15 @@ function startPanel(nb: Notebook): HTMLElement {
   // Start exam stays the main action; Start practice (v0.6.5) draws from the same scope, next to it. v0.7 (owner): Start exam
   // is solid green and Start practice solid orange (home.css)
   // v2.6 preview: in blackboard mode a hand-drawn ruler / pencil sits before the words (the stylesheet hides them otherwise)
-  const startBtn = h('button', { class: 'btn primary big home-go-exam', type: 'button', onclick: () => start('exam') }, rulerDoodle(), h('span', null, t('home.start')));
+  const startBtn = h('button', { id: 'home-start-exam', class: 'btn primary big home-go-exam', type: 'button', onclick: () => start('exam') }, rulerDoodle(), h('span', null, t('home.start')));
   const practiceBtn = h('button', {
-    class: 'btn big home-go-practice', type: 'button', title: t('home.startPractice.hint'), onclick: () => start('practice'),
+    id: 'home-start-practice', class: 'btn big home-go-practice', type: 'button', title: t('home.startPractice.hint'), onclick: () => start('practice'),
   }, pencilDoodle(), h('span', null, t('home.startPractice')));
   const scopeText = h('p', { class: 'home-scope', role: 'status' });
+  const again = againButton(selected, nb);
 
-  /** The number typed into the count field (null = empty / not a positive number) */
-  const typedCount = (): number | null => {
-    const v = parseInt(countInput.value, 10);
-    return Number.isFinite(v) && v >= 1 ? v : null;
-  };
-  const effectiveCount = (n: number): number => (cfg.count == null ? n : Math.min(Math.max(1, cfg.count), n));
   const readCount = (n: number): void => {
-    const v = typedCount();
-    cfg.count = v == null || v >= n ? null : v;
+    cfg.count = wishOf(countInput.value, n);
   };
 
   /** The checked sheets in Home's order (AI banks included: the generation rules, M-9, are decided by the button's own state) */
@@ -397,7 +475,7 @@ function startPanel(nb: Notebook): HTMLElement {
   const banksInScope = (): number => new Set(scopeSheets().map((x) => x.bank)).size;
 
   const updateScope = (n: number): void => {
-    const k = effectiveCount(n);
+    const k = effectiveCount(cfg.count, n);
     const banks = banksInScope();
     scopeText.textContent = n === 0
       ? t(selected.size ? 'home.scopeEmpty' : 'home.scopeNoSheet')
@@ -406,6 +484,7 @@ function startPanel(nb: Notebook): HTMLElement {
     scopeText.classList.toggle('home-scope-warn', n > 0 && banks > 1);
     // v3.5: the reason why nothing can start gets its own line on a phone held sideways (home.css), like the warning above
     scopeText.classList.toggle('home-scope-line', n === 0);
+    if (again) again.hidden = selected.size > 0;
   };
 
   // Updates everything that depends on the selection in place (no re-render: keeps focus and scroll position)
@@ -440,7 +519,7 @@ function startPanel(nb: Notebook): HTMLElement {
     const n = pool().length;
     countInput.max = String(Math.max(1, n));
     countInput.disabled = n === 0;
-    countInput.value = n ? String(effectiveCount(n)) : '';
+    countInput.value = countDraft ?? (n ? String(effectiveCount(cfg.count, n)) : '');
     // An exam draws from one bank: with sheets of two or more banks ticked only practice can start (the scope line says why)
     startBtn.disabled = n === 0 || banksInScope() > 1;
     practiceBtn.disabled = n === 0;
@@ -448,15 +527,29 @@ function startPanel(nb: Notebook): HTMLElement {
     genSlot.replaceChildren(...[homeGenButton(cfg.mode === 'weak' ? 'wrong' : 'all', scopeSheets())].filter((x): x is HTMLElement => !!x));
   }
 
+  /** Another control changed the scope: the field shows the count for it (a phone may leave the focus, and the typed text, in the field) */
+  function scopeChanged(): void {
+    countDraft = null;
+    refresh();
+  }
+
   // While typing only the scope text follows; the field itself is normalised when the edit is committed
   countInput.addEventListener('input', () => {
     const n = pool().length;
+    countDraft = countInput.value;
     readCount(n);
     updateScope(n);
   });
-  countInput.addEventListener('change', () => {
+  const typed = (): void => {
+    // (a field that a redraw has just replaced: the typing goes on in the new one)
+    if (!countInput.isConnected) return;
+    countDraft = null;
     readCount(pool().length);
     refresh();
+  };
+  countInput.addEventListener('change', typed);
+  countInput.addEventListener('blur', () => {
+    if (countDraft != null || !countInput.value) typed();
   });
 
   function start(kind: AttemptKind): void {
@@ -468,17 +561,15 @@ function startPanel(nb: Notebook): HTMLElement {
     if (kind === 'exam') {
       const r = readLimitControls(limitBox.checked, limitInput.value);
       if (!r.ok) {
-        limitInput.setAttribute('aria-invalid', 'true');
-        limitErr.textContent = t('home.limit.bad', { min: LIMIT_MIN_MINUTES, max: LIMIT_MAX_MINUTES });
-        limitErr.hidden = false;
+        showLimitError(true);
         limitInput.focus();
         return;
       }
       limit = r.limit;
     }
-    readCount(p.length);
+    countDraft = null;
     cfg.shuffle = shuffleBox.checked;
-    const n = effectiveCount(p.length);
+    const n = effectiveCount(cfg.count, p.length);
     const before = S.session;
     void startExam(pickQuestions(p, n, cfg.shuffle), cfg.mode, kind, { limit }).then(() => {
       // the controls go back to their defaults once an exam has started (an overwrite question answered "no" keeps them)
@@ -488,15 +579,26 @@ function startPanel(nb: Notebook): HTMLElement {
 
   // TL-1: the exam time limit: a tick box, a number field of the count field's size, the unit; typing a digit ticks the box once
   const limitBox = h('input', {
-    type: 'checkbox', checked: limitDraft.checked,
+    id: 'home-limit-on', type: 'checkbox', checked: limitDraft.checked,
     onchange: () => {
       limitDraft.checked = limitBox.checked;
+      if (!limitBox.checked) showLimitError(false);
+      // On a phone the field appears with the tick (home.css): the next thing to do is to fill it in
+      else if (window.matchMedia('(max-width: 480px)').matches) limitInput.focus({ preventScroll: true });
     },
   });
   const limitInput = h('input', {
-    type: 'text', inputmode: 'numeric', autocomplete: 'off', maxlength: '4', class: 'home-limit-field', 'aria-label': t('home.limit.field'), value: limitDraft.raw,
+    id: 'home-limit-min', type: 'text', inputmode: 'numeric', autocomplete: 'off', maxlength: '4', class: 'home-limit-field', 'aria-label': t('home.limit.field'), value: limitDraft.raw,
   });
-  const limitErr = h('p', { class: 'home-limit-err', role: 'alert', hidden: true });
+  const limitErr = h('p', { class: 'home-limit-err', role: 'alert' });
+  const showLimitError = (on: boolean): void => {
+    limitDraft.bad = on;
+    if (on) limitInput.setAttribute('aria-invalid', 'true');
+    else limitInput.removeAttribute('aria-invalid');
+    limitErr.textContent = on ? t('home.limit.bad', { min: LIMIT_MIN_MINUTES, max: LIMIT_MAX_MINUTES }) : '';
+    limitErr.hidden = !on;
+  };
+  showLimitError(limitDraft.bad);
   limitInput.addEventListener('input', () => {
     const next = asciiDigits(limitInput.value);
     if (next !== limitInput.value) limitInput.value = next;
@@ -505,15 +607,14 @@ function startPanel(nb: Notebook): HTMLElement {
       limitDraft.checked = true;
     }
     limitDraft.raw = next;
-    limitInput.removeAttribute('aria-invalid');
-    limitErr.hidden = true;
+    showLimitError(false);
   });
   holdTip(limitBox, t('home.limit.tip'));
   holdTip(limitInput, t('home.limit.tip'));
-  const limitLabel = h('label', { class: 'home-limit' }, limitBox, h('span', null, t('home.limit.check')), limitInput, h('span', null, t('home.limit.unit')));
+  const limitLabel = h('label', { class: 'home-limit' }, limitBox, h('span', null, t('home.limit.check')), limitInput, h('span', { class: 'home-limit-unit' }, t('home.limit.unit')));
 
   // The bar pinned to the bottom: Start exam / Start practice, what will be asked, and the two options right next to it
-  const goBar = h('div', { class: 'home-go' }, h('div', { class: 'home-go-btns' }, startBtn, practiceBtn), scopeText,
+  const goBar = h('div', { class: 'home-go' }, h('div', { class: 'home-go-btns' }, startBtn, practiceBtn), h('div', { class: 'home-scoperow' }, scopeText, again),
     h('div', { class: 'home-go-opts' },
       h('label', { class: 'home-count', title: t('home.count.label') }, h('span', null, t('home.count.short')), countInput),
       h('label', { class: 'home-shuffle', title: t('home.shuffle') }, shuffleBox, h('span', null, t('home.shuffle.short'))),
@@ -603,7 +704,7 @@ export function renderStudy(): HTMLElement {
     pageHead(t('nav.study')),
     h('div', { class: 'home-grid' },
       // the generation progress card (GB-7) sits at the top of the main column, above the resume card
-      h('div', { class: 'home-main' }, genCardHost('study'), resumeCard(), startPanel(nb)),
+      h('div', { class: 'home-main' }, genCardHost('study'), resumeCards(), startPanel(nb)),
       // v2.6 (owner): the overview card is gone (Home and the menu already lead to the banks and the wrong-answer review)
       h('div', { class: 'home-side' }, latestCard())));
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { actionFilter, activityPage, addressText, deviceLabel, detailText, hardSoonMinutes, looksLikeProxy, mergeNewer, userFilter } from './activity.ts';
+import { actionFilter, activityPage, addressText, deviceLabel, detailText, entryTime, hardMinutesLeft, looksLikeProxy, mergeWindow, userFilter } from './activity.ts';
 
 test('deviceLabel: browser and system, unknown agents cut, none = null', () => {
   assert.equal(deviceLabel('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36'), 'Chrome · Windows');
@@ -30,18 +30,37 @@ test('filters: user and action values', () => {
   assert.deepEqual(actionFilter(''), {});
 });
 
-test('hardSoonMinutes: only inside the last ten minutes', () => {
-  const end = Date.UTC(2026, 10, 21, 7, 20, 0);
-  const at = '2026-11-21 07:20:00';
-  assert.equal(hardSoonMinutes(at, end - 11 * 60_000), null);
-  assert.equal(hardSoonMinutes(at, end - 9 * 60_000 - 1), 10);
-  assert.equal(hardSoonMinutes(at, end - 30_000), 1);
-  assert.equal(hardSoonMinutes(at, end), null);
-  assert.equal(hardSoonMinutes(null, end), null);
+test('hardMinutesLeft: from the time left, so the zone of the server does not matter', () => {
+  assert.equal(hardMinutesLeft(5 * 60_000), 5);
+  assert.equal(hardMinutesLeft(5 * 3600_000), null);
+  assert.equal(hardMinutesLeft(0), null);
+  assert.equal(hardMinutesLeft(null), null);
 });
 
-test('mergeNewer: no duplicates, newest first', () => {
-  assert.deepEqual(mergeNewer([{ id: 3 }, { id: 2 }], [{ id: 5 }, { id: 3 }]).map((e) => e.id), [5, 3, 2]);
+const e = (id: number, count = 1, lastTime = '2026-01-02 10:00:00'): { id: number; count: number; lastTime: string } => ({ id, count, lastTime });
+
+test('mergeWindow: new entries in front, a changed count replaces the shown entry, older ones stay', () => {
+  const list = [e(3), e(2), e(1)];
+  const same = mergeWindow(list, [e(3), e(2)], true);
+  assert.equal(same.changed, false);
+  assert.equal(same.hole, false);
+  const r = mergeWindow(list, [e(5), e(3, 40, '2026-01-02 10:20:00'), e(2)], true);
+  assert.deepEqual(r.list.map((x) => [x.id, x.count]), [[5, 1], [3, 40], [2, 1], [1, 1]]);
+  assert.equal(r.changed, true);
+});
+
+test('mergeWindow: an empty list takes the first entries; more than a window of new ones is a hole', () => {
+  const first = mergeWindow([], [e(8), e(7)], false);
+  assert.deepEqual([first.list.map((x) => x.id), first.changed, first.hole], [[8, 7], true, false]);
+  assert.equal(mergeWindow([], [], false).changed, false);
+  assert.equal(mergeWindow([e(3)], [e(9), e(8)], true).hole, true);
+  assert.equal(mergeWindow([e(3)], [e(9), e(8)], false).hole, false);
+});
+
+test('entryTime: a merged entry shows its latest time, with the date when that is another day', () => {
+  assert.equal(entryTime({ time: '2026-01-02 10:00:00', lastTime: '2026-01-02 10:00:00', count: 1 }), '2026-01-02 10:00:00');
+  assert.equal(entryTime({ time: '2026-01-02 10:00:00', lastTime: '2026-01-02 10:20:00', count: 4 }), '2026-01-02 10:00:00 → 10:20:00');
+  assert.equal(entryTime({ time: '2026-01-02 23:50:00', lastTime: '2026-01-03 00:20:00', count: 4 }), '2026-01-02 23:50:00 → 2026-01-03 00:20:00');
 });
 
 test('looksLikeProxy: one private address on three or more entries', () => {

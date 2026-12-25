@@ -1236,7 +1236,7 @@ fn settings_defaults_update_invalid_and_reset() {
     let dir = tmp();
     let db = dir.path().join("x.db");
     let s = open_fixed(&db);
-    let defaults = json!({"theme": "system", "uiLang": "en", "autoAdvance": false, "questionLang": "en", "answerFx": true, "push": true, "tz": "auto"});
+    let defaults = json!({"theme": "system", "uiLang": "en", "autoAdvance": false, "questionLang": "en", "answerFx": true, "push": true, "tz": "auto", "uiLangSet": false});
     let got = s.settings(ADMIN).expect("settings");
     assert_eq!(got, defaults);
     assert_eq!(
@@ -1248,7 +1248,8 @@ fn settings_defaults_update_invalid_and_reset() {
             "questionLang",
             "answerFx",
             "push",
-            "tz"
+            "tz",
+            "uiLangSet"
         ]
     );
     let got = s
@@ -1271,12 +1272,13 @@ fn settings_defaults_update_invalid_and_reset() {
             "questionLang",
             "answerFx",
             "push",
-            "tz"
+            "tz",
+            "uiLangSet"
         ]
     );
     assert_eq!(
         got,
-        json!({"theme": "dark", "uiLang": "ja", "autoAdvance": true, "questionLang": "zh", "answerFx": true, "push": true, "tz": "auto"})
+        json!({"theme": "dark", "uiLang": "ja", "autoAdvance": true, "questionLang": "zh", "answerFx": true, "push": true, "tz": "auto", "uiLangSet": true})
     );
     // one invalid pair: nothing written (v0.6: settings are per user, in user_settings)
     let before = rows(&raw(&db), "SELECT * FROM user_settings ORDER BY key");
@@ -1302,21 +1304,25 @@ fn settings_defaults_update_invalid_and_reset() {
         .expect("corrupt");
     assert_eq!(s.settings(ADMIN).expect("s")["theme"], "system");
     assert_eq!(s.settings(ADMIN).expect("s")["uiLang"], "en");
+    assert_eq!(s.settings(ADMIN).expect("s")["uiLangSet"], false);
     // survives a restart
     drop(s);
     let s = open_fixed(&db);
     assert_eq!(s.settings(ADMIN).expect("s")["autoAdvance"], true);
-    // reset keeps questionLang
+    // reset keeps questionLang, and stores the default language: the person chose it
     assert_eq!(
         s.reset_settings(ADMIN).expect("reset"),
-        json!({"theme": "system", "uiLang": "en", "autoAdvance": false, "questionLang": "zh", "answerFx": true, "push": true, "tz": "auto"})
+        json!({"theme": "system", "uiLang": "en", "autoAdvance": false, "questionLang": "zh", "answerFx": true, "push": true, "tz": "auto", "uiLangSet": true})
     );
     assert_eq!(
-        rows(&raw(&db), "SELECT key, value FROM user_settings"),
-        vec![vec![
-            Sql::Text("questionLang".into()),
-            Sql::Text("\"zh\"".into())
-        ]]
+        rows(
+            &raw(&db),
+            "SELECT key, value FROM user_settings ORDER BY key"
+        ),
+        vec![
+            vec![Sql::Text("questionLang".into()), Sql::Text("\"zh\"".into())],
+            vec![Sql::Text("uiLang".into()), Sql::Text("\"en\"".into())]
+        ]
     );
 }
 
@@ -1361,6 +1367,21 @@ fn real_app() -> RealApp {
 
 fn demo() -> Vec<u8> {
     std::fs::read(baseline("fixtures/demo.xlsx")).expect("demo.xlsx")
+}
+
+/// Everything in the database but the activity log: a task of its own writes that within half a second, refused requests of an
+/// administrator included, so the bytes of the file may change at any moment.
+fn content(db: &Path) -> Vec<(String, Vec<Vec<Sql>>)> {
+    let c = raw(db);
+    let names = rows(
+        &c,
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN ('activity_log', 'sqlite_sequence') ORDER BY name",
+    );
+    let of = |name: &Sql| match name {
+        Sql::Text(t) => (t.clone(), rows(&c, &format!("SELECT * FROM {t}"))),
+        other => panic!("a table name: {other:?}"),
+    };
+    names.iter().map(|r| of(&r[0])).collect()
 }
 
 async fn upload_to(a: &RealApp, target: Option<&[u8]>, name: &str) -> Resp {
@@ -1527,13 +1548,13 @@ async fn a_deleted_target_bank_is_404_at_confirm_and_deleting_drops_its_upload()
     let p = upload_to(&a, Some(b"1"), "demo.xlsx").await;
     assert_eq!(p.status, 200);
     assert!(a.store.delete_bank(1, false).expect("delete").is_some());
-    let before = dbc::db_bytes(&a.db);
+    let before = content(&a.db);
     let c = confirm(&a, &p).await;
     assert_eq!(
         (c.status, c.error().as_str()),
         (StatusCode::NOT_FOUND, MSG_BANK_NOT_FOUND)
     );
-    assert_eq!(dbc::db_bytes(&a.db), before, "nothing written");
+    assert_eq!(content(&a.db), before, "nothing written");
     let again = confirm(&a, &p).await;
     assert_eq!(
         (again.status, again.error().as_str()),
@@ -1612,7 +1633,7 @@ async fn api_banks_delete_validates_and_answers_banks_bank_progress() {
     )
     .await;
     assert_eq!(r.status, 200);
-    let before = dbc::db_bytes(&a.db);
+    let before = content(&a.db);
     for body in [
         "{}",
         r#"{"id": "2"}"#,
@@ -1644,7 +1665,7 @@ async fn api_banks_delete_validates_and_answers_banks_bank_progress() {
             "{body}"
         );
     }
-    assert_eq!(dbc::db_bytes(&a.db), before, "nothing written");
+    assert_eq!(content(&a.db), before, "nothing written");
     let r = post_json(
         &a.app,
         "/api/banks/delete",
@@ -1834,7 +1855,7 @@ async fn api_records_attempt_answers_and_query_parsing() {
     )
     .await;
     assert_eq!(r.status, 200);
-    let before = dbc::db_bytes(&a.db);
+    let before = content(&a.db);
     for body in [
         "{}",
         r#"{"id": "1"}"#,
@@ -1848,6 +1869,12 @@ async fn api_records_attempt_answers_and_query_parsing() {
         r#"{"all": true, "withStats": null}"#,
         r#"{"id": 1, "all": true}"#,
         r#"{"id": 1, "withStats": true}"#,
+        r#"{"id": 1, "upTo": 1}"#,
+        r#"{"upTo": 1}"#,
+        r#"{"all": true, "upTo": "1"}"#,
+        r#"{"all": true, "upTo": null}"#,
+        r#"{"all": true, "upTo": 0}"#,
+        r#"{"all": true, "upTo": 1.5}"#,
         r#"{"withStats": true}"#,
     ] {
         let r = post_json(&a.app, "/api/records/delete", body).await;
@@ -1869,7 +1896,7 @@ async fn api_records_attempt_answers_and_query_parsing() {
             "{body}"
         );
     }
-    assert_eq!(dbc::db_bytes(&a.db), before, "nothing written");
+    assert_eq!(content(&a.db), before, "nothing written");
     let stats = get(&a.app, "/api/progress").await.json()["questions"].clone();
     let r = post_json(&a.app, "/api/records/delete", r#"{"id": 1}"#).await;
     assert_eq!(r.status, 200, "{}", r.text());
@@ -1902,13 +1929,13 @@ async fn api_settings_roundtrip_validation_reset_and_restart() {
     let dir = tmp();
     let db = dir.path().join("xexam.db");
     let a = real_app_at(&db);
-    let defaults = r#"{"theme": "system", "uiLang": "en", "autoAdvance": false, "questionLang": "en", "answerFx": true, "push": true, "tz": "auto"}"#;
+    let defaults = r#"{"theme": "system", "uiLang": "en", "autoAdvance": false, "questionLang": "en", "answerFx": true, "push": true, "tz": "auto", "uiLangSet": false}"#;
     let r = get(&a.app, "/api/settings").await;
     assert_eq!((r.status, r.text().as_str()), (StatusCode::OK, defaults));
     let r = post_json(&a.app, "/api/settings", r#"{"theme": "dark"}"#).await;
     assert_eq!(
         r.text(),
-        r#"{"theme": "dark", "uiLang": "en", "autoAdvance": false, "questionLang": "en", "answerFx": true, "push": true, "tz": "auto"}"#
+        r#"{"theme": "dark", "uiLang": "en", "autoAdvance": false, "questionLang": "en", "answerFx": true, "push": true, "tz": "auto", "uiLangSet": false}"#
     );
     let r = post_json(
         &a.app,
@@ -1918,11 +1945,11 @@ async fn api_settings_roundtrip_validation_reset_and_restart() {
     .await;
     assert_eq!(
         r.text(),
-        r#"{"theme": "dark", "uiLang": "zh", "autoAdvance": true, "questionLang": "en", "answerFx": true, "push": true, "tz": "auto"}"#
+        r#"{"theme": "dark", "uiLang": "zh", "autoAdvance": true, "questionLang": "en", "answerFx": true, "push": true, "tz": "auto", "uiLangSet": true}"#
     );
     let r = post_json(&a.app, "/api/settings", "{}").await;
     assert_eq!(r.status, 200, "an empty update just answers the settings");
-    let before = dbc::db_bytes(&db);
+    let before = content(&db);
     for body in [
         r#"{"theme": "blue"}"#,
         r#"{"theme": "Dark"}"#,
@@ -1949,13 +1976,13 @@ async fn api_settings_roundtrip_validation_reset_and_restart() {
             "{body}"
         );
     }
-    assert_eq!(dbc::db_bytes(&db), before, "nothing written");
+    assert_eq!(content(&db), before, "nothing written");
     // restart: the settings live in the database
     drop(a);
     let a = real_app_at(&db);
     assert_eq!(
         get(&a.app, "/api/settings").await.text(),
-        r#"{"theme": "dark", "uiLang": "zh", "autoAdvance": true, "questionLang": "en", "answerFx": true, "push": true, "tz": "auto"}"#
+        r#"{"theme": "dark", "uiLang": "zh", "autoAdvance": true, "questionLang": "en", "answerFx": true, "push": true, "tz": "auto", "uiLangSet": true}"#
     );
     let r = post_raw(
         &a.app,
@@ -1968,7 +1995,7 @@ async fn api_settings_roundtrip_validation_reset_and_restart() {
         (r.status, r.text().as_str()),
         (
             StatusCode::OK,
-            r#"{"theme": "system", "uiLang": "en", "autoAdvance": false, "questionLang": "en", "answerFx": true, "push": true, "tz": "auto"}"#
+            r#"{"theme": "system", "uiLang": "en", "autoAdvance": false, "questionLang": "en", "answerFx": true, "push": true, "tz": "auto", "uiLangSet": true}"#
         )
     );
     let r = post_json(&a.app, "/api/settings/reset", "{}").await;
@@ -2000,7 +2027,7 @@ async fn new_routes_go_through_the_same_guards() {
     assert_eq!(confirm(&a, &p).await.status, 200);
     let r = post_json(&a.app, "/api/settings", r#"{"theme": "light"}"#).await;
     assert_eq!(r.status, 200);
-    let before = dbc::db_bytes(&a.db);
+    let before = content(&a.db);
     let bodies = [
         r#"{"id": 1, "withRecords": true}"#,
         r#"{"all": true, "withStats": true}"#,
@@ -2084,11 +2111,7 @@ async fn new_routes_go_through_the_same_guards() {
             );
         }
     }
-    assert_eq!(
-        dbc::db_bytes(&a.db),
-        before,
-        "no rejected request wrote anything"
-    );
+    assert_eq!(content(&a.db), before, "no rejected request wrote anything");
     for path in NEW_GETS {
         let r = send(
             &a.app.router,

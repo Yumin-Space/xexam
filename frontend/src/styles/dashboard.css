@@ -4,10 +4,14 @@
 
 /* v2.6 preview (owner): the whole Home in the hand-written face (hand-font.css). Not in it: the question text (any character
    can appear there), which keeps the page font of its language. */
-/* Only in blackboard mode (the top-bar pencil switch, html[data-hand]) */
-html[data-hand] .page-dash { font-family: 'Xexam Hand Latin', var(--en); }
-html[data-hand]:lang(zh-CN) .page-dash { font-family: 'Xexam Hand', var(--zh); }
-html[data-hand]:lang(ja) .page-dash { font-family: 'Xexam Hand', var(--jp); }
+/* Only in blackboard mode (the top-bar pencil switch, html[data-hand]). An AI assessment in another language carries its
+   own lang; it stays hand-written like the rest of its card */
+html[data-hand] .page-dash,
+html[data-hand] .page-dash .dash-ai-text[lang] { font-family: 'Xexam Hand Latin', var(--en); }
+html[data-hand]:lang(zh-CN) .page-dash,
+html[data-hand] .page-dash .dash-ai-text[lang|="zh"] { font-family: 'Xexam Hand', var(--zh); }
+html[data-hand]:lang(ja) .page-dash,
+html[data-hand] .page-dash .dash-ai-text[lang="ja"] { font-family: 'Xexam Hand', var(--jp); }
 /* Blackboard mode: the Home's line icons look hand-drawn (a wobble filter from domain/hand-mode.ts and an offset retrace) */
 html[data-hand] .page-dash .ico { filter: url(#xexam-hand) drop-shadow(.6px -.5px 0 currentColor); }
 /* The question text carries its own lang (the question language, not the UI language) */
@@ -96,6 +100,9 @@ html[data-hand] .dash-hero { gap: 10px; }
 .dash-ai .btn { min-height: 44px; padding-inline: 20px; max-width: 100%; }
 .dash-note { margin: 0; font-size: 13px; color: var(--ink3); overflow-wrap: anywhere; flex: 1 1 12ch; min-width: 0; }
 
+/* The phone guide stands between the blocks of the grid, which has its own gap */
+.page-dash > .gd-card { margin: 0; }
+
 /* ---------- Blocks ---------- */
 .dash-h { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; margin-bottom: 8px; }
 .page-dash .dash-h h2 { font-size: 15px; font-weight: 600; margin: 0; }
@@ -149,32 +156,6 @@ html[data-hand] .dash-hero { gap: 10px; }
 @media (prefers-reduced-motion: reduce) { .dash-bank-chev { transition: none; } .dash-bank-menu { animation: none; } }
 .dash-none { margin-top: 12px; font-size: 13.5px; overflow-wrap: anywhere; }
 .dash-fail { display: grid; gap: 8px; justify-items: start; }
-
-.dash-list { list-style: none; margin: 0; padding: 0; }
-.dash-list > li { border-top: 1px solid var(--line-soft); }
-.dash-list > li:first-child { border-top: 0; }
-
-/* Leaderboard rows: rank, name, answered, correct */
-.dash-rank-row { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto auto; align-items: center; gap: 12px; min-height: 44px; padding: 0 4px; }
-.dash-no { color: var(--ink3); text-align: right; }
-/* #1 stands out by weight: the gold --mark is under 3:1 on the light card, so it is not used for text */
-.dash-no.first { color: var(--ink); font-weight: 700; }
-/* The name row is flex; the text sits in its own shrinking item so it gets the ellipsis and the "You" tag stays visible */
-.dash-name { min-width: 0; overflow: hidden; white-space: nowrap; display: flex; align-items: center; gap: 8px; }
-.dash-name-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dash-n { min-width: 2.5ch; text-align: right; font-variant-numeric: tabular-nums; color: var(--ink2); }
-.dash-good { color: var(--answer-right); font-weight: 600; }
-.dash-you { flex: none; }
-.dash-list > li.dash-self { background: var(--print-soft); border-radius: 8px; border-top-color: transparent; }
-/* The light green is 4.46:1 on the blue tint of the viewer's row: a darker green there; the dark theme keeps its green */
-.dash-list > li.dash-self .dash-good { color: var(--answer-right-solid-active); }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .dash-list > li.dash-self .dash-good { color: var(--answer-right); }
-}
-:root[data-theme="dark"] .dash-list > li.dash-self .dash-good { color: var(--answer-right); }
-.dash-list > li.dash-self + li { border-top-color: transparent; }
-.dash-list > li.dash-me { margin-top: 8px; border-top: 1px dashed var(--line); }
-.dash-list > li.dash-me.dash-self { border-top-left-radius: 0; border-top-right-radius: 0; }
 
 /* ---------- Chalk curve: the viewer's most missed questions ---------- */
 /* A small blackboard (the one dark element of the card, light and dark theme alike) with a hand-drawn parabola: place 1 at
@@ -280,6 +261,11 @@ html[data-hand] .dash-hero { gap: 10px; }
   .page-dash > .dash-rank, .page-dash > .dash-wrong { grid-column: auto; }
   /* The two titles stand on one line and the two boards start at the same height, box or not */
   .page-dash .dash-h { min-height: 32px; align-items: center; }
+  /* The two cards are equally high; the grey detail box of the leaderboard takes the height that is left, so both end on one line
+     (the viewer's own line, when there is one, stays under it) */
+  .dash-rank, .dash-rank-body, .dash-rank-fill { display: flex; flex-direction: column; }
+  .dash-rank-body, .dash-rank-fill, .dash-rank .dash-board-wrap { flex: 1 1 auto; }
+  .dash-rank .dash-board-wrap { grid-template-rows: auto 1fr; }
   /* Every small tile in ONE row, whatever their number (4 to 6) */
   .dash-row, .dash-row:is([data-n="4"], [data-n="5"], [data-n="6"]) { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-columns: none; }
   /* The plane fills the room between the words and the arrow (its drawing keeps its proportions and is centred there); the

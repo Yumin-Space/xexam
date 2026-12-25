@@ -1,10 +1,12 @@
 //! The AI steps of a file import (spec IA-1 … IA-7): lines and windows, classification, segmentation, conversion of
 //! questions as they are, and questions made from study material. Pure: no I/O, no clock, randomness from the job seed.
 //! Every piece of file text that enters a prompt goes through `gen::prompt::clean` and sits only inside a nonce fence.
+pub mod answer;
 pub mod classify;
 pub mod convert;
 pub mod count;
 pub mod job;
+pub mod key;
 pub mod lines;
 pub mod material;
 pub mod segment;
@@ -35,7 +37,8 @@ pub const WINDOW_OVERLAP_CHARS: usize = 3_000;
 pub const MAX_WINDOWS: usize = 30;
 /// A line longer than this is cut (IA-1).
 pub const LINE_MAX_CHARS: usize = 1_000;
-/// A question's source text may not be longer than this (`ai.import.tooLongQuestion`).
+/// A question whose source text is longer than this is left out of the import (a file with only such questions fails with
+/// `ai.import.tooLongQuestion`).
 pub const MAX_QUESTION_CHARS: usize = 3_000;
 /// The questions-mode text limit shown in `errorArg` of `tooMuchText`.
 pub const QUESTIONS_TEXT_MAX: usize = MAX_WINDOWS * WINDOW_MAIN_CHARS;

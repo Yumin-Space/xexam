@@ -24,10 +24,10 @@ import { onClearUserData } from '../../state/store.ts';
 import { h, type Child } from '../../utils/dom.ts';
 import { renderForbidden } from '../forbidden.ts';
 import { connectionsSection, forgetConnectionForm } from './connections.ts';
-import { genSection, loadGenJobs } from './gen.ts';
+import { genSection, loadGenJobs, stopGenWatch, watchGenJobs } from './gen.ts';
 import { enableSection, forgetPending, loadModels, modelsSection } from './models.ts';
-import { loadLimits, safetySections } from './safety.ts';
-import { A, adopt, hooks, redraw, resetState } from './state.ts';
+import { forgetLimitEdits, loadLimits, safetySections } from './safety.ts';
+import { A, adopt, hooks, redraw, resetState, STALE_MS } from './state.ts';
 import { checkService, keyProblemLine, serviceLine, servicePanel, statusCardsRow, stopRecheck, aiDown } from './status.ts';
 import { loadUsage, usageSection } from './usage.ts';
 import { loadUsers, usersSection } from './users.ts';
@@ -50,7 +50,6 @@ async function load(): Promise<void> {
     const s = await fetchAiSettings();
     A.loadError = null;
     adopt(s);
-    A.retentionText = String(s.retentionDays);
     void loadUsers();
     void loadUsage();
     void loadLimits();
@@ -77,6 +76,8 @@ onRouteChange((from, to) => {
   }
   if (from.name === 'aiSettings' && to.name !== 'aiSettings') {
     stopRecheck();
+    stopGenWatch();
+    forgetLimitEdits();
     // Typed keys never stay in memory once the page is left
     forgetConnectionForm();
     A.connMsg = null;
@@ -135,8 +136,22 @@ function selectTab(k: AiTab): void {
   }
   // A connection chosen in a model row with no model picked does not survive a category change
   forgetPending();
+  stopGenWatch();
   render();
   document.getElementById(`ais-tab-${k}`)?.focus();
+  refreshTab(k);
+}
+
+/** Reads the lists of a chosen tab again when the last read is not recent; the old rows stay on screen meanwhile */
+function refreshTab(k: AiTab): void {
+  if (A.phase !== 'settings' || !A.settings || A.loading) return;
+  const old = (list: keyof typeof A.readAt): boolean => Date.now() - A.readAt[list] > STALE_MS;
+  if ((k === 'users' || k === 'usage') && old('users')) void loadUsers();
+  if (k === 'usage' && old('usage')) void loadUsage();
+  if (k === 'gen') {
+    if (old('gen')) void loadGenJobs();
+    else watchGenJobs();
+  }
 }
 
 export function renderAiSettings(): HTMLElement {

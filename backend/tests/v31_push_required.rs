@@ -203,10 +203,14 @@ async fn the_auth_state_carries_the_push_block_after_log_visits() {
             "user",
             "library",
             "categories",
+            "saved",
+            "study",
+            "prefs",
             "aiAvailable",
             "session",
             "logVisits",
             "push",
+            "version",
             "aiService"
         ]
     );
@@ -216,10 +220,14 @@ async fn the_auth_state_carries_the_push_block_after_log_visits() {
             "user",
             "library",
             "categories",
+            "saved",
+            "study",
+            "prefs",
             "aiAvailable",
             "session",
             "logVisits",
-            "push"
+            "push",
+            "version"
         ]
     );
     assert_eq!(a["push"], json!({"enabled": true, "required": false}));

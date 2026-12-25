@@ -260,7 +260,7 @@ async fn login_follows_the_three_rules_and_validates_remember() {
     assert_eq!(r.status, 200, "{}", r.text());
     assert_eq!(
         r.json()["session"],
-        json!({"rule": "remember", "idleSecs": 2_592_000, "hardEndsAt": null})
+        json!({"rule": "remember", "idleSecs": 2_592_000, "hardEndsAt": null, "hardEndsIn": null})
     );
     assert_eq!(
         cookie_attrs(&r),
@@ -287,7 +287,7 @@ async fn login_follows_the_three_rules_and_validates_remember() {
     assert_eq!(r.status, 200, "{}", r.text());
     assert_eq!(
         r.json()["session"],
-        json!({"rule": "browser", "idleSecs": 43_200, "hardEndsAt": null})
+        json!({"rule": "browser", "idleSecs": 43_200, "hardEndsAt": null, "hardEndsIn": null})
     );
     assert_eq!(cookie_attrs(&r), ["HttpOnly", "SameSite=Strict", "Path=/"]);
     let (remember, _, last, expires) = row(&a, &cookie_of(&r));
@@ -306,6 +306,7 @@ async fn login_follows_the_three_rules_and_validates_remember() {
             (Some("admin"), Some(86_400))
         );
         assert!(s["hardEndsAt"].is_string(), "{s}");
+        assert_eq!(s["hardEndsIn"], 7 * DAY, "{s}");
         assert_eq!(
             cookie_attrs(&r),
             ["HttpOnly", "SameSite=Strict", "Path=/", "Max-Age=604800"]
@@ -334,7 +335,20 @@ async fn state_carries_the_session_and_the_visit_switch() {
     let v = get(&a, "/api/auth/state", &ac).await.json();
     assert_eq!(v["session"]["rule"], "admin");
     assert_eq!(v["logVisits"], true, "an administrator is always reported");
+    // v3.8: the running version, and the seconds left until the hard end (the page does not know the server's time zone)
+    assert_eq!(v["version"], json!(a.state.0.cfg.version));
+    assert_eq!(
+        v["version"],
+        get(&a, "/api/info", &ac).await.json()["version"]
+    );
+    set_times(&a, &ac, now() - 7 * DAY + 300, now() - 60);
+    let left = get(&a, "/api/auth/state", &ac).await.json()["session"]["hardEndsIn"]
+        .as_i64()
+        .expect("seconds");
+    assert!((290..=300).contains(&left), "{left}");
     let v = get(&a, "/api/auth/state", &kc).await.json();
+    assert_eq!(v["version"], json!(a.state.0.cfg.version));
+    assert!(v["session"]["hardEndsIn"].is_null());
     assert_eq!(v["session"]["rule"], "remember");
     assert_eq!(v["logVisits"], false);
     a.store
@@ -372,6 +386,116 @@ async fn an_idle_browser_session_ends_after_12_hours_and_is_recorded_once() {
     assert_eq!(detail.as_deref(), Some(r#"{"rule":"browser"}"#));
     // the entry time is the moment the session ended (last seen + 12 h)
     assert!((*ts - (now() - 13 * 3600 + 43_200)).abs() <= 5, "{ts}");
+}
+
+/// Makes the hourly purge due for the next request.
+fn purge_due(a: &App) {
+    a.state
+        .0
+        .last_session_purge
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Like [`set_times`], and the stored expiry follows (what the purge reads), as after a real idle time.
+fn idle_since(a: &App, cookie: &str, last: i64, idle: i64) {
+    set_times(a, cookie, last - 60, last);
+    raw(&a.db)
+        .execute(
+            "UPDATE sessions SET expires_at = ?1 WHERE token_hash = ?2",
+            rusqlite::params![last + idle, hash_of(cookie)],
+        )
+        .expect("expiry");
+    a.state.0.gates.forget(&hash_of(cookie));
+}
+
+#[tokio::test]
+async fn whoever_comes_back_after_an_idle_hour_is_told_that_the_sign_in_has_expired() {
+    let a = app();
+    // their own request makes the hourly purge run
+    let c = signed_in(&a, "admin").await;
+    let other = signed_in(&a, "lee").await;
+    idle_since(&a, &c, now() - 25 * 3600, DAY);
+    idle_since(&a, &other, now() - 31 * DAY, 30 * DAY);
+    purge_due(&a);
+    let r = get(&a, "/api/auth/state", &c).await;
+    assert_eq!((r.status.as_u16(), r.error().as_str()), (401, EXPIRED_MSG));
+    assert_eq!(r.json()["code"], "auth.expired");
+    assert_eq!(session_count(&a, &c), 0);
+    assert_eq!(session_count(&a, &other), 0, "the purge ran all the same");
+    assert_eq!(entries(&a, "auth.expired").await.len(), 2, "one entry each");
+    // lee's session went with that purge: told once, and no second entry
+    let r = get(&a, "/api/auth/state", &other).await;
+    assert_eq!((r.status.as_u16(), r.error().as_str()), (401, EXPIRED_MSG));
+    let r = get(&a, "/api/auth/state", &other).await;
+    assert_eq!(r.status, 200);
+    assert!(r.json()["user"].is_null());
+    assert_eq!(entries(&a, "auth.expired").await.len(), 2);
+}
+
+#[tokio::test]
+async fn online_means_a_session_seen_in_the_last_five_minutes() {
+    let a = app();
+    let adm = signed_in(&a, "admin").await;
+    let kim = signed_in(&a, "kim").await;
+    let lee = signed_in(&a, "lee").await;
+    set_times(&a, &kim, now() - DAY, now() - 10);
+    set_times(&a, &lee, now() - DAY, now() - 600);
+    let online = |v: &Value| -> Vec<(String, Value)> {
+        v["users"]
+            .as_array()
+            .expect("users")
+            .iter()
+            .map(|u| {
+                (
+                    u["username"].as_str().expect("name").to_string(),
+                    u["online"].clone(),
+                )
+            })
+            .collect()
+    };
+    let v = get(&a, "/api/users", &adm).await.json();
+    assert_eq!(
+        online(&v),
+        [
+            ("admin".to_string(), json!(true)),
+            ("kim".to_string(), json!(true)),
+            ("lee".to_string(), json!(false)),
+        ]
+    );
+    // signing out ends it at once
+    let r = post(&a, "/api/auth/logout", &kim, "{}").await;
+    assert_eq!(r.status, 200);
+    let v = get(&a, "/api/users", &adm).await.json();
+    assert_eq!(online(&v)[1].1, json!(false));
+    // Every change of a user answers with the same list
+    let kim_id = v["users"][1]["id"].as_i64().expect("id");
+    for (path, body) in [
+        (
+            "/api/users/create",
+            json!({"username": "max", "password": "first-pass-1", "role": "user"}),
+        ),
+        (
+            "/api/users/update",
+            json!({"id": kim_id, "canManageBanks": true}),
+        ),
+        (
+            "/api/users/password",
+            json!({"id": kim_id, "password": "other-pass-1"}),
+        ),
+        ("/api/users/unlock", json!({"id": kim_id})),
+        ("/api/users/signin-info", json!({"enabled": true})),
+        ("/api/users/signin-info/clear", json!({})),
+        ("/api/users/delete", json!({"id": kim_id})),
+    ] {
+        let r = post(&a, path, &adm, &body.to_string()).await;
+        assert_eq!(r.status, 200, "{path}: {}", r.text());
+        let list = online(&r.json());
+        assert_eq!(list[0].1, json!(true), "{path}");
+        assert!(
+            list.iter().skip(1).all(|(_, on)| *on == json!(false)),
+            "{path}: {list:?}"
+        );
+    }
 }
 
 async fn signed_in_with(a: &App, name: &str, remember: bool) -> String {

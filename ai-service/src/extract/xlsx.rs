@@ -1,9 +1,11 @@
-//! XLSX (IX-3): sheet names in workbook order, shared strings (phonetic runs skipped), one block per row with the
-//! non-empty cells joined by " | ", one section per sheet (hidden sheets included). A sheet part is read once even when
-//! several sheets point at it. The `_xHHHH_` escapes of the .xlsx string type are decoded (v3.5).
+//! XLSX (IX-3): sheet names in workbook order, shared strings (phonetic runs skipped, raised and lowered text marked), one
+//! block per row with the cells joined by " | " (an empty cell between filled ones keeps its place, found by the cell's
+//! reference), one section per sheet (hidden sheets included). A sheet part is read once even when several sheets point
+//! at it. The `_xHHHH_` escapes of the .xlsx string type are decoded (v3.5).
+use super::script::{Script, Vert};
 use super::xmlx::{walk, Ev, XmlBudget};
-use super::zipx::{read_rels, ZipPkg};
-use super::{Collector, Doc, ExtractError, FileKind, Limits};
+use super::zipx::{main_or, read_rels, ZipPkg};
+use super::{join_cells, Collector, Doc, ExtractError, FileKind, Limits};
 
 /// Cell text with the `_xHHHH_` escapes of the .xlsx string type decoded, by the same rule as the backend's Excel import
 /// (`backend/src/parser/workbook.rs`): Excel writes a carriage return in a cell as `_x000D_`, and a literal `_x000D_` as
@@ -13,9 +15,33 @@ struct CellText {
     text: String,
     /// The last thing written was a decoded CR (as LF): an LF right after it, also in the next run, is the same line break
     after_cr: bool,
+    script: Script,
 }
 
 impl CellText {
+    /// Appends one rich-text run: a raised or lowered one is marked.
+    fn run(&mut self, vert: Option<Vert>, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        match vert {
+            None => {
+                self.script.close(&mut self.text, text.chars().next());
+                self.push(text);
+            }
+            Some(_) => {
+                let mut t = CellText::default();
+                t.push(text);
+                self.script.push(&mut self.text, vert, &t.text);
+            }
+        }
+    }
+
+    fn finish(&mut self) -> String {
+        self.script.close(&mut self.text, None);
+        std::mem::take(&mut self.text)
+    }
+
     /// Appends the whole text of one `<t>` / `<v>`, decoding it in a single pass (a decoded `_` starts no other escape).
     /// CR LF and a lone CR become LF; a character XML does not allow is dropped; a surrogate value stays as it is.
     fn push(&mut self, text: &str) {
@@ -85,6 +111,7 @@ fn shared_strings(
     let mut cur = CellText::default();
     // One <t>: its text can arrive in several events (character references), and an escape must be read whole
     let mut run = String::new();
+    let mut vert = None;
     let mut in_si = false;
     let mut in_t = false;
     let mut rph = 0usize;
@@ -99,6 +126,8 @@ fn shared_strings(
                         return Err(ExtractError::TooComplex);
                     }
                 }
+                "r" => vert = None,
+                "vertAlign" => vert = Vert::parse(t.attr("val")),
                 "rPh" => rph += 1,
                 "t" if in_si && rph == 0 => in_t = true,
                 _ => {}
@@ -106,13 +135,14 @@ fn shared_strings(
             Ev::End(n) => match n {
                 "si" => {
                     in_si = false;
-                    out.push(std::mem::take(&mut cur).text);
+                    out.push(cur.finish());
                 }
                 "rPh" => rph = rph.saturating_sub(1),
                 "t" => {
                     in_t = false;
-                    cur.push(&std::mem::take(&mut run));
+                    cur.run(vert, &std::mem::take(&mut run));
                 }
+                "r" => vert = None,
                 _ => {}
             },
             Ev::Text(s) => {
@@ -130,11 +160,28 @@ struct Cell {
     kind: String,
     v: String,
     inline: CellText,
-    /// The text of the inline `<t>` being read
+    /// The text of the inline `<t>` being read, and its position
     run: String,
+    vert: Option<Vert>,
 }
 
-fn cell_text(c: &Cell, shared: &[String]) -> Option<String> {
+/// The 0-based column of a cell reference (`H2` is 7).
+fn column(reference: &str) -> Option<usize> {
+    let letters = reference
+        .bytes()
+        .take_while(u8::is_ascii_alphabetic)
+        .take(4);
+    let n = letters.fold(0usize, |n, b| {
+        n * 26 + usize::from(b.to_ascii_uppercase() - b'A') + 1
+    });
+    // the last column of the format is XFD
+    n.checked_sub(1).filter(|c| *c < 16_384)
+}
+
+/// Empty cells written into a row in front of one far to the right (`join_cells` writes such a run as one).
+const PAD_MAX: usize = 32;
+
+fn cell_text(c: &mut Cell, shared: &[String]) -> Option<String> {
     let text = match c.kind.as_str() {
         "s" => {
             c.v.trim()
@@ -144,7 +191,7 @@ fn cell_text(c: &Cell, shared: &[String]) -> Option<String> {
                 .cloned()
                 .unwrap_or_default()
         }
-        "inlineStr" => c.inline.text.clone(),
+        "inlineStr" => c.inline.finish(),
         "b" => if c.v.trim() == "1" { "TRUE" } else { "FALSE" }.to_string(),
         "e" => return None,
         _ => {
@@ -166,6 +213,8 @@ fn read_sheet(
     col: &mut Collector,
 ) -> Result<(), ExtractError> {
     let mut row: Vec<String> = Vec::new();
+    // the column after the last cell read (cells without a reference follow each other)
+    let mut next_col = 0usize;
     let mut cell: Option<Cell> = None;
     let mut in_v = false;
     let mut in_is = false;
@@ -174,17 +223,35 @@ fn read_sheet(
     walk(bytes, limits, budget, |e| {
         match e {
             Ev::Start(t) => match t.name.as_str() {
-                "row" => row.clear(),
+                "row" => {
+                    row.clear();
+                    next_col = 0;
+                }
                 "c" => {
+                    let at = t.attr("r").and_then(column).unwrap_or(next_col);
+                    let gap = at.saturating_sub(next_col).min(PAD_MAX);
+                    row.resize(row.len() + gap, String::new());
+                    next_col = at + 1;
                     cell = Some(Cell {
                         kind: t.attr("t").unwrap_or("n").to_string(),
                         v: String::new(),
                         inline: CellText::default(),
                         run: String::new(),
+                        vert: None,
                     })
                 }
                 "v" if cell.is_some() => in_v = true,
                 "is" if cell.is_some() => in_is = true,
+                "r" if in_is => {
+                    if let Some(c) = cell.as_mut() {
+                        c.vert = None;
+                    }
+                }
+                "vertAlign" if in_is => {
+                    if let Some(c) = cell.as_mut() {
+                        c.vert = Vert::parse(t.attr("val"));
+                    }
+                }
                 "t" if in_is => in_is_t = true,
                 _ => {}
             },
@@ -194,18 +261,19 @@ fn read_sheet(
                 "t" => {
                     in_is_t = false;
                     if let Some(c) = cell.as_mut() {
-                        c.inline.push(&std::mem::take(&mut c.run));
+                        c.inline.run(c.vert, &std::mem::take(&mut c.run));
                     }
                 }
                 "c" => {
-                    if let Some(c) = cell.take() {
-                        if let Some(text) = cell_text(&c, shared) {
+                    if let Some(mut c) = cell.take() {
+                        let text = cell_text(&mut c, shared);
+                        if text.is_some() {
                             *cells_seen += 1;
                             if *cells_seen > limits.xlsx_cells {
                                 return Err(ExtractError::TooComplex);
                             }
-                            row.push(text);
                         }
+                        row.push(text.unwrap_or_default());
                     }
                 }
                 "row" => {
@@ -213,10 +281,10 @@ fn read_sheet(
                     if rows.is_multiple_of(1000) {
                         limits.check_deadline()?;
                     }
-                    if !row.is_empty() {
-                        col.add(&row.join(" | "))?;
-                        row.clear();
+                    if let Some(line) = join_cells(&row) {
+                        col.add(&line)?;
                     }
+                    row.clear();
                 }
                 _ => {}
             },
@@ -237,7 +305,8 @@ fn read_sheet(
 pub fn extract(bytes: &[u8], limits: &Limits) -> Result<Doc, ExtractError> {
     let mut pkg = ZipPkg::open(bytes, limits)?;
     let mut budget = XmlBudget::default();
-    let wb = pkg.read("xl/workbook.xml")?.ok_or(ExtractError::Corrupt)?;
+    let main = main_or(&mut pkg, "xl/workbook.xml", limits, &mut budget)?;
+    let wb = pkg.read(&main)?.ok_or(ExtractError::Corrupt)?;
     // (name, r:id) in workbook order
     let mut sheets: Vec<(String, String)> = Vec::new();
     walk(&wb, limits, &mut budget, |e| {
@@ -254,7 +323,7 @@ pub fn extract(bytes: &[u8], limits: &Limits) -> Result<Doc, ExtractError> {
         }
         Ok(())
     })?;
-    let rels = read_rels(&mut pkg, "xl/workbook.xml", limits, &mut budget)?;
+    let rels = read_rels(&mut pkg, &main, limits, &mut budget)?;
     let shared_part = rels
         .iter()
         .find(|r| r.kind.ends_with("/sharedStrings"))
@@ -333,6 +402,79 @@ mod tests {
         )];
         let doc = extract(&xlsx(&spec), &lim()).unwrap();
         assert_eq!(doc.sections[0].blocks, vec!["漢字 | plain"]);
+    }
+
+    #[test]
+    fn empty_cells_keep_their_column() {
+        let read = |rows: &str| {
+            let mut spec = XlsxSpec::simple();
+            spec.sheets = vec![SheetSpec::new("S", rows, false)];
+            extract(&xlsx(&spec), &lim()).unwrap().sections[0]
+                .blocks
+                .clone()
+        };
+        // columns Question, A to F, Answer, Note: only A to D are used
+        let row = "<row r=\"2\"><c r=\"A2\" t=\"str\"><v>How many minutes?</v></c><c r=\"B2\"><v>2</v></c><c r=\"C2\"><v>6</v></c>\
+                   <c r=\"D2\"><v>12</v></c><c r=\"E2\"><v>20</v></c><c r=\"F2\"/><c r=\"H2\"><v>3</v></c><c r=\"I2\"/></row>";
+        assert_eq!(
+            read(row),
+            vec!["How many minutes? | 2 | 6 | 12 | 20 |  |  | 3"]
+        );
+        // the first column belongs to a merged cell above; an error cell keeps its place
+        assert_eq!(
+            read("<row><c r=\"B3\"><v>7</v></c><c r=\"C3\" t=\"e\"><v>#N/A</v></c><c r=\"D3\"><v>8</v></c></row>"),
+            vec![" | 7 |  | 8"]
+        );
+        // a cell far to the right
+        assert_eq!(
+            read("<row><c r=\"A1\"><v>1</v></c><c r=\"XFD1\"><v>2</v></c></row>"),
+            vec!["1 |  | 2"]
+        );
+        // no references: the cells follow each other
+        assert_eq!(
+            read("<row><c><v>1</v></c><c/><c><v>2</v></c></row><row><c/></row>"),
+            vec!["1 |  | 2"]
+        );
+        assert_eq!(
+            (column("A1"), column("H2"), column("AA7")),
+            (Some(0), Some(7), Some(26))
+        );
+        assert_eq!((column("12"), column("ZZZZ1")), (None, None));
+    }
+
+    #[test]
+    fn raised_and_lowered_text_is_marked() {
+        let mut spec = XlsxSpec::simple();
+        spec.shared = vec![
+            "<si><r><t>How many fit in 2</t></r><r><rPr><vertAlign val=\"superscript\"/></rPr><t>10</t></r><r><t xml:space=\"preserve\"> boxes?</t></r></si>".to_string(),
+        ];
+        spec.sheets = vec![SheetSpec::new(
+            "S",
+            "<row><c t=\"s\"><v>0</v></c><c t=\"inlineStr\"><is><r><t>H</t></r><r><rPr><vertAlign val=\"subscript\"/></rPr><t>2</t></r><r><t>O</t></r></is></c>\
+             <c t=\"inlineStr\"><is><r><t>10</t></r><r><rPr><vertAlign val=\"superscript\"/></rPr><t>3</t></r></is></c></row>",
+            false,
+        )];
+        let doc = extract(&xlsx(&spec), &lim()).unwrap();
+        assert_eq!(
+            doc.sections[0].blocks,
+            vec!["How many fit in 2^10 boxes? | H_2O | 10^3"]
+        );
+    }
+
+    #[test]
+    fn a_workbook_with_another_name_is_read() {
+        let z = crate::extract::testgen::repack(
+            &xlsx(&XlsxSpec::simple()),
+            &[
+                ("xl/workbook.xml", "xl/workbook2.xml"),
+                ("xl/_rels/workbook.xml.rels", "xl/_rels/workbook2.xml.rels"),
+            ],
+            &[(
+                "_rels/.rels",
+                crate::extract::testgen::root_rels("xl/workbook2.xml").as_bytes(),
+            )],
+        );
+        assert_eq!(extract(&z, &lim()).unwrap().pages, 3);
     }
 
     /// v3.5: the text the model sees has no `_x000D_`, however the cell is stored; the rule is the one of the backend's import.

@@ -90,6 +90,61 @@ fn text(payload: &Value, key: &str) -> String {
     short_name(payload.get(key).and_then(Value::as_str).unwrap_or(""))
 }
 
+/// The text of reminder `n`. A session with every question answered only has to be finished.
+fn remind_body(lang: Lang, exam: bool, answered: i64, total: i64, n: i64) -> String {
+    if total > 0 && answered >= total {
+        return if exam {
+            lang.pick(
+                format!("You have answered every question of your exam ({answered}/{total}). Finish it to see your result."),
+                format!("你的考试已经全部答完（{answered}/{total} 题），完成考试就能看到成绩"),
+                format!("試験の全問に回答済みです（{answered}/{total}）。試験を終了すると結果を確認できます。"),
+            )
+        } else {
+            lang.pick(
+                format!("You have answered every question of your practice ({answered}/{total}). Finish it to see your result."),
+                format!("你的练习已经全部答完（{answered}/{total} 题），完成练习就能看到成绩"),
+                format!("練習の全問に回答済みです（{answered}/{total}）。練習を終了すると結果を確認できます。"),
+            )
+        };
+    }
+    // "Almost there" only from 80 % on; otherwise the fourth cheer, which no other reminder uses (there are at most three)
+    let slot = match (n - 1).rem_euclid(4) as usize {
+        1 if answered * 5 < total * 4 => 3,
+        slot => slot,
+    };
+    if exam {
+        lang.pick(
+            format!(
+                "Your exam is not finished yet ({answered}/{total} answered). {}",
+                CHEERS_EN[slot]
+            ),
+            format!(
+                "你的考试还没做完（已答 {answered}/{total} 题），{}",
+                CHEERS_ZH[slot]
+            ),
+            format!(
+                "試験がまだ終わっていません（{total} 問中 {answered} 問回答済み）。{}",
+                CHEERS_JA[slot]
+            ),
+        )
+    } else {
+        lang.pick(
+            format!(
+                "Your practice is not finished yet ({answered}/{total} answered). {}",
+                CHEERS_EN[slot]
+            ),
+            format!(
+                "你的练习还没做完（已答 {answered}/{total} 题），{}",
+                CHEERS_ZH[slot]
+            ),
+            format!(
+                "練習がまだ終わっていません（{total} 問中 {answered} 問回答済み）。{}",
+                CHEERS_JA[slot]
+            ),
+        )
+    }
+}
+
 /// The notification of a stored payload; `None` for an unknown kind.
 pub fn render(payload: &Value, ui_lang: &str) -> Option<Rendered> {
     let lang = Lang::of(ui_lang);
@@ -99,40 +154,12 @@ pub fn render(payload: &Value, ui_lang: &str) -> Option<Rendered> {
             let answered = count(payload, "answered");
             let total = count(payload, "total");
             let n = payload.get("n").and_then(Value::as_i64).unwrap_or(1);
-            let slot = (n - 1).rem_euclid(4) as usize;
             let exam = payload.get("kind").and_then(Value::as_str) == Some("exam");
-            let body = if exam {
-                lang.pick(
-                    format!(
-                        "Your exam is not finished yet ({answered}/{total} answered). {}",
-                        CHEERS_EN[slot]
-                    ),
-                    format!(
-                        "你的考试还没做完（已答 {answered}/{total} 题），{}",
-                        CHEERS_ZH[slot]
-                    ),
-                    format!(
-                        "試験がまだ終わっていません（{total} 問中 {answered} 問回答済み）。{}",
-                        CHEERS_JA[slot]
-                    ),
-                )
-            } else {
-                lang.pick(
-                    format!(
-                        "Your practice is not finished yet ({answered}/{total} answered). {}",
-                        CHEERS_EN[slot]
-                    ),
-                    format!(
-                        "你的练习还没做完（已答 {answered}/{total} 题），{}",
-                        CHEERS_ZH[slot]
-                    ),
-                    format!(
-                        "練習がまだ終わっていません（{total} 問中 {answered} 問回答済み）。{}",
-                        CHEERS_JA[slot]
-                    ),
-                )
-            };
-            (body, "remind", "/#/quiz")
+            (
+                remind_body(lang, exam, answered, total, n),
+                "remind",
+                "/#/quiz",
+            )
         }
         "bank.updated" => {
             let name = text(payload, "name");
@@ -151,11 +178,24 @@ pub fn render(payload: &Value, ui_lang: &str) -> Option<Rendered> {
         "bank.new" => {
             let name = text(payload, "name");
             let total = count(payload, "total");
+            let questions = if total == 1 { "question" } else { "questions" };
             (
                 lang.pick(
-                    format!("You can now use the new bank \"{name}\" ({total} questions)."),
+                    format!("You can now use the new bank \"{name}\" ({total} {questions})."),
                     format!("你可以使用新题库「{name}」了（共 {total} 题）"),
                     format!("新しい問題集「{name}」が使えるようになりました（全 {total} 問）"),
+                ),
+                "bank",
+                "/#/study",
+            )
+        }
+        "bank.many" => {
+            let n = count(payload, "n");
+            (
+                lang.pick(
+                    format!("{n} question banks are new or were updated."),
+                    format!("有 {n} 个题库新增或更新了"),
+                    format!("{n} 件の問題集が追加または更新されました"),
                 ),
                 "bank",
                 "/#/study",
@@ -228,6 +268,7 @@ mod tests {
             json!({"k":"bank.grantMany","n":3}),
             json!({"k":"version","from":"3.0","to":"3.1"}),
             json!({"k":"test"}),
+            json!({"k":"bank.many","n":3,"banks":[4,5,6]}),
         ]
     }
 
@@ -264,7 +305,7 @@ mod tests {
         let exam = &payloads()[1];
         assert_eq!(
             render(exam, "en").unwrap().body,
-            "Your exam is not finished yet (12/50 answered). You are almost there!"
+            "Your exam is not finished yet (12/50 answered). Every question counts!"
         );
         assert_eq!(
             render(&payloads()[2], "en").unwrap().body,
@@ -286,6 +327,50 @@ mod tests {
             render(&payloads()[6], "zh-CN").unwrap().body,
             "这是一个测试"
         );
+        assert_eq!(
+            render(&payloads()[7], "zh-CN").unwrap().body,
+            "有 3 个题库新增或更新了"
+        );
+        assert_eq!(
+            render(&payloads()[7], "en").unwrap().body,
+            "3 question banks are new or were updated."
+        );
+        let one = json!({"k":"bank.new","bank":5,"name":"Herbs","total":1});
+        assert_eq!(
+            render(&one, "en").unwrap().body,
+            "You can now use the new bank \"Herbs\" (1 question)."
+        );
+    }
+
+    #[test]
+    fn a_reminder_fits_the_numbers_it_shows() {
+        let body = |kind: &str, answered: i64, total: i64, n: i64, ui: &str| {
+            let p = json!({"k":"remind","kind":kind,"answered":answered,"total":total,"n":n});
+            render(&p, ui).unwrap().body
+        };
+        // "almost there" only from 80 % on
+        assert!(!body("practice", 2, 90, 2, "en").contains("almost there"));
+        assert!(!body("practice", 2, 90, 2, "zh").contains("就差一点了"));
+        assert!(body("exam", 45, 50, 2, "en").ends_with("You are almost there!"));
+        assert!(body("exam", 40, 50, 2, "zh").ends_with("就差一点了！"));
+        assert!(!body("exam", 39, 50, 2, "ja").contains("あと少しです"));
+        // everything answered: only finishing it is left
+        for n in 1..=3 {
+            assert_eq!(
+                body("exam", 50, 50, n, "en"),
+                "You have answered every question of your exam (50/50). Finish it to see your result."
+            );
+            assert_eq!(
+                body("practice", 50, 50, n, "zh"),
+                "你的练习已经全部答完（50/50 题），完成练习就能看到成绩"
+            );
+            assert_eq!(
+                body("exam", 50, 50, n, "ja"),
+                "試験の全問に回答済みです（50/50）。試験を終了すると結果を確認できます。"
+            );
+        }
+        // no questions at all (a broken payload) is not "everything answered"
+        assert!(body("exam", 0, 0, 1, "en").contains("not finished yet"));
     }
 
     #[test]
@@ -298,6 +383,7 @@ mod tests {
             ("bank", "/#/study"),
             ("version", "/#/about"),
             ("test", "/#/settings"),
+            ("bank", "/#/study"),
         ];
         for (payload, (tag, url)) in payloads().iter().zip(expect) {
             let r = render(payload, "en").unwrap();
@@ -313,7 +399,7 @@ mod tests {
             seen.push(render(&p, "en").unwrap().body);
         }
         assert!(seen[0].ends_with("Keep going!"));
-        assert!(seen[1].ends_with("You are almost there!"));
+        assert!(seen[1].ends_with("Every question counts!"));
         assert!(seen[2].ends_with("A few minutes are enough to continue."));
         assert!(seen[3].ends_with("Every question counts!"));
         assert_eq!(seen[4], seen[0]);
@@ -356,6 +442,8 @@ mod tests {
         let name = "題".repeat(100);
         let worst = [
             json!({"k":"remind","kind":"exam","answered":99999,"total":99999,"n":3}),
+            json!({"k":"remind","kind":"practice","answered":99998,"total":99999,"n":3}),
+            json!({"k":"bank.many","n":99999,"banks":[99999]}),
             json!({"k":"bank.updated","bank":99999,"name":name,"added":99999,"total":99999}),
             json!({"k":"bank.new","bank":99999,"name":name,"total":99999}),
             json!({"k":"bank.grantMany","n":99999}),

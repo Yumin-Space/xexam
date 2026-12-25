@@ -803,6 +803,96 @@ async fn the_import_confirm_refuses_an_old_layout_too() {
     assert_eq!(a.store.bank_count().expect("count"), 0);
 }
 
+/// v3.8: a sheet that is read by the rules of an old layout and gives nothing explains the six columns, not the old three.
+#[tokio::test]
+async fn unreadable_rows_never_ask_for_the_old_layout() {
+    let a = app();
+    let c = admin(&a).await;
+    let data = xlsx(&[vec![
+        "Which spoon is used for tasting?\n\nA. The ladle\n\nB. The teaspoon".to_string(),
+        String::new(),
+        String::new(),
+        "The teaspoon is small enough.\nThe ladle is not.".to_string(),
+    ]]);
+    let r = upload(&a, &c, "new", "Soup.xlsx", &data).await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    let skipped = &r.json()["sheets"][0]["skipped"];
+    assert_eq!(
+        skipped[0]["reason"],
+        services::SKIP_NOT_SIX_COLUMNS,
+        "{skipped}"
+    );
+}
+
+/// v3.8: a cancel with a token leaves a newer upload (from another device of the same user) alone.
+#[tokio::test]
+async fn a_cancel_with_a_token_drops_only_that_preview() {
+    let a = app();
+    let c = admin(&a).await;
+    let mut tokens = Vec::new();
+    for name in ["phone.xlsx", "computer.xlsx"] {
+        let r = upload(&a, &c, "new", name, &six_columns(1, name)).await;
+        tokens.push(r.json()["token"].as_str().expect("token").to_string());
+    }
+    let cancel = |body: Value| post(&a, "/api/import/cancel", &c, body);
+    let r = cancel(json!({ "token": tokens[0] })).await;
+    assert_eq!((r.status.as_u16(), r.json()), (200, json!({ "ok": true })));
+    let body = json!({ "token": tokens[1] });
+    let r = post(&a, "/api/import/confirm", &c, body).await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    // its own token, and no token at all, drop it
+    for own in [true, false] {
+        let r = upload(&a, &c, "new", "Again.xlsx", &six_columns(1, "again")).await;
+        let token = json!({ "token": r.json()["token"] });
+        assert_eq!(
+            cancel(if own { token.clone() } else { json!({}) })
+                .await
+                .status,
+            200
+        );
+        let r = post(&a, "/api/import/confirm", &c, token).await;
+        assert_eq!(r.status, 409, "own token: {own}");
+    }
+}
+
+/// v3.8: the preview said how many questions would be retired; when another import made it more, nothing is written.
+#[tokio::test]
+async fn a_preview_of_a_bank_that_changed_is_refused() {
+    let a = app();
+    let c = admin(&a).await;
+    let bank = import(&a, &c, "new", "Soup.xlsx", &six_columns(2, "soup")).await;
+    let id = bank.to_string();
+    let r = upload(&a, &c, &id, "Soup.xlsx", &six_columns(3, "soup")).await;
+    assert_eq!(r.json()["removed"], 0);
+    let token = r.json()["token"].clone();
+    // meanwhile another manager's import (written by the store: this user has one preview only)
+    let wb = xexam_backend::parser::parse_workbook(&six_columns(6, "soup")).expect("parse");
+    a.store
+        .apply_import_for(
+            ImportTarget::Bank(bank),
+            "More.xlsx",
+            &wb.sheets,
+            &wb.questions,
+        )
+        .expect("import")
+        .expect("bank");
+    let before = content_dump(&a.db);
+    let r = post(&a, "/api/import/confirm", &c, json!({ "token": token })).await;
+    assert_eq!(r.status, 409, "{}", r.text());
+    assert_eq!(r.json()["code"], "banks.previewStale");
+    assert_eq!(r.error(), services::MSG_PREVIEW_STALE);
+    assert_eq!(content_dump(&a.db), before, "nothing was written");
+    // a new preview shows the number and may be confirmed
+    let r = upload(&a, &c, &id, "Soup.xlsx", &six_columns(3, "soup")).await;
+    assert_eq!(r.json()["removed"], 3);
+    let body = json!({ "token": r.json()["token"] });
+    let r = post(&a, "/api/import/confirm", &c, body).await;
+    assert_eq!(
+        (r.status.as_u16(), &r.json()["result"]["removed"]),
+        (200, &json!(3))
+    );
+}
+
 #[test]
 fn check_layout_refuses_old_layouts_unless_a_test_allows_them() {
     let old = xexam_backend::parser::parse_workbook(&three_columns()).expect("parse");

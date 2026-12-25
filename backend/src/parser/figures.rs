@@ -15,12 +15,12 @@ use crate::config::MAX_UPLOAD;
 use crate::error::ImportError;
 use crate::models::{Figure, FigureData, FigureNote};
 
-use super::workbook::{part_path, COLUMNS, NS, PKG, RNS};
+use super::workbook::{part_path, row_number, COLUMNS, NS, PKG, RNS};
 use super::xml::{self, Element, XmlError};
 use super::zip_guard::{Package, ReadError};
 
-const XDR: &str = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
-const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+pub(super) const XDR: &str = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
+pub(super) const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 
 /// One picture
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
@@ -143,8 +143,9 @@ pub(super) fn grid_of(root: &Element) -> Grid {
             }
         }
     }
+    let mut last_row = 0;
     for r in root.iter_tag(NS, "row") {
-        if let Some(n) = r.attr(None, "r").and_then(|v| v.parse::<i64>().ok()) {
+        if let Some(n) = row_number(r, &mut last_row) {
             let height = num(r, "ht");
             let hidden = yes(r, "hidden") || height.is_some_and(|h| h <= 0.0);
             g.rows.insert(n, (height, hidden));

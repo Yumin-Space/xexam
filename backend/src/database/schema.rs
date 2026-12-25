@@ -57,7 +57,12 @@
 //! - Schema v14 (v3.7) is additive: one table, `bank_figures`, the pictures of a bank's questions (`MIGRATE_V14_FIGURES`). A v3.6
 //!   binary opens a v14 file unchanged, ignores the pictures and can still delete a bank that has some.
 
-pub const SCHEMA_VERSION: &str = "14";
+//! - Schema v15 (v3.8) adds four columns to `saved_sessions` and one index (`V15_COLUMNS`, `V15_SAVED_INDEX`): the row of an
+//!   unfinished practice / exam now holds its whole state, so every device of the account can go on with it, and a finished
+//!   or discarded one stays for a while as a marker of how it ended. Five more indexes only make reads cheaper (`V15_INDEXES`).
+//!   A v3.7 binary opens a v15 file unchanged (its inserts get the defaults).
+
+pub const SCHEMA_VERSION: &str = "15";
 
 pub const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -694,3 +699,54 @@ CREATE TABLE IF NOT EXISTS bank_figures (
   PRIMARY KEY (bank_id, hash)
 );
 ";
+
+/// Columns added by schema v15 (same rules as [`V2_COLUMNS`]). `state` is large: a reader that does not need it must not name
+/// it (the columns after it are cheap: `ended` is NULL while there is a state, and an ended row has none).
+pub const V15_COLUMNS: [(&str, &str, &str); 4] = [
+    // Counts the accepted writes of the state; 0 = only a marker, written by a v3.7 page
+    (
+        "saved_sessions",
+        "rev",
+        "rev INTEGER NOT NULL DEFAULT 0 CHECK (rev >= 0)",
+    ),
+    // The saved session as the browser writes it (JSON, format v1); NULL = only a marker, or ended
+    ("saved_sessions", "state", "state TEXT"),
+    // How the session ended; such a row has no state and no reminder and tells the devices that still hold a copy
+    (
+        "saved_sessions",
+        "ended",
+        "ended TEXT CHECK (ended IS NULL OR ended IN ('finished', 'discarded'))",
+    ),
+    // Unix seconds of the end
+    ("saved_sessions", "ended_at", "ended_at INTEGER"),
+];
+
+/// The unfinished sessions of a user that other devices can go on with. It holds everything the `saved` digest of
+/// `GET /api/auth/state` needs, so that poll never reads a row.
+pub const V15_SAVED_INDEX: &str = "CREATE INDEX IF NOT EXISTS idx_saved_sessions_open ON saved_sessions(user_id, session_key, rev) WHERE state IS NOT NULL AND ended IS NULL;";
+
+/// v15: indexes that make reads cheaper, appended after every other v15 object.
+/// `idx_questions_bank` gets `seq`: the questions of a bank come out in order, without sorting their texts. The name stays,
+/// so an older binary (`CREATE INDEX IF NOT EXISTS`) leaves it alone. `idx_user_stats_totals` holds the sums of the
+/// leaderboard and of the bank list's stamp. The three on `activity_log` are small and partial: the rows with an address but no
+/// place (every looked-up place is written to them), the log filters "not signed in" and "failed" (they walked the whole log
+/// when there are few such rows). A statement has to repeat the condition with literal values to use one.
+pub const V15_INDEXES: &str = "DROP INDEX IF EXISTS idx_questions_bank;
+CREATE INDEX idx_questions_bank ON questions(bank_id, active, seq);
+DROP INDEX IF EXISTS idx_user_stats_totals;
+CREATE INDEX idx_user_stats_totals ON user_stats(user_id, attempts, correct);
+DROP INDEX IF EXISTS idx_activity_placeless;
+CREATE INDEX idx_activity_placeless ON activity_log(ip) WHERE ip IS NOT NULL AND country IS NULL AND region IS NULL AND city IS NULL;
+DROP INDEX IF EXISTS idx_activity_anon;
+CREATE INDEX idx_activity_anon ON activity_log(id) WHERE actor = 'anon';
+DROP INDEX IF EXISTS idx_activity_fail;
+CREATE INDEX idx_activity_fail ON activity_log(id) WHERE result = 'fail';";
+
+/// The names of [`V15_INDEXES`] (`post_checks` builds them all again when a file stamped 15 lacks one).
+pub const V15_INDEX_NAMES: [&str; 5] = [
+    "idx_questions_bank",
+    "idx_user_stats_totals",
+    "idx_activity_placeless",
+    "idx_activity_anon",
+    "idx_activity_fail",
+];

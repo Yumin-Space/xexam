@@ -12,7 +12,7 @@ with the device), passed or not.
              items inside the screen, one checked, Esc closes it), the composer bar does not overflow
   W-V22-MS   AI settings, model rows: every strength dropdown starts with Default (empty value) whose text says no parameter is sent, fits
   W-V22-GJ   AI settings, AI bank tab: the jobs list is a paged table, cards on phones, the details toggle opens and closes
-             (skipped when the stack has no job yet)
+             (a stack without a job gets two made-up ones first)
   W-V22-FT   footer disclaimer (and the shutdown button when there is one) is centered when it is short and not wider than the
              page when it wraps
 
@@ -23,7 +23,7 @@ import re
 import time
 
 import seed
-from checks import LANGS, SETUP, goto, phone, start_quiz, until
+from checks import LANGS, SETUP, ensure_jobs, goto, phone, start_quiz, until
 from checks_v13 import common
 
 PHONES = [(393, 852), (360, 740), (320, 640)]
@@ -248,7 +248,7 @@ SECTION_JS = """const pop = document.getElementById('ai-model-pop'); const sel =
 def cs_case(rc, lang, theme, size):
     s = rc.session('admin')
     d = rc.dev('admin', lang, theme, size)
-    was = s.call('/api/ai/status').get('free')
+    was = s.call('/api/ai/status').get('freeMode')
     s.call('/api/ai/free', {'free': True})
     try:
         goto(d, '#/ai', 2.2)
@@ -375,6 +375,7 @@ ROWS_JS = """const sels = [...document.querySelectorAll('.ais-effort-level')]; r
 def ms_case(rc, lang, theme, size):
     d = rc.dev('admin', lang, theme, size)
     goto(d, '#/ai-settings', 2.8)
+    until(d, "document.querySelector('.ais-effort-level')", 8)
     rows = js(d, ROWS_JS) or []
     if not rows:
         skip(rc, 'W-V22-MS', 'ai-settings', 'models', 'admin', size, lang, theme, 'no strength dropdowns (no effort levels on this stack)')
@@ -402,7 +403,7 @@ def ms_case(rc, lang, theme, size):
 
 
 # ------------------------------------------------------------------------------------------------ W-V22-GJ
-JOBS_JS = """const root = document.getElementById('ai-genjobs'); if (!root) return null; const wrap = root.closest('.ptb') || root.parentElement;
+JOBS_JS = """const root = document.querySelector('.ais-genjobs'); if (!root) return null; const wrap = root.closest('.ais-tablewrap') || root.parentElement;
   const rows = [...document.querySelectorAll('.ais-genjob')]; const first = rows[0];
   return {jobs: rows.length, ptb: !!document.querySelector('.ptb'), search: !!document.getElementById('ai-genjobs-q'), sort: !!document.getElementById('ai-genjobs-sort'),
     pager: !!document.querySelector('.ptb-pager'), display: first ? getComputedStyle(first).display : '', toggles: document.querySelectorAll('.ais-genmore-b').length,
@@ -417,25 +418,30 @@ DETAIL_JS = """const b = [...document.querySelectorAll('.ais-genmore-b')].filter
 
 def gj_case(rc, lang, theme, size):
     d = rc.dev('admin', lang, theme, size)
+    if 'gen-jobs' not in rc.cache:
+        goto(d, '#/banks', 1.5)
+        rc.cache['gen-jobs'] = ensure_jobs(rc, d)
+        rc.notes.append('jobs for the jobs list: %s' % rc.cache['gen-jobs'])
     goto(d, '#/ai-settings?tab=gen', 2.8)
-    until(d, "document.getElementById('ai-genjobs') || document.querySelector('.ais-note')", 6)
+    until(d, "document.querySelector('.ais-genjobs')", 8)
     j = js(d, JOBS_JS)
     if not j:
-        skip(rc, 'W-V22-GJ', 'ai-settings', 'jobs', 'admin', size, lang, theme, 'no jobs list on the page (the stack has no generation or import job yet)')
+        skip(rc, 'W-V22-GJ', 'ai-settings', 'jobs', 'admin', size, lang, theme, 'no jobs list on the page (made-up jobs: %s)' % rc.cache['gen-jobs'])
         return
     p = []
     if not j['ptb'] or not j['search'] or not j['sort']:
         p.append('the jobs list is not a paged table with search and sort (paged %s, search %s, sort %s)' % (j['ptb'], j['search'], j['sort']))
     if j['jobs'] and j['display'] == 'table-row' and size[0] < 900:
         p.append('on a phone the jobs are table rows, not cards')
-    if j['sideways'] > 1 or j['wrapScroll'] > 1:
+    # (on a wide screen the table may scroll inside its own box, like every table of AI settings)
+    if j['sideways'] > 1 or (j['display'] != 'table-row' and j['wrapScroll'] > 1):
         p.append('sideways overflow (page %d, table %d px)' % (j['sideways'], j['wrapScroll']))
     if j['jobs'] > 10 and not j['pager']:
         p.append('%d jobs on one page without a pager' % j['jobs'])
     if j['jobs'] and not j['toggles']:
         p.append('no details toggle on the jobs')
     p += ['measure ' + x for x in common(d, size) if 'ptb-sort' not in x.split(';')[0]]
-    d.js("(() => { const e = document.getElementById('ai-genjobs'); if (e) e.scrollIntoView({block: 'start'}); return 1 })()")
+    d.js("(() => { const e = document.querySelector('.ais-genjobs'); if (e) e.scrollIntoView({block: 'start'}); return 1 })()")
     time.sleep(0.3)
     rc.rec('W-V22-GJ', 'ai-settings', 'jobs', 'admin', size, lang, theme, not p, '; '.join(p) or '%d jobs on the page, paged table, cards on phones' % j['jobs'], d)
     if not j['toggles']:

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
 import type { AttemptRequest } from '../types/api.ts';
 import { sessionKey, setStorageOwner, unsentKey } from './storage-keys.ts';
-import { dropUnsent, keepUnsent, unsentResults } from './unsent-results.ts';
+import { dropUnsent, isUnsentKey, keepUnsent, requestOf, unsentResults } from './unsent-results.ts';
 
 const mem = new Map<string, string>();
 let full = false;
@@ -68,4 +68,16 @@ test('damaged data is ignored', () => {
   }
   mem.set(unsentKey(7), JSON.stringify([{ key: 'X' }, body(K1)]));
   assert.deepEqual(keys(), [K1]);
+});
+
+test('what is sent: the request with the seconds since the quiz was finished, and nothing of the bookkeeping', () => {
+  assert.equal(keepUnsent({ ...body(K1), finishedAt: 1_000_000, ask: true }), true);
+  assert.deepEqual([isUnsentKey(K1), isUnsentKey(K2)], [true, false]);
+  const kept = unsentResults()[0]!;
+  assert.deepEqual([kept.finishedAt, kept.ask], [1_000_000, true]);
+  assert.deepEqual(requestOf(kept, 1_090_500), { ...body(K1), ago: 90 });
+  assert.deepEqual(requestOf(kept, 1_000_400), body(K1), 'just now');
+  assert.deepEqual(requestOf(kept, 0), body(K1), 'the clock was set back');
+  assert.equal(requestOf(kept, 1_000_000 + 90 * 86_400_000).ago, 30 * 86_400);
+  assert.deepEqual(requestOf(body(K2)), body(K2), 'kept by an older version');
 });

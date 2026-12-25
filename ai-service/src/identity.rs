@@ -13,6 +13,14 @@ use std::fmt;
 pub const MAX_LEN: usize = 2048;
 /// Prefix of the signed message.
 pub const SIGN_PREFIX: &str = "xexam-identity-v1.";
+/// How long the backend's statements are valid, in seconds (used only to tell how far the two clocks are apart).
+const LIFETIME_SECS: i64 = 60;
+/// How far ahead of our clock an expiry may be, in seconds (the lifetime plus the same allowance for the clocks).
+const MAX_AHEAD_SECS: i64 = 120;
+/// How long after its expiry a statement still opens the file upload. Nginx asks for the statement when an upload
+/// starts and passes the request on only after the last byte, so a large file on a slow line arrives long after the 60 s.
+/// The upload route asks the backend about the live session before it reads or changes anything.
+pub const UPLOAD_GRACE_SECS: i64 = 900;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
@@ -75,8 +83,11 @@ pub enum VerifyError {
     Missing,
     /// The signature does not verify with the current token (may mean the token was rotated)
     BadSignature,
-    /// Wrong shape, wrong field, or expired
+    /// Wrong shape or wrong field
     Invalid,
+    /// Signed with the right token and correct in every field, but too old or too far ahead: `off_by` is how many
+    /// seconds this machine's clock differs from the time the statement was made
+    Expired { off_by: i64 },
 }
 
 #[derive(Deserialize)]
@@ -95,6 +106,16 @@ struct Payload {
 
 /// Verifies a statement against `token` at time `now` (unix seconds).
 pub fn verify(header: Option<&[u8]>, token: &[u8], now: i64) -> Result<Identity, VerifyError> {
+    verify_with_grace(header, token, now, 0)
+}
+
+/// [`verify`] that also accepts a statement up to `grace` seconds after its expiry (see [`UPLOAD_GRACE_SECS`]).
+pub fn verify_with_grace(
+    header: Option<&[u8]>,
+    token: &[u8],
+    now: i64,
+    grace: i64,
+) -> Result<Identity, VerifyError> {
     let raw = header.ok_or(VerifyError::Missing)?;
     if raw.is_empty() {
         return Err(VerifyError::Missing);
@@ -120,14 +141,19 @@ pub fn verify(header: Option<&[u8]>, token: &[u8], now: i64) -> Result<Identity,
     let role = Role::parse(&p.role).ok_or(VerifyError::Invalid)?;
     let name_len = p.username.chars().count();
     let ok = p.v == 1
-        && now <= p.exp
-        && p.exp <= now.saturating_add(120)
         && p.id > 0
         && crate::util::is_lower_hex(&p.stamp, 32)
         && crate::util::is_lower_hex(&p.sid, 64)
         && (1..=80).contains(&name_len);
     if !ok {
         return Err(VerifyError::Invalid);
+    }
+    // The time last: a refusal for the time alone means the two clocks disagree (or a stale statement)
+    if now > p.exp.saturating_add(grace) || p.exp > now.saturating_add(MAX_AHEAD_SECS) {
+        let made = p.exp.saturating_sub(LIFETIME_SECS);
+        return Err(VerifyError::Expired {
+            off_by: now.saturating_sub(made).saturating_abs(),
+        });
     }
     Ok(Identity {
         id: p.id,
@@ -248,11 +274,17 @@ mod tests {
         let old = sign(&payload(now - 1), TOKEN);
         assert_eq!(
             verify(Some(old.as_bytes()), TOKEN, now),
-            Err(VerifyError::Invalid)
+            Err(VerifyError::Expired { off_by: 61 })
         );
         let ahead = sign(&payload(now + 121), TOKEN);
         assert_eq!(
             verify(Some(ahead.as_bytes()), TOKEN, now),
+            Err(VerifyError::Expired { off_by: 61 })
+        );
+        // A wrong field together with a bad time is a wrong statement, not a clock problem
+        let both = sign(&payload(now - 1).replace("\"id\":7", "\"id\":0"), TOKEN);
+        assert_eq!(
+            verify(Some(both.as_bytes()), TOKEN, now),
             Err(VerifyError::Invalid)
         );
         // Unknown field, wrong role, bad stamp, bad sid, wrong version, empty name
@@ -285,6 +317,33 @@ mod tests {
             Err(VerifyError::Invalid)
         );
     }
+
+    #[test]
+    fn the_grace_accepts_only_a_recently_expired_statement() {
+        let now = 1_700_000_000;
+        let at = |exp: i64, grace: i64| {
+            let h = sign(&payload(exp), TOKEN);
+            verify_with_grace(Some(h.as_bytes()), TOKEN, now, grace).map(|w| w.id)
+        };
+        assert_eq!(at(now - 300, UPLOAD_GRACE_SECS), Ok(7));
+        assert_eq!(at(now - 900, UPLOAD_GRACE_SECS), Ok(7));
+        assert_eq!(at(now - 300, 0), Err(VerifyError::Expired { off_by: 360 }));
+        assert_eq!(
+            at(now - 901, UPLOAD_GRACE_SECS),
+            Err(VerifyError::Expired { off_by: 961 })
+        );
+        // the grace says nothing about a statement from the future, and never replaces the signature
+        assert_eq!(
+            at(now + 121, UPLOAD_GRACE_SECS),
+            Err(VerifyError::Expired { off_by: 61 })
+        );
+        let old = sign(&payload(now - 300), b"another-token-0000000000000000000000");
+        assert_eq!(
+            verify_with_grace(Some(old.as_bytes()), TOKEN, now, UPLOAD_GRACE_SECS),
+            Err(VerifyError::BadSignature)
+        );
+    }
+
     #[test]
     fn client_info_reads_only_a_valid_address_and_a_clean_agent() {
         use axum::http::{HeaderMap, HeaderValue};

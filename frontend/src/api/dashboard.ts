@@ -1,6 +1,6 @@
 // v2.5: the Home dashboard's one read-only request, GET /api/dashboard (leaderboard + the viewer's most missed questions).
 // The types live here so types/api.ts stays untouched. The server sends no user ids, no e-mail domains and no question text; the wrong-answer list is the viewer's own.
-import { getJson } from './client.ts';
+import { READ_MS, getJson } from './client.ts';
 
 export interface RankEntry {
   rank: number;
@@ -42,4 +42,4 @@ export interface Dashboard {
   wrongTop: { items: WrongItem[]; banks?: WrongBank[] };
 }
 
-export const fetchDashboard = (): Promise<Dashboard> => getJson<Dashboard>('/api/dashboard');
+export const fetchDashboard = (): Promise<Dashboard> => getJson<Dashboard>('/api/dashboard', { timeoutMs: READ_MS });

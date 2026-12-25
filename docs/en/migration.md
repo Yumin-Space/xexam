@@ -4,6 +4,7 @@
 
 > This document covers every upgrade path, newest first. From v0.8 → v0.9 on, each section has the name of its entry (for example **v3.0 → v3.1**); the older ones are numbered:
 >
+> - **v3.7 → v3.8**: `docker compose pull` and `docker compose up -d` for the three images, together. The main database moves to schema 15 and the AI database to schema 12 on start, each after its own copy (`backups/xexam-schema14-<date-time>.db`, `backups/xexam-ai-schema11-<date-time>.db`). No new variable, no `docker-compose.yml` change. The first start can take minutes with a big database. Rolling back to v3.7: the main database needs no restore, the AI database needs its copy or two lines of SQL.
 > - **v3.6 → v3.7**: `docker compose pull` and `docker compose up -d` for the three images. The main database moves to schema 14 on start after the copy `backups/xexam-schema13-<date-time>.db` (one new table for pictures); the AI database stays at schema 11. No new variable, no `docker-compose.yml` change. A reverse proxy of your own in front of Xexam should allow uploads of 80 MB. Rolling back to v3.6 needs no restore.
 > - **v3.5 → v3.6**: `docker compose pull` and `docker compose up -d` for the three images, nothing else. No schema change (main schema 13, AI schema 11), no new variable, no `docker-compose.yml` or Nginx change. Rolling back to v3.5 needs no restore.
 > - **v3.1 → v3.5** (also from v3.1.1, v3.2, v3.3 and v3.4): `docker compose pull` and `docker compose up -d`, nothing else is required. No schema change (main schema 13, AI schema 11), no new variable. You need the new `docker-compose.yml` only if you set `XEXAM_PUSH_SUBJECT` or `XEXAM_PUSH_VAPID_KEY` in `.env`, or use the bundled `cloudflared`. Rolling back needs no restore.
@@ -39,6 +40,64 @@
 > **Going straight to v1.0 from an older version** applies every step of the sections below in one go with the current images: one backup named after the schema the database had, then the migration to the current schema (6 for the main database, 4 for the AI database). The sections below are written for the version they lead to, so where one says schema 5, v1.0 ends at schema 6, the log says `Upgraded the database to schema 6`, `/api/info` shows `1.0` and ai-service creates its database at schema 4.
 >
 > **Every upgrade from v0.6 or older retires all your questions.** Since v0.7 only the six-column Excel layout can be imported, and every start retires the questions that were imported from the three- and four-column layouts of earlier versions; every question of v0.6 and older is in one of those. The banks, the study records and the statistics stay. Prepare a six-column version of each workbook before you upgrade (section 12 of [usage.md](usage.md)), and update each bank with it afterwards (section 2.4).
+
+## v3.7 → v3.8
+
+### What changes
+
+For the people who use Xexam:
+
+- **An unfinished exam or practice belongs to the account.** It can be continued on every device where the same account is signed in, and it disappears everywhere once it is finished or discarded. An exam or practice that was started before the upgrade is still in the browser where it was started; that browser sends it to the server the next time Xexam is opened there. **If two browsers each hold an old unfinished one, both appear** on Home and on **Exam & practice**: continue one, and discard the other if you do not need it. The server keeps an unfinished session for 90 days after the last change.
+- **Practice: a question that was never checked no longer goes into the wrong-answer notebook** and no longer counts in its statistics. It still counts as not answered in the score of that practice. Exams are as before, and entries that are already in the notebook stay.
+- **Deleting single sheets of a bank** without the box for the study records now keeps the wrong-answer notebook of all users; before, it was always deleted.
+- **Excel import**: more ways of writing an answer are understood, and a cell that can be read in two ways is listed as unreadable instead of guessed. When you update a bank, a question that was misread before (for example because of a list in its text) comes in as a new question without history, and the misread one is retired. All other questions keep their statistics.
+
+For the server:
+
+- **The main database** moves from schema 14 to **schema 15**: four new columns in `saved_sessions` and six indexes; no row changes. **The AI database** moves from schema 11 to **schema 12**: one new column, `messages.answer_key`, and one index. Details: sections 6.25 and 8.2l of [database.md](database.md).
+- **A backup command**: `docker compose exec backend xexam-backend backup` makes a complete copy of the main database while Xexam is running. **If your own script copies `xexam.db`, `xexam.db-wal` and `xexam.db-shm` of a running server, change it**: such a copy can be damaged (section 5 of [deployment.md](deployment.md)).
+- **Smaller request limits in Nginx**: 64 KB for an ordinary API request, more for exams, AI requests and uploads (section 9 of [security.md](security.md)). The app stays far below them.
+- **`XEXAM_PARSE_TIMEOUT_SECS`** counts up to 80; a higher value gives a warning at start and counts as 80.
+- **Scripts that call the API** keep working in general. What to look at: `POST /api/attempt` takes at most 10,000 results (more is a 400; before, the rest was cut off after 2,000), `GET /api/records` is sorted by the time of finishing, and a request body above 64 KB gets a 413 except on the routes named above ([api.md](api.md)).
+
+### Before the upgrade
+
+- **Upgrade the three images together.** They are made for each other; a mixed state is fine only for the minutes of the upgrade.
+- **What is copied by itself**: the first start of the backend writes `/data/backups/xexam-schema14-<date-time>.db` in `xexam_backend_data`, the first start of ai-service `/data/backups/xexam-ai-schema11-<date-time>.db` in `xexam_ai_data`. Keep free disk space of about the size of each database. If a copy cannot be written, that service does not start and its database stays unchanged. `push-vapid.key` and `secret.key` are not in these copies.
+- **Your own backup**: v3.7 has no backup command yet, so stop Xexam and pack both volumes (sections 5 and 8.4 of [database.md](database.md)).
+- **How long it takes**: the copy is the slow part, so it depends on the size of the database and the speed of the disk. Small databases need seconds, one with many pictures on a slow disk minutes. The app does not answer during that time.
+- If you replaced the Nginx configuration of the frontend image with your own, read the v3.8 notes in section 6 of [deployment.md](deployment.md).
+
+### Upgrade
+
+`docker compose pull`, then `docker compose up -d`. `docker-compose.yml`, `.env` and the data volumes stay as they are. `docker compose logs -f backend` shows when it is done: `Upgraded the database to schema 15. A copy of the previous version was saved first: /data/backups/xexam-schema14-….db …`, and `docker compose logs ai-service` says `Upgraded the AI database to schema 12. A copy of the previous version was saved first: …`.
+
+- When `docker compose up -d` ends before the frontend was started (the backend needed longer than the health check allows, 10 minutes), wait for the line above and run `docker compose up -d` again. Do not stop the backend in the middle; if it happens anyway, nothing is lost: the database is unchanged, and the next start begins again.
+- If much room in `xexam.db` is unused, the same start also gives it back to the disk (`Gave unused room in the database file back to the disk: …`).
+- **Load Xexam again on every device** that still has it open, installed apps included. A page of v3.7 goes on working, but keeps its unfinished exam to itself.
+
+### Check
+
+The app menu shows **Xexam v3.8**. Start a practice on one device, answer a question, and open **Home** on another one with the same account: the card **Unfinished practice** is there, with the device it was last used on. `docker compose exec backend xexam-backend backup` prints `Saved /data/backups/xexam-manual-….db (… MB).`
+
+### Going back to v3.7
+
+1. `docker compose stop`.
+2. **The main database needs no restore**: v3.7 opens it as it is (section 6.26 of [database.md](database.md)). An unfinished exam is then again only in the browsers that hold a copy of it; finish important ones before you go back.
+3. **The AI database needs one step**, because the ai-service of v3.7 refuses schema 12. Without it AI stays unavailable; everything else works. Choose one:
+
+   ```bash
+   # A. Keep everything: take the one new column away again and set the schema number back (needs internet access for the sqlite tool)
+   docker run --rm -v xexam_ai_data:/data alpine sh -c "apk add --no-cache sqlite && sqlite3 /data/xexam-ai.db 'ALTER TABLE messages DROP COLUMN answer_key; UPDATE meta SET value = 11 WHERE value = 12;' && chown 10001:10001 /data/xexam-ai.db*"
+
+   # B. Or restore the copy from before the upgrade (AI settings, chats, memories and usage written since are lost)
+   docker run --rm -v xexam_ai_data:/data alpine ls -l /data/backups
+   docker run --rm -v xexam_ai_data:/data alpine sh -c 'rm -f /data/xexam-ai.db-wal /data/xexam-ai.db-shm && cp /data/backups/xexam-ai-schema11-20261111-140501.db /data/xexam-ai.db'
+   ```
+
+4. Change `:latest` to `:v3.7` for the three images and run `docker compose up -d`.
+
+To get back the exact state of the main database from before the upgrade, restore `backups/xexam-schema14-<date-time>.db` (section 5 of [database.md](database.md)); everything written since is lost. Coming back to v3.8 later is an ordinary upgrade. To go back further, continue with the next section.
 
 ## v3.6 → v3.7
 
@@ -384,7 +443,7 @@ v2.0 is a database clean-up: nothing changes in how Xexam looks or behaves.
 - `/api/info` and the **About** page show `2.0`.
 - The backend log has `Upgraded the database to schema 11` with the copy it wrote, and only when something was cleaned: `Removed <n> orphaned rows of <relation> (copy in the backup).`, `Detached <n> questions from a missing bank; they are kept in the legacy bank.` and `Removed the unused legacy table <stats|settings> (<n> rows, …)`. A line that starts with `Warning: <n> user identity stamps are shared by more than one user` means duplicates: see 6.17.
 - The ai-service log has `Upgraded the AI database to schema 10` and `Removed the unused legacy table secrets (<n> rows) and <k> unused columns (copy in the backup).`
-- If an upgrade fails, the log says `cannot open database: the upgrade to schema 11 stopped (<reason>). Nothing was changed; a copy is kept at <path>.` (or `cannot upgrade the AI database` for the AI side). The file is unchanged, the copy stays, and the next start tries again (the copy of another failed try is removed, so one copy stays).
+- If an upgrade fails, the log says `cannot open database: the database upgrade stopped (<reason>). Nothing was changed; a copy is kept at <path>.` (or `cannot upgrade the AI database` for the AI side). The file is unchanged, the copy stays, and the next start tries again (the copy of another failed try is removed, so one copy stays).
 
 ### Rollback to v1.9
 

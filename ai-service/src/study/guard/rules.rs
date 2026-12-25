@@ -3,6 +3,9 @@
 use super::lists::*;
 use super::norm::{is_cjk, is_sentence_end, norm_lower, normalize, Nc};
 use crate::study::model::{QKind as Kind, StudyQuestion};
+use verdicts::is_truth;
+
+mod verdicts;
 
 /// A lowercase pattern; Latin edges are word-bounded when `bounded`.
 #[derive(Clone, Debug)]
@@ -209,11 +212,46 @@ pub struct Rules {
     leads: Vec<Pat>,
     trails: Vec<Pat>,
     x_texts: Vec<Pat>,
-    quotes: Vec<Pat>,
+    /// Option and key texts that are verdict words (`Yes`, `正确`)
+    x_verdicts: Vec<Word>,
+    quotes: Vec<Quote>,
     bare_keys: Vec<Pat>,
+    /// Key texts of rule 2b that are verdict words
+    bare_verdicts: Vec<Pat>,
     words: Vec<Word>,
     loose: Vec<Pat>,
+    /// The end of each statement text, and the length of the whole text
+    stated: Vec<(Pat, usize)>,
+    /// No statement has more than two choices
+    two_choices: bool,
     hold: usize,
+}
+
+/// A long key text and the wrong options that contain it.
+struct Quote {
+    key: Pat,
+    inside: Vec<Pat>,
+}
+
+impl Quote {
+    /// The key text at `i`, not as a part of a wrong option. A wrong option that is still arriving hides it until the
+    /// text decides.
+    fn at(&self, cx: &Cx, i: usize) -> bool {
+        let e = i + self.key.len();
+        self.key.at(cx, i)
+            && !self.inside.iter().any(|w| {
+                let first = (i + self.key.len()).saturating_sub(w.len());
+                (first..=i).any(|k| {
+                    if k + w.len() <= cx.s.len() {
+                        k + w.len() >= e && w.at(cx, k)
+                    } else {
+                        !cx.fin
+                            && cx.s[k..].iter().zip(&w.chars).all(|(n, c)| n.lc == *c)
+                            && (!w.lb || cx.left_free(k))
+                    }
+                })
+            })
+    }
 }
 
 fn dedup_push(list: &mut Vec<Vec<char>>, v: Vec<char>) {
@@ -274,38 +312,90 @@ impl Rules {
         for k in &key_norm {
             dedup_push(&mut x, k.clone());
         }
-        let quotes: Vec<Pat> = key_norm
+        let stem = norm_lower(&q.stem);
+        let wrong: Vec<Vec<char>> = q
+            .options
+            .iter()
+            .map(|o| norm_lower(&o.text))
+            .filter(|v| !key_norm.contains(v))
+            .collect();
+        let item_texts: Vec<Vec<char>> = q.items.iter().map(|i| norm_lower(&i.text)).collect();
+        // How many statements offer this text: a choice that several share says nothing
+        let offered = |v: &Vec<char>| {
+            q.items
+                .iter()
+                .filter(|i| i.choices.iter().any(|c| norm_lower(c) == *v))
+                .count()
+        };
+        let quotes: Vec<Quote> = key_norm
             .iter()
             .filter(|v| {
                 non_space(v) >= QUOTE_MIN_CHARS
                     || v.iter().filter(|c| is_cjk(**c)).count() >= QUOTE_MIN_CJK
             })
-            .filter_map(|v| Pat::from_chars(v.clone(), false))
+            .filter(|v| {
+                !contains_run(&stem, v)
+                    && !item_texts.iter().any(|t| contains_run(t, v))
+                    && offered(v) < 2
+            })
+            .filter_map(|v| {
+                // Free on the right: a plural is the same text
+                let key = Pat {
+                    rb: false,
+                    ..Pat::from_chars(v.clone(), true)?
+                };
+                let inside = wrong
+                    .iter()
+                    .filter(|w| contains_run(w, v))
+                    .filter_map(|w| Pat::from_chars(w.clone(), true))
+                    .collect();
+                Some(Quote { key, inside })
+            })
             .collect();
 
         // Rule 2b: short key texts that no other part of the question contains.
         let mut bare_keys: Vec<Pat> = Vec::new();
+        let mut bare_verdicts: Vec<Pat> = Vec::new();
         if BARE_KEY_RULE && q.kind != Kind::Hotspot {
-            let stem = norm_lower(&q.stem);
-            let wrong: Vec<Vec<char>> = q
-                .options
-                .iter()
-                .map(|o| norm_lower(&o.text))
-                .filter(|v| !key_norm.contains(v))
-                .collect();
             for v in &key_norm {
                 let long_enough = non_space(v) >= BARE_KEY_MIN_CHARS
                     || v.iter().filter(|c| is_cjk(**c)).count() >= BARE_KEY_MIN_CJK;
-                let yes_no = BARE_KEY_EXEMPT.contains(&v.iter().collect::<String>().as_str());
+                let text: String = v.iter().collect();
+                // A verdict word is told apart from "Incorrect" / "不正确" where it is found
+                let inside_wrong = || wrong.iter().any(|w| contains_run(w, v));
                 if long_enough
-                    && !yes_no
+                    && !BARE_KEY_EXEMPT.contains(&text.as_str())
                     && !contains_run(&stem, v)
-                    && !wrong.iter().any(|w| contains_run(w, v))
+                    && (is_truth(&text) || !inside_wrong())
                 {
-                    bare_keys.extend(Pat::from_chars(v.clone(), true));
+                    let list = if is_truth(&text) {
+                        &mut bare_verdicts
+                    } else {
+                        &mut bare_keys
+                    };
+                    list.extend(Pat::from_chars(v.clone(), true));
                 }
             }
         }
+
+        // The hold-back covers the verdict words too; they are matched on their own
+        let longest_x = x.iter().map(Vec::len).max().unwrap_or(0);
+        let (verdicts, x): (Vec<_>, Vec<_>) = x
+            .into_iter()
+            .partition(|v| is_truth(&v.iter().collect::<String>()));
+        let names = YES_NO_NAMES
+            .iter()
+            .filter(|_| !verdicts.is_empty())
+            .map(|w| w.chars().collect());
+        let x_verdicts: Vec<Word> = verdicts
+            .iter()
+            .cloned()
+            .chain(names)
+            .filter_map(|v| {
+                let single_cjk = v.len() == 1;
+                Pat::from_chars(v, true).map(|pat| Word { pat, single_cjk })
+            })
+            .collect();
 
         let mut words: Vec<Word> = Vec::new();
         let mut loose: Vec<Pat> = Vec::new();
@@ -356,11 +446,30 @@ impl Rules {
             }
         }
 
-        let longest = x
+        let stated = item_texts
+            .iter()
+            .map(|t| {
+                let end = t.iter().rposition(|c| !is_sentence_end(*c) && *c != ' ');
+                &t[..end.map_or(0, |e| e + 1)]
+            })
+            .filter(|t| {
+                non_space(t) >= STATED_MIN_CHARS
+                    || t.iter().filter(|c| is_cjk(**c)).count() >= STATED_MIN_CJK
+            })
+            .filter_map(|t| {
+                let cut = t.len().saturating_sub(STATED_TAIL);
+                let mut pat = Pat::from_chars(t[cut..].to_vec(), true)?;
+                pat.lb &= cut == 0;
+                Some((pat, t.len()))
+            })
+            .collect();
+
+        let longest = choice_texts
             .iter()
             .map(Vec::len)
-            .chain(choice_texts.iter().map(Vec::len))
-            .chain(quotes.iter().map(Pat::len))
+            .chain([longest_x])
+            .chain(quotes.iter().map(|k| k.key.len()))
+            .chain(quotes.iter().flat_map(|k| k.inside.iter().map(Pat::len)))
             .max()
             .unwrap_or(0);
         let hold = (longest + HOLD_MARGIN).clamp(HOLD_MIN, HOLD_MAX);
@@ -377,10 +486,14 @@ impl Rules {
                 .into_iter()
                 .filter_map(|v| Pat::from_chars(v, true))
                 .collect(),
+            x_verdicts,
             quotes,
             bare_keys,
+            bare_verdicts,
             words,
             loose,
+            stated,
+            two_choices: q.items.iter().all(|i| i.choices.len() <= 2),
             hold,
         }
     }
@@ -539,7 +652,10 @@ impl Rules {
                     if j > e && is_sentence_end(cx.s[j - 1].ch) {
                         break;
                     }
-                    if j < len && !self.ends_at(cx, j, true).is_empty() {
+                    if j < len
+                        && (!self.ends_at(cx, j, true).is_empty()
+                            || self.verdict_after_lead(cx, (i, e), j))
+                    {
                         return true;
                     }
                 }
@@ -551,6 +667,9 @@ impl Rules {
     /// 1b: target (U, O, X), punct(6), TRAIL.
     fn rule1b(&self, cx: &Cx, from: usize) -> bool {
         for i in from..cx.s.len() {
+            if self.verdict_before_trail(cx, i) {
+                return true;
+            }
             for t in self.ends_at(cx, i, false) {
                 for k in 0..=TRAIL_PUNCT {
                     let pos = t + k;
@@ -620,14 +739,20 @@ impl Rules {
     /// A free-standing quote of a key text.
     fn rule2(&self, cx: &Cx, from: usize) -> bool {
         (from..cx.s.len()).any(|i| {
-            self.quotes.iter().any(|p| p.at(cx, i)) || self.bare_keys.iter().any(|p| p.at(cx, i))
+            self.quotes.iter().any(|p| p.at(cx, i))
+                || self.bare_keys.iter().any(|p| p.at(cx, i))
+                || self
+                    .bare_verdicts
+                    .iter()
+                    .any(|p| self.verdict_mention(cx, i, p))
         })
     }
 
     // ---- rule 3 --------------------------------------------------------
 
-    /// R: references to hotspot item N (1..=m); (start, end) spans.
-    fn refs(&self, cx: &Cx, from: usize) -> Vec<(usize, usize)> {
+    /// R: references to hotspot item N (1..=m); (start, end, weak). A weak one is only the number of a list at the start
+    /// of a line ("1. ", "(1)"), which may as well count steps.
+    fn refs(&self, cx: &Cx, from: usize) -> Vec<(usize, usize, bool)> {
         let ok = |v: usize| (1..=self.n_items).contains(&v);
         let mut out = Vec::new();
         for i in from..cx.s.len() {
@@ -700,6 +825,7 @@ impl Rules {
                     }
                 }
             }
+            let mut weak = best.is_none();
             // any language: (N) [N], and line-initial N. N) N、 N: N：
             if let (Some(open), Some((v, e))) = (cx.ch(i), cx.digits_at(i + 1)) {
                 let close = match open {
@@ -708,6 +834,7 @@ impl Rules {
                     _ => None,
                 };
                 if close.is_some() && cx.ch(e) == close && ok(v) {
+                    weak &= cx.line_start_at(i);
                     longest(&mut best, Some(e + 1));
                 }
             }
@@ -718,7 +845,7 @@ impl Rules {
                 }
             }
             if let Some(e) = best {
-                out.push((i, e));
+                out.push((i, e, weak));
             }
         }
         out
@@ -735,8 +862,10 @@ impl Rules {
         }
         match cx.ch(i + 1) {
             Some(c) if CLAUSE_ENDS.contains(&c) || c == '\n' => true,
-            Some(' ') => cx.s.get(i + 2).map_or(cx.fin, |n| n.ls),
-            Some(_) => false,
+            Some(' ') => {
+                cx.s.get(i + 2).map_or(cx.fin, |n| n.ls) || verdicts::list_number_at(cx, i + 2)
+            }
+            Some(_) => verdicts::marked_answer(cx, (i, i + 1)),
             None => cx.fin,
         }
     }
@@ -820,13 +949,15 @@ impl Rules {
         if self.n_items == 0 {
             return false;
         }
-        let refs = self.refs(cx, from);
-        if refs.is_empty() {
-            return false;
+        let claims = self.claim_words(cx, from);
+        // 3c: behind the text of a statement.
+        if claims.iter().any(|c| self.stated_claim(cx, *c)) {
+            return true;
         }
+        let refs = self.refs(cx, from);
         // 3a: tight.
-        for &(rs, re) in &refs {
-            for (ws, we) in self.claim_words(cx, from) {
+        for &(rs, re, weak) in &refs {
+            for &(ws, we) in &claims {
                 let gap = if ws >= re {
                     &cx.s[re..ws]
                 } else if we <= rs {
@@ -835,6 +966,7 @@ impl Rules {
                     continue;
                 };
                 if connectors_ok(gap)
+                    && (!weak || self.listed_claim(cx, (rs, re), (ws, we)))
                     && !self.is_question(cx, rs.min(ws), (ws, we))
                     && !self.plain_no(cx, (ws, we))
                 {
@@ -849,7 +981,10 @@ impl Rules {
                     continue;
                 }
                 let (ps, pe) = (i, i + p.len());
-                for &(rs, re) in &refs {
+                for &(rs, re, weak) in &refs {
+                    if weak && !self.listed_choice(cx, (rs, re), (ps, pe)) {
+                        continue;
+                    }
                     let gap = if ps >= re {
                         &cx.s[re..ps]
                     } else if pe <= rs {

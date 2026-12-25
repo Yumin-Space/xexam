@@ -78,7 +78,7 @@ WIDE_TEXT_SCRIPT = ("try{var s=new CSSStyleSheet();s.replaceSync(%s);document.ad
 # key, and each puts it back. The key is global, not per user.
 GUIDE_KEY = 'xexam.guide.v1'
 GUIDE_DISMISS_SCRIPT = ("try{if(!sessionStorage.getItem('xexam.walk.guide')){sessionStorage.setItem('xexam.walk.guide','1');"
-                        "localStorage.setItem('%s','dismissed');}}catch(e){}" % GUIDE_KEY)
+                        "localStorage.setItem('%s',JSON.stringify({dismissed:true}));}}catch(e){}" % GUIDE_KEY)
 
 
 def wide_text_enabled():
@@ -290,11 +290,23 @@ class Device:
         self.cdp.call('Page.navigate', url='about:blank')
         time.sleep(0.15)
         self.cdp.call('Page.navigate', url=self.base + '/' + route)
-        time.sleep(settle)
+        self._settle(settle)
 
     def reload(self, settle=1.4):
         self.cdp.call('Page.reload')
-        time.sleep(settle)
+        self._settle(settle)
+
+    def _settle(self, seconds):
+        """Waits `seconds`; on a busy machine the app may still show its loading page then (v3.8: with the logo and the name, so a check
+        would measure those): waits until the page itself is there, at most 10 s more."""
+        time.sleep(seconds)
+        loading = '''!!document.querySelector('#app > .solo > .boot-bar, #app > .solo > p[role="status"]')'''
+        for i in range(50):
+            if not self.js(loading):
+                if i:
+                    time.sleep(0.5)
+                return
+            time.sleep(0.2)
 
     # ------------------------------------------------------------ page access
     def js(self, code):

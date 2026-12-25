@@ -407,10 +407,7 @@ fn the_summary_prompt_budget_scales_with_the_limit() {
     let sample = Sample::new(10, 10, 10);
     let small = summary_prompt_with(&rec, &items, sample, Lang::En, 7_500).1;
     let large = summary_prompt_with(&rec, &items, sample, Lang::En, 52_500).1;
-    assert!(
-        small.chars().count() < 7_500 + 10 * 400,
-        "cut to the small budget"
-    );
+    assert!(small.chars().count() <= 7_500, "cut to the small budget");
     assert!(
         large.chars().count() > small.chars().count() * 3,
         "the large budget keeps more"

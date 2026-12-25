@@ -69,7 +69,6 @@ pub(super) fn bank_snapshot(c: &Connection, results: &[AttemptResult]) -> Result
     Ok(pyjson::to_string(&Value::Array(out))?)
 }
 
-/// Keeps only the newest `keep` exams of `user`; the detail rows of the pruned ones go with them. Other users are not touched.
 /// v1.3: the id of the record of `user` saved from the session `key` that started at `started_at` (unix seconds as text) with
 /// the given kind, if one exists. The idempotent save of `POST /api/attempt` looks here inside its transaction, so a retry
 /// after a lost answer writes nothing. Served by `idx_attempts_session`.
@@ -88,6 +87,7 @@ pub(super) fn find_attempt(
     .optional()?)
 }
 
+/// Keeps only the newest `keep` exams of `user`; the detail rows of the pruned ones go with them. Other users are not touched.
 pub(super) fn prune(c: &Connection, user: i64, keep: i64) -> Result<(), DbError> {
     let cutoff: Option<i64> = c
         .query_row(
@@ -104,6 +104,59 @@ pub(super) fn prune(c: &Connection, user: i64, keep: i64) -> Result<(), DbError>
         c.execute(
             "DELETE FROM attempts WHERE user_id=?1 AND id < ?2",
             params![user, cutoff],
+        )?;
+    }
+    Ok(())
+}
+
+/// v3.8: works the score of the record `id` out again from the detail rows it still has, after some were deleted with their
+/// questions; with none left (or none ever stored) nothing changes. `gone_sheets` are taken out of the record's sheet list,
+/// unless a question that is left has a sheet of that name (in another bank) or no name would stay.
+pub(super) fn recount_attempt(
+    c: &Connection,
+    id: i64,
+    gone_sheets: &HashSet<&String>,
+) -> Result<(), DbError> {
+    let (total, correct): (i64, i64) = c.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(correct <> 0), 0) FROM attempt_items WHERE attempt_id=?1",
+        params![id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if total == 0 {
+        return Ok(());
+    }
+    c.execute(
+        "UPDATE attempts SET total=?1, correct=?2, percent=?3 WHERE id=?4",
+        params![
+            total,
+            correct,
+            super::percent_round_half_even(correct, total),
+            id
+        ],
+    )?;
+    if gone_sheets.is_empty() {
+        return Ok(());
+    }
+    let sheets: String = c.query_row(
+        "SELECT sheets FROM attempts WHERE id=?1",
+        params![id],
+        |r| r.get(0),
+    )?;
+    let sheets: Vec<String> = serde_json::from_str(&sheets).unwrap_or_default();
+    let mut st = c.prepare(
+        "SELECT DISTINCT q.sheet FROM attempt_items i JOIN questions q ON q.id = i.question_id WHERE i.attempt_id=?1",
+    )?;
+    let used = st
+        .query_map(params![id], |r| r.get::<_, String>(0))?
+        .collect::<Result<HashSet<_>, _>>()?;
+    let left: Vec<&String> = sheets
+        .iter()
+        .filter(|s| !gone_sheets.contains(s) || used.contains(*s))
+        .collect();
+    if !left.is_empty() && left.len() < sheets.len() {
+        c.execute(
+            "UPDATE attempts SET sheets=?1 WHERE id=?2",
+            params![pyjson::to_string(&left)?, id],
         )?;
     }
     Ok(())
@@ -126,7 +179,8 @@ pub(super) fn delete_user_records(
     Ok(())
 }
 
-/// Record summaries of `user`, newest first (`only`: just that record, if it is theirs).
+/// Record summaries of `user`, the last finished first (`only`: just that record, if it is theirs). A result that was sent
+/// late has a higher id than its time suggests, so the order is that of `at`, the id only decides between equal times.
 fn summaries(c: &Connection, user: i64, only: Option<i64>) -> Result<Vec<Value>, DbError> {
     let names: HashMap<i64, String> = {
         let mut st = c.prepare("SELECT id, name FROM banks")?;
@@ -153,7 +207,9 @@ fn summaries(c: &Connection, user: i64, only: Option<i64>) -> Result<Vec<Value>,
     let base = "SELECT id, at, sheets, mode, total, correct, percent, seconds, banks, kind, session_key, started_at, time_limit, ended FROM attempts";
     let mut st = match only {
         Some(_) => c.prepare(&format!("{base} WHERE id=?1 AND user_id=?2"))?,
-        None => c.prepare(&format!("{base} WHERE user_id=?1 ORDER BY id DESC"))?,
+        None => c.prepare(&format!(
+            "{base} WHERE user_id=?1 ORDER BY at DESC, id DESC"
+        ))?,
     };
     let mut rows = match only {
         Some(id) => st.query(params![id, user])?,
@@ -227,6 +283,63 @@ fn records_json(c: &Connection, user: i64) -> Result<Value, DbError> {
     }))
 }
 
+/// See [`Store::record_as`].
+fn record_json(
+    c: &Connection,
+    user: i64,
+    scope: &BankScope,
+    id: i64,
+) -> Result<Option<Value>, DbError> {
+    let Some(record) = summaries(c, user, Some(id))?.into_iter().next() else {
+        return Ok(None);
+    };
+    let rows: Vec<(i64, String, Option<String>, bool)> = {
+        let mut st = c.prepare(
+                "SELECT seq, question_id, answer, correct FROM attempt_items WHERE attempt_id=?1 ORDER BY seq",
+            )?;
+        let rows = st.query_map(params![id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0))
+        })?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let question_sql = format!("SELECT {QUESTION_COLUMNS} FROM questions WHERE id=?1");
+    // v1.1: the items of a record saved under the not-answered rule (`ended` set) that were left unanswered are flagged
+    let derives_unanswered = record.get("ended").is_some();
+    let mut items = Vec::with_capacity(rows.len());
+    for (seq, question_id, answer, correct) in rows {
+        let unanswered = derives_unanswered && answer.is_none() && !correct;
+        let answer: Value = match answer {
+            Some(text) => serde_json::from_str(&text)?,
+            None => Value::Null,
+        };
+        let question = match load_questions(c, &question_sql, params![question_id])?
+            .first()
+            .filter(|q| scope.allows(q.bank_id))
+        {
+            Some(q) => {
+                let mut obj = question_object(q)?;
+                obj.insert("active".to_string(), Value::Bool(q.active));
+                Value::Object(obj)
+            }
+            None => Value::Null,
+        };
+        let mut item = json!({
+            "seq": seq,
+            "questionId": question_id,
+            "answer": answer,
+            "correct": correct,
+        });
+        if let Some(obj) = item.as_object_mut() {
+            if unanswered {
+                obj.insert("unanswered".to_string(), Value::Bool(true));
+            }
+            obj.insert("question".to_string(), question);
+        }
+        items.push(item);
+    }
+    Ok(Some(json!({ "record": record, "items": items })))
+}
+
 fn record_exists(c: &Connection, user: i64, id: i64) -> Result<bool, DbError> {
     Ok(c.query_row(
         "SELECT 1 FROM attempts WHERE id=?1 AND user_id=?2",
@@ -238,10 +351,9 @@ fn record_exists(c: &Connection, user: i64, id: i64) -> Result<bool, DbError> {
 }
 
 impl Store {
-    /// `GET /api/records`: every kept exam record of `user`, newest first, and the retention limit (per user).
+    /// `GET /api/records`: every kept exam record of `user`, the last finished first, and the retention limit (per user).
     pub fn records(&self, user: i64) -> Result<Value, DbError> {
-        let g = self.lock();
-        records_json(&g, user)
+        self.read(|c| records_json(c, user))
     }
 
     /// `GET /api/record?id=` of a user who sees every bank (see [`Store::record_as`]).
@@ -258,55 +370,7 @@ impl Store {
         scope: &BankScope,
         id: i64,
     ) -> Result<Option<Value>, DbError> {
-        let g = self.lock();
-        let Some(record) = summaries(&g, user, Some(id))?.into_iter().next() else {
-            return Ok(None);
-        };
-        let rows: Vec<(i64, String, Option<String>, bool)> = {
-            let mut st = g.prepare(
-                "SELECT seq, question_id, answer, correct FROM attempt_items WHERE attempt_id=?1 ORDER BY seq",
-            )?;
-            let rows = st.query_map(params![id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0))
-            })?;
-            rows.collect::<Result<_, _>>()?
-        };
-        let question_sql = format!("SELECT {QUESTION_COLUMNS} FROM questions WHERE id=?1");
-        // v1.1: the items of a record saved under the not-answered rule (`ended` set) that were left unanswered are flagged
-        let derives_unanswered = record.get("ended").is_some();
-        let mut items = Vec::with_capacity(rows.len());
-        for (seq, question_id, answer, correct) in rows {
-            let unanswered = derives_unanswered && answer.is_none() && !correct;
-            let answer: Value = match answer {
-                Some(text) => serde_json::from_str(&text)?,
-                None => Value::Null,
-            };
-            let question = match load_questions(&g, &question_sql, params![question_id])?
-                .first()
-                .filter(|q| scope.allows(q.bank_id))
-            {
-                Some(q) => {
-                    let mut obj = question_object(q)?;
-                    obj.insert("active".to_string(), Value::Bool(q.active));
-                    Value::Object(obj)
-                }
-                None => Value::Null,
-            };
-            let mut item = json!({
-                "seq": seq,
-                "questionId": question_id,
-                "answer": answer,
-                "correct": correct,
-            });
-            if let Some(obj) = item.as_object_mut() {
-                if unanswered {
-                    obj.insert("unanswered".to_string(), Value::Bool(true));
-                }
-                obj.insert("question".to_string(), question);
-            }
-            items.push(item);
-        }
-        Ok(Some(json!({ "record": record, "items": items })))
+        self.read(|c| record_json(c, user, scope, id))
     }
 
     /// Deletes one exam record of `user` and its detail (the per-question stats are not changed). `false` = no such record of
@@ -326,9 +390,36 @@ impl Store {
     /// Deletes every exam record of `user` and its detail; `with_stats` also empties their per-question stats (the wrong
     /// notebook).
     pub fn delete_all_records(&self, user: i64, with_stats: bool) -> Result<(), DbError> {
+        self.delete_records_up_to(user, None, with_stats)
+            .map(|_| ())
+    }
+
+    /// [`Store::delete_all_records`], but only the records with an id of at most `up_to` (v3.8: the newest one the user saw, so
+    /// a record another device saved since stays). `with_stats` empties the statistics as a whole: they are not kept per
+    /// record. Returns how many records were deleted.
+    pub fn delete_records_up_to(
+        &self,
+        user: i64,
+        up_to: Option<i64>,
+        with_stats: bool,
+    ) -> Result<usize, DbError> {
+        let up_to = up_to.unwrap_or(i64::MAX);
         let g = self.lock();
         self.bump_ranking();
-        run_tx(&g, |c| delete_user_records(c, user, with_stats))
+        run_tx(&g, |c| {
+            c.execute(
+                "DELETE FROM attempt_items WHERE attempt_id IN (SELECT id FROM attempts WHERE user_id=?1 AND id<=?2)",
+                params![user, up_to],
+            )?;
+            let n = c.execute(
+                "DELETE FROM attempts WHERE user_id=?1 AND id<=?2",
+                params![user, up_to],
+            )?;
+            if with_stats {
+                c.execute("DELETE FROM user_stats WHERE user_id=?1", params![user])?;
+            }
+            Ok(n)
+        })
     }
 }
 

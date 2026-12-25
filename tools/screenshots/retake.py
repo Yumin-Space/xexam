@@ -90,10 +90,18 @@ def shown_path(path):
         return os.path.abspath(path)
 
 
-def free_port():
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(('127.0.0.1', 0))
-        return s.getsockname()[1]
+def free_port(host='127.0.0.1'):
+    """A free port, picked at random below the range the system hands out by itself: several stacks that start at the same moment
+    got the same "next" port from it, and one of them then talked to the backend of another."""
+    for _ in range(200):
+        port = secrets.randbelow(12000) + 20000
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind((host, port))
+                return port
+            except OSError:
+                continue
+    raise RuntimeError('no free port on %s' % host)
 
 
 def code_version():

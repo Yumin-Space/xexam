@@ -27,9 +27,9 @@ test('Default option texts', () => {
   assert.equal(t('ai.set.effort.default'), '默认（不发送强度参数）');
   assert.equal(t('ai.set.effort.defaultTip'), '默认（不发送强度参数，由模型自行决定）');
   setUiLang('ja');
-  assert.equal(t('ai.set.effort.default'), '既定（強さのパラメーターを送らない）');
+  assert.equal(t('ai.set.effort.default'), '既定（何も送らない）');
   setUiLang('en');
-  assert.equal(t('ai.set.effort.default'), 'Default (no strength parameter sent)');
+  assert.equal(t('ai.set.effort.default'), 'Default (nothing sent)');
 });
 
 test('translated level labels and Gemma hints are gone from every catalog', () => {

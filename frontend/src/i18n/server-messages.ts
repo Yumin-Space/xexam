@@ -138,6 +138,16 @@ const EXACT: ReadonlyMap<string, Texts> = new Map<string, Texts>([
     en: 'The preview of this upload has expired or has already been handled. Please upload the file again.',
     ja: 'このアップロードのプレビューは有効期限が切れたか、すでに処理されています。もう一度アップロードしてください。',
   }],
+  // v3.8 (409 banks.previewStale)
+  ['这个题库在预览之后被改过，请重新上传并再看一次预览。', {
+    en: 'This question bank was changed after the preview. Upload the file again and check the new preview.',
+    ja: 'この問題集はプレビューのあとに変更されました。もう一度アップロードして、新しいプレビューを確認してください。',
+  }],
+  // v3.8 (400 of POST /api/attempt)
+  ['一次最多保存 10000 道题的成绩', {
+    en: 'At most 10,000 questions can be saved at once.',
+    ja: '一度に保存できるのは 10,000 問までです。',
+  }],
   // v3.7 (GET /api/figure; the page shows its own text instead, a script may meet this one)
   ['这张图不存在。', {
     en: 'This picture does not exist.',
@@ -352,6 +362,30 @@ const EXACT: ReadonlyMap<string, Texts> = new Map<string, Texts>([
   ['D 列没有找到英文答案（D 列要写「【Answer】…」）', {
     en: 'No English answer was found in column D (column D must contain “【Answer】…”)',
     ja: 'D 列に英語の解答が見つかりません（D 列に「【Answer】…」と書いてください）',
+  }],
+  ['D 列的答案看不出是哪几个选项（请只写选项字母，例如「【Answer】B」或「【Answer】C, E」）', {
+    en: 'It is not clear which options the answer in column D means (write only the option letters, for example “【Answer】B” or “【Answer】C, E”)',
+    ja: 'D 列の解答がどの選択肢を指すのか分かりません（「【Answer】B」や「【Answer】C, E」のように、選択肢の記号だけを書いてください）',
+  }],
+  ['A 列里有两组以 A、B… 开头的内容，看不出哪一组是选项（题干里的列表请改用 1、2、3…）', {
+    en: 'Column A has two lists that start with A, B…, so it is not clear which one holds the options (number the list in the question 1, 2, 3… instead)',
+    ja: 'A 列に A、B… で始まる一覧が 2 つあり、どちらが選択肢か分かりません（問題文の中の一覧は 1、2、3… にしてください）',
+  }],
+  ['A 列有一个选项里夹着以「A.」开头的一行，请检查选项有没有读错', {
+    en: 'An option in column A contains a line that starts with “A.”; check that the options were read correctly',
+    ja: 'A 列の選択肢の中に「A.」で始まる行があります。選択肢が正しく読み取られているか確認してください',
+  }],
+  ['B 列的中文题目和 A 列对不上（选项或小项不同），这道题不会显示中文', {
+    en: 'The Chinese question in column B does not line up with column A (different options or items), so this question is not shown in Chinese',
+    ja: 'B 列の中国語の問題文が A 列と合わないため（選択肢または小問が異なります）、この問題は中国語では表示されません',
+  }],
+  ['C 列的日文题目和 A 列对不上（选项或小项不同），这道题不会显示日文', {
+    en: 'The Japanese question in column C does not line up with column A (different options or items), so this question is not shown in Japanese',
+    ja: 'C 列の日本語の問題文が A 列と合わないため（選択肢または小問が異なります）、この問題は日本語では表示されません',
+  }],
+  ['没有读到六列格式的题目（A 列写英文题目和选项，D 列写英文答案，以「【Answer】」开头）', {
+    en: 'No question in the six-column layout was found (column A holds the English question with its options, column D the English answer, starting with “【Answer】”)',
+    ja: '6 列形式の問題が見つかりません（A 列に英語の問題文と選択肢、D 列に「【Answer】」で始まる英語の解答を書いてください）',
   }],
   ['E 列的中文答案和 D 列的英文答案不一致（已按英文答案导入）', {
     en: 'The Chinese answer in column E differs from the English answer in column D (imported with the English answer)',

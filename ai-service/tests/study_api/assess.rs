@@ -367,11 +367,14 @@ async fn latest_has_the_exact_shape_and_only_admins_see_the_model() {
             "answered",
             "createdAt",
             "day",
+            "lang",
             "latestAt",
             "records",
             "text"
         ]
     );
+    // the language it was written in: the page says so when the interface has another one
+    assert_eq!(v["assess"]["lang"], start_of(&ev)["lang"]);
     assert!(v["assess"]["createdAt"].as_i64().is_some_and(|n| n > 0));
     assert_eq!(v["assess"]["text"], text(&ev));
     assert!(!v.to_string().contains("\"model\""), "{v}");

@@ -16,6 +16,8 @@ const ICON_EYE_OFF = [
 export interface FieldOptions {
   id: string;
   label: string;
+  /** The label is for screen readers only (a heading right above the field says the same) */
+  labelHidden?: boolean;
   value?: string;
   /** `password` fields get the show / hide button and the Caps Lock hint */
   type?: 'text' | 'password';
@@ -44,6 +46,7 @@ export interface Field {
 export function field(o: FieldOptions): Field {
   const password = o.type === 'password';
   const hintId = o.hint ? `${o.id}-hint` : null;
+  const labelClass = 'fld-l' + (o.labelHidden ? ' sr-only' : '');
   const capsId = password ? `${o.id}-caps` : null;
   const input = h('input', {
     id: o.id, name: o.id, type: password && !o.shown ? 'password' : 'text', value: o.value ?? '',
@@ -54,7 +57,7 @@ export function field(o: FieldOptions): Field {
   });
   if (!password) {
     return {
-      el: h('div', { class: 'fld' }, h('label', { class: 'fld-l', for: o.id }, o.label), input, o.hint ? h('p', { class: 'fld-hint', id: hintId }, o.hint) : null),
+      el: h('div', { class: 'fld' }, h('label', { class: labelClass, for: o.id }, o.label), input, o.hint ? h('p', { class: 'fld-hint', id: hintId }, o.hint) : null),
       input,
     };
   }
@@ -84,7 +87,7 @@ export function field(o: FieldOptions): Field {
 
   return {
     el: h('div', { class: 'fld' },
-      h('label', { class: 'fld-l', for: o.id }, o.label),
+      h('label', { class: labelClass, for: o.id }, o.label),
       h('div', { class: 'fld-pw' }, input, toggle),
       o.hint ? h('p', { class: 'fld-hint', id: hintId }, o.hint) : null,
       caps),

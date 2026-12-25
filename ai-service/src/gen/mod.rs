@@ -113,6 +113,14 @@ pub struct Composition {
     pub multi: usize,
 }
 
+/// What is known of the pictures in the stem of a source question: the model never gets the pictures themselves.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pictures {
+    pub n: usize,
+    #[serde(default)]
+    pub alt: String,
+}
+
 /// A full source question as API-I2 returns it (a seed of the prompt).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SeedFull {
@@ -126,6 +134,9 @@ pub struct SeedFull {
     pub explanation: Tri,
     #[serde(default)]
     pub diff: Option<Diff>,
+    /// Only when the stem has pictures
+    #[serde(default)]
+    pub pictures: Option<Pictures>,
 }
 
 /// Name of the one sheet of a generated bank.
@@ -140,6 +151,7 @@ pub const SEED_STEM_CHARS: usize = 600;
 pub const SEED_OPTION_CHARS: usize = 150;
 pub const SEED_EXPL_CHARS: usize = 400;
 pub const SHEET_CHARS: usize = 80;
+pub const PICTURE_ALT_CHARS: usize = 200;
 /// API-I1 item stems (dedup only, never in a prompt).
 pub const SOURCE_STEM_CHARS: usize = 160;
 /// ALREADY WRITTEN: the newest stems.

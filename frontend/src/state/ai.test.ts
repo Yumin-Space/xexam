@@ -4,12 +4,16 @@
 import assert from 'node:assert/strict';
 import { beforeEach, mock, test } from 'node:test';
 import {
-  AI_STATUS_MAX_AGE_MS, aiBadgeOn, aiChatExempt, aiChatVisible, aiEnabled, aiFreeMode, aiModeShown, aiNeedsRender, aiStatus, aiSuspended, callBlock, chatCallBlock, noteCallBlock,
+  AI_DOWN_MAX_AGE_MS, AI_RETRY_MS, AI_STATUS_MAX_AGE_MS, installAiRecheck, aiBadgeOn, aiChatExempt, aiChatVisible, aiEnabled, aiFreeMode, aiModeShown, aiNeedsRender, aiStatus, aiSuspended, callBlock, chatCallBlock, noteCallBlock,
   onCallBlockChange, recheckCallBlock, RECHECK_MIN_MS, refreshAiStatus, resetAiStatus, setAiFreeMode, statusOf,
   aiGenStatus, genStatusOf, jobOf, onAiStatusChange, setAiGenJob, setAiStatusForTest,
   type AiStatus,
 } from './ai.ts';
-import type { AiCallBlock } from '../types/api.ts';
+import { ApiError } from '../api/client.ts';
+import type { AiCallBlock, GenAdminJob } from '../types/api.ts';
+import { waitingNow } from '../domain/ai-gen.ts';
+import { cardLines } from '../domain/ai-import.ts';
+import { jobDetailRows, stateText } from '../domain/gen-jobs.ts';
 
 const answer = (o: Record<string, unknown> = {}) => ({
   enabled: true, allowed: true, hasData: false, running: null, retentionDays: 90, memoryLimit: 50, memoryMaxTokens: 300,
@@ -38,6 +42,111 @@ test('any failure is "unavailable", silently (no throw); a malformed answer too'
   await refreshAiStatus({ mustChangePassword: false, fetcher: async () => '<html>' });
   assert.deepEqual(aiStatus(), { state: 'unavailable' });
   assert.deepEqual(statusOf({ enabled: 'yes' }), { state: 'unavailable' });
+});
+
+test('one read that fails for a moment keeps a ready status; the second one in a row makes it unavailable', async () => {
+  for (const e of [new ApiError('network'), new ApiError('tooMany', 429), new ApiError('http', 502), new ApiError('http', 503, '', null, { code: 'ai.unavailable' })]) {
+    resetAiStatus();
+    const read = (now: number, fetcher: () => Promise<unknown>, force = false) => refreshAiStatus({ mustChangePassword: false, now, force, fetcher });
+    const fail = async (): Promise<unknown> => { throw e; };
+    await read(1000, async () => answer());
+    const at = 1000 + AI_STATUS_MAX_AGE_MS;
+    assert.equal(await read(at, fail), false, 'the page is not drawn again');
+    assert.equal(aiStatus().state, 'ready');
+    // a forced read right after it (a chat that starts or ends) belongs to the same failure
+    await read(at + 1000, fail, true);
+    assert.equal(aiStatus().state, 'ready');
+    assert.equal(await read(at + AI_RETRY_MS + 1000, fail), true, 'read again without waiting for 60 s');
+    assert.equal(aiStatus().state, 'unavailable');
+    // back after 10 s, not 60 s
+    let calls = 0;
+    const ok = async (): Promise<unknown> => { calls += 1; return answer(); };
+    const down = at + AI_RETRY_MS + 1000;
+    await read(down + AI_DOWN_MAX_AGE_MS - 1, ok);
+    assert.equal(calls, 0);
+    await read(down + AI_DOWN_MAX_AGE_MS, ok);
+    assert.equal(aiStatus().state, 'ready');
+  }
+});
+
+test('a success in between forgets the failure; a deliberate refusal and a malformed answer are not kept', async () => {
+  const read = (now: number, fetcher: () => Promise<unknown>) => refreshAiStatus({ mustChangePassword: false, now, force: true, fetcher });
+  const fail = async (): Promise<unknown> => { throw new ApiError('network'); };
+  await read(1000, async () => answer());
+  await read(2000, fail);
+  await read(3000, async () => answer());
+  await read(90_000, fail);
+  assert.equal(aiStatus().state, 'ready');
+  await read(91_000, async () => answer());
+  await read(92_000, async () => { throw new ApiError('http', 503, '', null, { code: 'ai.serviceOff' }); });
+  assert.equal(aiStatus().state, 'unavailable');
+  await read(93_000, async () => answer());
+  await read(94_000, async () => '<html>');
+  assert.equal(aiStatus().state, 'unavailable');
+});
+
+test('after a failed read the status is read again by itself: soon at first, then less often; not after a sign-out', async () => {
+  mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
+  try {
+    let reads = 0;
+    let ok = true;
+    const fetcher = async (): Promise<unknown> => { if (ok) return answer(); throw new ApiError('network'); };
+    let last: Promise<boolean> = Promise.resolve(false);
+    installAiRecheck(() => { reads += 1; last = refreshAiStatus({ mustChangePassword: false, fetcher }); });
+    await refreshAiStatus({ mustChangePassword: false, fetcher });
+    ok = false;
+    await refreshAiStatus({ mustChangePassword: false, force: true, fetcher });
+    mock.timers.tick(AI_RETRY_MS + 100);
+    await last;
+    assert.deepEqual([reads, aiStatus().state], [1, 'unavailable']);
+    mock.timers.tick(30_000);
+    await last;
+    assert.equal(reads, 2);
+    mock.timers.tick(30_000);
+    assert.equal(reads, 2, 'the next one after 60 s');
+    ok = true;
+    mock.timers.tick(30_000);
+    await last;
+    assert.deepEqual([reads, aiStatus().state], [3, 'ready']);
+    mock.timers.tick(600_000);
+    assert.equal(reads, 3, 'nothing is waiting any more');
+    ok = false;
+    await refreshAiStatus({ mustChangePassword: false, force: true, fetcher });
+    resetAiStatus();
+    mock.timers.tick(600_000);
+    assert.equal(reads, 3);
+  } finally {
+    mock.timers.reset();
+    installAiRecheck(() => {});
+  }
+});
+
+test('a failed read shortly before the retry timer moves the timer: AI still comes back by itself', async () => {
+  mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
+  try {
+    let ok = false;
+    let last: Promise<boolean> = Promise.resolve(false);
+    const fetcher = async (): Promise<unknown> => { if (ok) return answer(); throw new ApiError('network'); };
+    const read = (): Promise<boolean> => refreshAiStatus({ mustChangePassword: false, fetcher });
+    installAiRecheck(() => { last = read(); });
+    await read();
+    // page changes while AI is down: read again after 25 s, and the timer of 30 s is counted from there
+    for (let i = 0; i < 3; i += 1) {
+      mock.timers.tick(25_000);
+      await read();
+    }
+    assert.equal(aiStatus().state, 'unavailable');
+    ok = true;
+    mock.timers.tick(5_000);
+    await last;
+    assert.equal(aiStatus().state, 'unavailable');
+    mock.timers.tick(25_000);
+    await last;
+    assert.equal(aiStatus().state, 'ready', 'reads of page changes do not make the pauses longer');
+  } finally {
+    mock.timers.reset();
+    installAiRecheck(() => {});
+  }
 });
 
 test('without the length fields the status falls back to 16000 message / 200 memory characters (v1.0 C-8d)', () => {
@@ -420,4 +529,23 @@ test('v1.3: the default model of an administrator survives the status reader (th
   assert.deepEqual(st.state === 'ready' ? st.chatDefault : 'x', { connectionId: 1, connectionName: 'Demo provider', model: 'demo-chat-small' });
   const none = statusOf({ ...base, chatDefault: null });
   assert.equal(none.state === 'ready' ? none.chatDefault : 'x', undefined);
+});
+
+test('v3.8: a job as the service sends it keeps waiting / chunks / prefixTokens, and the texts that show them appear', () => {
+  const sent = job({ source: 'file', file: { name: 'Kitchen notes.pdf', type: 'pdf', size: 10 }, mode: 'questions', waiting: true, chunks: 4, prefixTokens: 900 });
+  const j = jobOf(sent)!;
+  assert.equal(waitingNow(j), true);
+  assert.ok(cardLines(j, null)!.lines.some((l) => l.key === 'aigen.card.waiting'));
+  const row: GenAdminJob = { ...j, userId: 1, username: 'demo', tokensIn: 1, tokensOut: 1 };
+  assert.notEqual(stateText(row), stateText({ ...row, waiting: false }));
+  const keys = jobDetailRows(row).map(([k]) => k);
+  assert.ok(keys.includes('ai.set.gen.d.chunks') && keys.includes('ai.set.gen.d.prefix'));
+  const plain = jobOf(job({ waiting: false }))!;
+  assert.deepEqual(['waiting', 'chunks', 'prefixTokens', 'stop', 'tooLong', 'aiAnswers'].filter((k) => k in plain), []);
+});
+
+test('v3.8: jobOf reads why a job ended early, the questions that are too long and the answers left to the AI', () => {
+  const j = jobOf(job({ state: 'done', stop: 'ai.gen.providerDaily', tooLong: [3, 'x', 9], aiAnswers: 2, unreadable: 1, pages: 4 }));
+  assert.deepEqual([j?.stop, j?.tooLong, j?.aiAnswers, j?.unreadable, j?.pages], ['ai.gen.providerDaily', [3, 9], 2, 1, 4]);
+  assert.equal(jobOf(job({ tooLong: null, aiAnswers: null, unreadable: null, pages: null }))?.pages, undefined);
 });

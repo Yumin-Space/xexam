@@ -2,7 +2,7 @@
 // a ticked sheet that vanished is dropped. Made-up banks only.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { S, sheetKey, syncSelection } from './store.ts';
+import { S, selectBank, sheetKey, syncSelection } from './store.ts';
 import type { BankSummary } from '../types/api.ts';
 
 const bank = (id: number, ai: boolean): BankSummary => ({ id, name: `Demo ${id}`, ai, sheets: [{ name: 'S1', usable: 3 }] }) as unknown as BankSummary;
@@ -22,4 +22,17 @@ test('nothing is ticked by default, new banks stay unticked, a vanished one is d
   S.banks = [bank(2, true), bank(3, false)];
   syncSelection();
   assert.ok(!(S.cfg.selected as Set<string>).has(sheetKey(1, 'S1')), 'a vanished sheet is dropped');
+});
+
+test('selectBank ticks only the usable sheets of that bank and replaces the old selection; a missing bank changes nothing', () => {
+  const two = { id: 4, name: 'Demo 4', sheets: [{ name: 'S1', usable: 3 }, { name: 'S2', usable: 0 }, { name: 'S3', usable: 1 }] } as unknown as BankSummary;
+  S.banks = [bank(1, false), two];
+  S.cfg.selected = new Set([sheetKey(1, 'S1')]);
+  S.cfg.mode = 'weak';
+  assert.equal(selectBank(9), false);
+  assert.deepEqual([...S.cfg.selected], [sheetKey(1, 'S1')]);
+  assert.equal(S.cfg.mode, 'weak');
+  assert.equal(selectBank(4), true);
+  assert.deepEqual([...(S.cfg.selected as Set<string>)], [sheetKey(4, 'S1'), sheetKey(4, 'S3')]);
+  assert.equal(S.cfg.mode, 'all');
 });

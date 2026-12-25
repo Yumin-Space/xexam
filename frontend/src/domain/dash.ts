@@ -237,7 +237,7 @@ const boxHit = (a: Box2, b: Box2): boolean => a.x < b.x + b.w && b.x < a.x + a.w
  * each point follows its miss count on a log scale that fills the board: h = (ln(1+c) - ln(1+min)) / (ln(1+max) - ln(1+min)),
  * drawn at the fraction f = 0.15 + 0.85 * h of the depth (y = top + depth * (1 - f)), so the most misses stand at the top, the
  * fewest low with room left for their label, one large count does not squash the rest into a needle, equal counts stand
- * equally high and place 1 is never lower than another; with every count equal all stand at the top. The chalk line is a
+ * equally high and place 1 is never lower than another; with every count equal all stand in the middle. The chalk line is a
  * smooth curve through the points.
  * `counts[rank]` is the miss count of each existing place (omitted: the five-place skeleton shape; a rank missing from
  * `counts` has no place and is not returned). `labels[rank]` is the misses label of each place (for the width guess).
@@ -259,7 +259,7 @@ export function boardLayout(
   const lo = Math.min(...logs), span = Math.max(...logs) - lo;
   const pts = slots.map(({ rank, slot }) => {
     const u = (slot - 2) / 2;
-    const f = span > 0 ? HEIGHT_FLOOR + (1 - HEIGHT_FLOOR) * ((logOf(rank) - lo) / span) : 1;
+    const f = span > 0 ? HEIGHT_FLOOR + (1 - HEIGHT_FLOOR) * ((logOf(rank) - lo) / span) : 0.5;
     return { rank, u, x: cx + u * half, y: PARA_TOP + depth * (1 - f) };
   });
   const ordered = [...pts].sort((a, b) => a.x - b.x);
@@ -420,6 +420,17 @@ export function boardLayout(
   }
   places.sort((a, b) => a.rank - b.rank);
   return { w, h, curve, places };
+}
+
+/**
+ * The width a Home board will most likely have in a window of this size (page, column and card paddings of dashboard.css), so that the
+ * first draw is already the right one; a wrong guess only costs a second draw.
+ */
+export function boardWidthIn(vw: number, vh: number): number {
+  const phone = vw <= 600 || (vw > vh && vh <= 500);
+  const page = vw - (vw <= 480 ? 24 : 40);
+  const card = vw >= 900 ? (Math.min(1080, page) - 24) / 2 : Math.min(560, page);
+  return Math.max(200, Math.round(card - (phone ? 28 : 52)));
 }
 
 /** The pick after a click on a point: the same point again unpins it */

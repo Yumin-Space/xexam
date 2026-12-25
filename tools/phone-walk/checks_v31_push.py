@@ -38,7 +38,7 @@ device sends an iPhone user agent under 400 px, an Android one from 400 px up, a
   W-V31-PR-2  settings (sam)   required: account switch ON + disabled + neutral note; feature off: no Notifications section
   W-V31-PR-3  settings (sam)   server rule: push:false -> 409 push.required for a plain user while required, 200 for an admin
 
-The walk's devices keep `xexam.guide.v1 = dismissed` (device.py), so the guide never covers another check; the GD / IN checks
+The walk's devices keep `xexam.guide.v1 = {"dismissed":true}` (device.py), so the guide never covers another check; the GD / IN checks
 clear it for their own page loads and put it back. Registered in checks.py (GROUPS_V31_PUSH); run alone with --only 'W-V31-*'.
 """
 import json
@@ -86,7 +86,7 @@ def guide_clear(d):
 
 
 def guide_dismiss(d):
-    d.js("(() => { try { localStorage.setItem(%s, 'dismissed'); } catch (e) {} return 1 })()" % json.dumps(GUIDE_KEY))
+    d.js("(() => { try { localStorage.setItem(%s, JSON.stringify({dismissed: true})); } catch (e) {} return 1 })()" % json.dumps(GUIDE_KEY))
 
 
 def api_settings(d):

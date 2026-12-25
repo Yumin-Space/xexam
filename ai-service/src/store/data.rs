@@ -940,6 +940,8 @@ pub struct StudyInsert<'a> {
     pub lang: &'a str,
     /// Summary only
     pub sample: Option<StudySample>,
+    /// Explanation only: the answer key it is written for (JSON array of letters or choice indexes)
+    pub answer_key: Option<&'a str>,
     /// The stored user message
     pub user_content: &'a str,
     pub model: &'a str,
@@ -994,9 +996,9 @@ fn insert_study_message(
     c.execute(
         "INSERT INTO messages (chat_id, role, content, status, model, created_at, finished_at, free, kind,
                                question_id, question_no, source, lang, sample_used, sample_usable, sample_wrong,
-                               parent_id)
+                               parent_id, answer_key)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, CASE WHEN ?4 = 'streaming' THEN NULL ELSE ?6 END, 0, ?7,
-                 ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                 ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         params![
             chat,
             role,
@@ -1013,6 +1015,8 @@ fn insert_study_message(
             s.sample.map(|x| x.usable),
             s.sample.map(|x| x.wrong),
             parent,
+            // on the answer only: the stored question never carries its key
+            s.answer_key.filter(|_| role == "assistant"),
         ],
     )?;
     let id = c.last_insert_rowid();
@@ -1113,12 +1117,19 @@ pub struct AnswerRow {
     pub sample: Option<StudySample>,
     /// The chat's `record_id`
     pub record_id: Option<i64>,
+    /// Explanation: the answer key it was written for; `None` before v3.8 and for hints
+    pub answer_key: Option<String>,
+}
+
+/// A stored answer key as JSON; `None` when it is not an array.
+pub fn parse_answer_key(text: &str) -> Option<Value> {
+    serde_json::from_str(text).ok().filter(Value::is_array)
 }
 
 impl AnswerRow {
-    /// `StudyAnswer`
+    /// `StudyAnswer`; `answerKey` only when it is known
     pub fn study_json(&self) -> Value {
-        json!({
+        let mut v = json!({
             "messageId": self.message_id,
             "kind": self.kind,
             "questionId": self.question_id,
@@ -1132,7 +1143,11 @@ impl AnswerRow {
             "model": self.model,
             "createdAt": self.created_at,
             "finishedAt": self.finished_at,
-        })
+        });
+        if let Some(k) = self.answer_key.as_deref().and_then(parse_answer_key) {
+            v["answerKey"] = k;
+        }
+        v
     }
 
     /// `SummaryAnswer`
@@ -1184,7 +1199,7 @@ fn answer_by_id(c: &Connection, id: i64) -> rusqlite::Result<AnswerRow> {
     c.query_row(
         "SELECT m.id, m.kind, m.question_id, m.question_no, m.source, m.status, m.error_code, m.truncated, m.content,
                 m.lang, m.model, m.created_at, m.finished_at, m.sample_used, m.sample_usable, m.sample_wrong,
-                c.record_id
+                c.record_id, m.answer_key
          FROM messages m JOIN chats c ON c.id = m.chat_id WHERE m.id = ?1",
         [id],
         |r| {
@@ -1204,6 +1219,7 @@ fn answer_by_id(c: &Connection, id: i64) -> rusqlite::Result<AnswerRow> {
                 finished_at: r.get(12)?,
                 sample: sample_of(r.get(13)?, r.get(14)?, r.get(15)?),
                 record_id: r.get(16)?,
+                answer_key: r.get(17)?,
             })
         },
     )
@@ -1307,6 +1323,7 @@ impl AssessLatest {
     pub fn to_json(&self) -> Value {
         json!({
             "text": self.content,
+            "lang": self.lang,
             "day": self.day,
             "createdAt": self.created_at,
             "latestAt": self.latest_at,

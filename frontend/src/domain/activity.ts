@@ -1,7 +1,6 @@
 // Activity log helpers (v1.3; v1.4 address column): the short device label, the one-line detail summary, the filter values and the
 // "administrator sign-in ends soon" check. Pure: no DOM, no network (tested in activity.test.ts).
 import type { ActivityGroup } from '../types/api.ts';
-import { serverMs } from './users-sort.ts';
 
 /** The groups of the action filter, in the order of the menu */
 export const ACTIVITY_GROUPS: readonly ActivityGroup[] = ['auth', 'users', 'banks', 'study', 'settings', 'visit', 'ai', 'system'];
@@ -43,19 +42,37 @@ export function addressText(ip: string | null, place: string | null, device: str
 const scalar = (v: unknown): string | null =>
   typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? String(v) : null;
 
+/** How the detail is said (i18n/activity-detail.ts has the words of the interface language) */
+export interface DetailWords {
+  /** Between two parts */
+  sep: string;
+  /** One key with its values as text; null leaves it out */
+  pair(key: string, values: string[]): string | null;
+}
+
+/** As the server wrote it */
+const RAW: DetailWords = { sep: '; ', pair: (k, v) => `${k}: ${v.join(', ')}` };
+
 /** A one-line summary of an entry's `detail` (names, hosts, counts, codes only; the server already filtered it) */
-export function detailText(detail: Record<string, unknown> | null | undefined): string {
+export function detailText(detail: Record<string, unknown> | null | undefined, words: DetailWords = RAW): string {
   if (!detail || typeof detail !== 'object') return '';
   const from = scalar(detail.oldHost);
   const to = scalar(detail.newHost);
   if (from && to) return `${from} → ${to}`;
   const parts: string[] = [];
   for (const [k, v] of Object.entries(detail)) {
-    const text = Array.isArray(v) ? v.map(scalar).filter((x): x is string => x != null).join(', ') : scalar(v);
-    if (text) parts.push(`${k}: ${text}`);
+    const values = (Array.isArray(v) ? v : [v]).map(scalar).filter((x): x is string => !!x);
+    const part = values.length ? words.pair(k, values) : null;
+    if (part) parts.push(part);
   }
-  const out = parts.join('; ');
+  const out = parts.join(words.sep);
   return out.length > 160 ? `${out.slice(0, 159)}…` : out;
+}
+
+/** The time of an entry; a merged one runs to its latest time (with the date when that is another day) */
+export function entryTime(e: { time: string; lastTime: string; count: number }): string {
+  if (e.count <= 1 || !e.lastTime || e.lastTime === e.time) return e.time;
+  return `${e.time} → ${e.lastTime.slice(0, 10) === e.time.slice(0, 10) ? e.lastTime.slice(11) : e.lastTime}`;
 }
 
 /** The user filter value of the select: '' = everyone, 'system', 'anon' or a user id as text */
@@ -72,13 +89,10 @@ export function actionFilter(v: string): { group?: string; action?: string } {
   return {};
 }
 
-/** Whole minutes (rounded up) left until `hardEndsAt` when that is within 10 minutes and not over; else null */
-export function hardSoonMinutes(hardEndsAt: string | null | undefined, nowMs: number): number | null {
-  const end = serverMs(hardEndsAt);
-  if (end == null) return null;
-  const left = end - nowMs;
-  if (left <= 0 || left > HARD_WARN_MS) return null;
-  return Math.max(1, Math.ceil(left / 60_000));
+/** Whole minutes (rounded up) when `leftMs` milliseconds are at most 10 minutes and not over; else null (also without an end) */
+export function hardMinutesLeft(leftMs: number | null): number | null {
+  if (leftMs == null || leftMs <= 0 || leftMs > HARD_WARN_MS) return null;
+  return Math.max(1, Math.ceil(leftMs / 60_000));
 }
 
 /** Entries per page of the activity list (the entries are paged on the client, within what has been read) */
@@ -93,10 +107,27 @@ export function activityPage(total: number, page: number, size = ACTIVITY_PAGE_S
   return { page: p, pages, start, end, from: total ? start + 1 : 0, to: end };
 }
 
-/** New entries (read with `after`) in front of the list, no duplicates, newest first */
-export function mergeNewer<T extends { id: number }>(list: readonly T[], fresh: readonly T[]): T[] {
-  const have = new Set(list.map((e) => e.id));
-  return [...fresh.filter((e) => !have.has(e.id)), ...list].sort((a, b) => b.id - a.id);
+/**
+ * The newest window read again (the automatic refresh): new entries go in front, and an entry whose count or latest time went on
+ * (repeated refused sign-ins, page visits) replaces the shown one. `changed` = something on screen is different; `hole` = more came
+ * in than one window holds (`more` = the answer has older entries), so the list must be read from the top.
+ */
+export function mergeWindow<T extends { id: number; count: number; lastTime: string }>(
+  list: readonly T[], fresh: readonly T[], more: boolean,
+): { list: T[]; changed: boolean; hole: boolean } {
+  const top = list.length ? Math.max(...list.map((e) => e.id)) : 0;
+  if (more && fresh.length > 0 && Math.min(...fresh.map((e) => e.id)) > top) return { list: [...list], changed: true, hole: true };
+  const known = new Map(fresh.map((e) => [e.id, e]));
+  let changed = false;
+  const kept = list.map((e) => {
+    const f = known.get(e.id);
+    known.delete(e.id);
+    if (!f || (f.count === e.count && f.lastTime === e.lastTime)) return e;
+    changed = true;
+    return f;
+  });
+  if (known.size) changed = true;
+  return { list: [...known.values(), ...kept].sort((a, b) => b.id - a.id), changed, hole: false };
 }
 
 const PRIVATE_IP = /^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|::1$|f[cd][0-9a-f]{2}:)/i;

@@ -8,7 +8,7 @@ use std::path::Path;
 use xexam_backend::auth::Role;
 use xexam_backend::database::schema;
 use xexam_backend::database::store::{
-    BANK_OF_SQL, RECORD_WRONG_SQL, STUDIED_ADMIN_SQL, STUDIED_USER_SQL, VISIBLE_IDS_SQL,
+    BANK_OF_SQL, PROGRESS_VISIBLE_SQL, RECORD_WRONG_SQL, STUDIED_ADMIN_SQL, STUDIED_USER_SQL,
     WRONG_TOP_SQL,
 };
 use xexam_backend::database::{NewSession, PasswordChange, Store, UserChange, UserUpdate};
@@ -117,7 +117,7 @@ fn covering_index_serves_the_question_lookups() {
     let c = raw(&db);
     let covering = "USING COVERING INDEX idx_questions_bank_of";
     for (name, sql) in [
-        ("progress scan", VISIBLE_IDS_SQL.to_string()),
+        ("progress scan", PROGRESS_VISIBLE_SQL.to_string()),
         ("bank_of", BANK_OF_SQL.to_string()),
         ("studied user", STUDIED_USER_SQL.to_string()),
         ("studied admin", STUDIED_ADMIN_SQL.to_string()),
@@ -127,9 +127,12 @@ fn covering_index_serves_the_question_lookups() {
         let p = plan(&c, &sql);
         assert!(p.contains(covering), "{name}: {p}");
     }
-    // The boards are built in one pass: the viewer's rows by the primary key, no sort and no temporary table
+    // The boards are built in one pass: the viewer's rows by an index, no sort and no temporary table
     let p = plan(&c, WRONG_TOP_SQL);
-    assert!(p.contains("(user_id=?)") && !p.contains("TEMP"), "{p}");
+    assert!(
+        p.contains("SEARCH s USING INDEX") && p.contains("(user_id=?") && !p.contains("TEMP"),
+        "{p}"
+    );
 }
 
 #[test]

@@ -46,19 +46,21 @@ FUNCTIONS = [
                                 'W-V23-LT', 'W-V23-NT', 'W-V23-HD', 'W-V36-FREE-2']),
     ('AI chat · history drawer', ['W-V23-*']),
     ('AI settings · connections and models', ['W-AS-1', 'W-AS-2', 'W-AS-3', 'W-V13-AC', 'W-V13-AT', 'W-V22-MS', 'W-FP-1', 'W-CAP-*',
-                                               'W-V36-FREE-1']),
+                                               'W-V36-FREE-1', 'W-V38-TABS']),
     ('AI settings · usage and tokens', ['W-UC-*', 'W-PT-*', 'W-TK-*']),
     ('banks and AI import', ['W-IM-*', 'W-GB-*', 'W-JC-1', 'W-V22-GJ', 'W-L26', 'W-L57', 'W-L73', 'W-BK-29', 'W-AB-2', 'W-V31-CAT-*', 'W-V34-CAT-*',
-                             'W-V35-ACT-1']),
+                             'W-V35-ACT-1', 'W-V38-BAR']),
     ('AI badges and buttons', ['W-AB-1', 'W-AI-BTN', 'W-BT-1']),
     ('quiz and answer sheet', ['W-QZ-*', 'W-AS-1v', 'W-L60', 'W-V22-QT', 'W-V27-QD', 'W-V27-QT', 'W-FX-2', 'W-FX-3', 'W-FX-4', 'W-V34-ST-*', 'W-V35-QZ-1',
-                               'W-V35-SAVE-1']),
+                               'W-V35-SAVE-1', 'W-V38-NEXT', 'W-V38-RAIL']),
     ('pictures', ['W-FG-*']),
+    ('one account, two devices', ['W-V38-SY-*']),
     ('home dashboard', ['W-HM-1', 'W-V25-DASH', 'W-V25-RS', 'W-V25-ST', 'W-V25-MN', 'W-V26-RANK', 'W-V26-POD', 'W-V26-CAP',
-                        'W-V26-TL', 'W-V26-DSK', 'W-V31-GD-*', 'W-V311-*', 'W-V35-LAND-1', 'W-V35-MISS-1']),
-    ('result pages', ['W-RS-*', 'W-RC-*', 'W-V13-RS', 'W-V25-RB']),
+                        'W-V26-TL', 'W-V26-DSK', 'W-V31-GD-*', 'W-V311-*', 'W-V35-LAND-1', 'W-V35-MISS-1',
+                        'W-V38-HOME', 'W-V38-GO', 'W-V38-CK', 'W-V38-UPD']),
+    ('result pages', ['W-RS-*', 'W-RC-*', 'W-V13-RS', 'W-V25-RB', 'W-V38-LONG', 'W-V38-RES']),
     ('users, logs and records', ['W-US-*', 'W-V13-US', 'W-V13-LG', 'W-LG-*', 'W-V26-LOG', 'W-V27-PG', 'W-V27-UR', 'W-V31-DV-2', 'W-V31-PR-*', 'W-V312-*',
-                                  'W-V35-REC-1', 'W-V35-GAP-1']),
+                                  'W-V35-REC-1', 'W-V35-GAP-1', 'W-V38-TOAST', 'W-V38-LOG']),
     ('nav-installed', ['W-V33-*']),
     ('sign-in, profile and settings', ['W-SI-1', 'W-V13-SI', 'W-V26-NAME', 'W-V26-PRF', 'W-V26-CTR', 'W-ST-1', 'W-FT-1', 'W-V22-FT',
                                        'W-V22-AB', 'W-FX-1', 'W-V31-NT-*', 'W-V31-IN-*', 'W-V31-DV-1', 'W-V31-TZ-*', 'W-V31-SW-*']),
@@ -81,6 +83,29 @@ def known_ids():
                 found.add(node.value)
     found.discard('W-GROUP')                 # the id of a crashed group, not a check
     return sorted(found)
+
+
+def missing_ids(results, ids=None):
+    """The check ids that left no entry at all in the merged results of a whole walk: a check that is no longer called, or that
+    returns before it records anything, must not pass unnoticed."""
+    seen = {r['id'] for r in results}
+    return [i for i in (known_ids() if ids is None else ids) if i not in seen]
+
+
+def skipped(results):
+    """[(check id, reason, number of entries)] of the skipped entries, for the summary of a walk."""
+    count = {}
+    for r in results:
+        if r['pass'] is None:
+            key = (r['id'], str(r.get('detail', '')))
+            count[key] = count.get(key, 0) + 1
+    return [(i, why, n) for (i, why), n in sorted(count.items())]
+
+
+def untimed(timings, ids):
+    """The ids that are planned with the default estimate because no run has measured them yet."""
+    known = {k.split('|')[0] for k in timings.get('seconds', {})}
+    return [i for i in ids if not is_shared(i) and i not in known]
 
 
 def known_pages():
@@ -524,7 +549,8 @@ def attribute(entries_by_shard, pages_by_shard, themes_by_shard=None):
                     v = max(v - common[lang], 0.0)       # the home visits every pages shard makes are in '@common'
                 if owner == 'signin':
                     v = max(v - pages.get('@signin|%s' % lang, 0.0), 0.0)
-                pages['%s|%s' % (owner, lang)] = pages.get('%s|%s' % (owner, lang), 0.0) + v
+                # a page on two runners was cut by theme and each half already counts twice: the longer one, not the sum
+                pages['%s|%s' % (owner, lang)] = max(pages.get('%s|%s' % (owner, lang), 0.0), v)
     return ids_best, pages
 
 
@@ -590,6 +616,9 @@ def main(argv=None):
     mx = matrix(result)
     problems = validate(mx, ids, pages)
     text = table(result, mx, ids)
+    guessed = untimed(timings, ids)
+    text += '\n\nWithout a measured time (planned at %s s each): %d%s' % (
+        timings.get('defaultCheckSeconds', 40), len(guessed), ' (%s)' % ', '.join(guessed) if guessed else '')
     print(text)
     if problems:
         print('\nPLAN INVALID:\n  ' + '\n  '.join(problems), file=sys.stderr)

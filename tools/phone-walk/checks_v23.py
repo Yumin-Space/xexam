@@ -374,9 +374,9 @@ def hd_case(rc, lang, theme, size):
     if size[0] >= 720:
         return      # the phone header row only exists below 720 px (wider screens keep the title row)
     for user, free in (('sam', False), ('admin', True)):
-        was = None
+        was = False
         if free:
-            was = rc.session('admin').call('/api/ai/status').get('free')
+            was = bool(rc.session('admin').call('/api/ai/status').get('freeMode'))
             rc.session('admin').call('/api/ai/free', {'free': True})
         try:
             cid = rc.chat_id(user)
@@ -388,11 +388,8 @@ def hd_case(rc, lang, theme, size):
                 rc.rec('W-V23-HD', 'ai', '%s-%s%s' % ('header', state, '-free' if free else ''), user, size, lang, theme, not p,
                        '; '.join(p) or 'row %.0f px: %s' % (h['h'], ', '.join(h['shown'])), d)
         finally:
-            if free and was is not None:
-                try:
-                    rc.session('admin').call('/api/ai/free', {'free': bool(was)})
-                except Exception:
-                    pass
+            if free:
+                rc.session('admin').call('/api/ai/free', {'free': was})
 
 
 # ------------------------------------------------------------------------------------------------ W-V23-SB

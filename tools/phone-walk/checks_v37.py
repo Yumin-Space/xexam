@@ -262,8 +262,11 @@ def still_case(rc, lang, theme, size):
                 time.sleep(0.3)
                 y = d.js('scrollY')
                 check_answer(d)
-                if not y or d.js('scrollY') != y:
-                    p.append('Check answer moved the page from %s to %s' % (y, d.js('scrollY')))
+                # v3.8: the page stays, unless the verdict would stand behind the pinned bar: then it moves just above it
+                time.sleep(0.6)
+                at = js(d, "const v = document.querySelector('.pverdict').getBoundingClientRect().bottom, b = document.querySelector('.pfoot').getBoundingClientRect().top; return [scrollY, v, b];")
+                if not y or (at[0] != y and (at[0] < y or at[1] < at[2] - 100)) or at[1] > at[2]:
+                    p.append('Check answer moved the page from %s to %s, the verdict ends at %s, the bar begins at %s' % (y, *at))
             time.sleep(1.6)
             a = js(d, BOXES_JS)
             n = 1 if part == 'question' else 2

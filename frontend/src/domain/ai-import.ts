@@ -139,7 +139,8 @@ export interface CardModel {
   cancelKeep?: number;
 }
 
-const pctOf = (a: number, b: number): number => (b > 0 ? Math.min(100, Math.max(0, Math.round((a / b) * 100))) : 0);
+/** `a` of `b` in whole percent, 0 to 100 */
+export const pctOf = (a: number, b: number): number => (b > 0 ? Math.min(100, Math.max(0, Math.round((a / b) * 100))) : 0);
 
 /**
  * Which lines, bar and actions the IM-6 card shows. `job` null with an `upload` = the client-only uploading state. `at`
@@ -173,6 +174,7 @@ export function cardLines(job: GenJob | null, upload: UploadState | null, at: (u
             : { key: 'aigen.imp.card.confirmQ', params: { n: job.goal } },
       ];
       if (job.confirmBy != null) lines.push({ key: 'aigen.imp.card.confirmBy', params: { time: at(job.confirmBy) }, muted: true });
+      lines.push(...importNotes(job));
       const counts = countLabels(job);
       return { ...base, kind: 'confirm', bar: { mode: 'none' }, lines, ...(counts ? { counts } : {}), actions: ['import', 'decline'] };
     }
@@ -203,7 +205,12 @@ export function cardLines(job: GenJob | null, upload: UploadState | null, at: (u
       : skipped.length > 0
       ? { key: 'aigen.imp.card.donePartial', params: { file, name: job.name, made: job.made, goal: job.goal, n: skipped.length, list: skipped.join(',') } }
       : { key: 'aigen.imp.card.done', params: { file, name: job.name, made: job.made } };
-    return { ...base, titleKey: 'aigen.imp.card.titleDone' as const, kind: 'done', bar: { mode: 'none' }, lines: cut && skipped.length > 0 ? [line, { key: 'aigen.imp.card.skippedNote', params: { n: skipped.length, list: skipped.join(',') }, muted: true }] : [line], actions: ['practice', 'dismiss'] };
+    return { ...base, titleKey: 'aigen.imp.card.titleDone' as const, kind: 'done', bar: { mode: 'none' }, lines: [
+      line,
+      ...(cut && skipped.length > 0 ? [{ key: 'aigen.imp.card.skippedNote', params: { n: skipped.length, list: skipped.join(',') }, muted: true }] : []),
+      ...(job.stop ? [{ key: STOP_KEY, params: {}, muted: true }] : []),
+      ...importNotes({ ...job, tooLong: [] }),
+    ], actions: ['practice', 'dismiss'] };
   }
   if (job.state === 'failed') {
     return { ...base, titleKey: 'aigen.imp.card.titleFailed' as const, kind: 'failed', bar: { mode: 'none' }, lines: [{ key: 'aigen.imp.card.failed', params: {} }, { key: 'aigen.card.notCounted', params: {}, muted: true }], actions: ['dismiss'] };
@@ -212,6 +219,23 @@ export function cardLines(job: GenJob | null, upload: UploadState | null, at: (u
     return { ...base, titleKey: 'aigen.imp.card.titleExpired' as const, kind: 'expired', bar: { mode: 'none' }, lines: [{ key: 'aigen.imp.card.expired', params: {} }], actions: ['dismiss'] };
   }
   return null;
+}
+
+/** The line of a job that ended early but was saved; its `{reason}` is the text of `job.stop` (added by the component) */
+export const STOP_KEY = 'aigen.card.stopped';
+
+/** At most this many question numbers are named in a note */
+const NOTE_NUMBERS = 10;
+
+/** v3.8: what a person should know before importing: pages that could not be read, questions that are too long to be taken, answers the file does not state */
+export function importNotes(job: Pick<GenJob, 'tooLong' | 'aiAnswers' | 'unreadable' | 'pages'>): CardLine[] {
+  const long = job.tooLong ?? [];
+  const list = long.slice(0, NOTE_NUMBERS).join(', ') + (long.length > NOTE_NUMBERS ? ' …' : '');
+  return [
+    ...((job.unreadable ?? 0) > 0 ? [{ key: 'aigen.imp.note.pages', params: { n: job.unreadable as number, pages: job.pages ?? 0 }, muted: true }] : []),
+    ...(long.length > 0 ? [{ key: 'aigen.imp.note.tooLong', params: { n: long.length, list }, muted: true }] : []),
+    ...((job.aiAnswers ?? 0) > 0 ? [{ key: 'aigen.imp.note.aiAnswers', params: { n: job.aiAnswers as number }, muted: true }] : []),
+  ];
 }
 
 // ---------------------------------------------------------------- the confirm dialog (IM-7)

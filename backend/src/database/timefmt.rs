@@ -13,6 +13,14 @@ pub trait Clock: Send + Sync + 'static {
     fn unix(&self) -> i64 {
         crate::auth::unix_now()
     }
+
+    /// [`Clock::now`] moved back by `secs` seconds.
+    fn ago(&self, secs: i64) -> String {
+        let now = self.now();
+        unix_of_minute(&now)
+            .and_then(|t| Timestamp::from_second(t.checked_sub(secs)?).ok())
+            .map_or(now, |t| format_timestamp_in(t, &TimeZone::UTC))
+    }
 }
 
 /// `YYYY-MM-DD HH:MM` (or with seconds) read as UTC Unix seconds; `None` when it does not parse.
@@ -33,6 +41,13 @@ pub struct SystemClock;
 impl Clock for SystemClock {
     fn now(&self) -> String {
         local_now()
+    }
+
+    // By the real clock, so a time change in between is right
+    fn ago(&self, secs: i64) -> String {
+        let now = Zoned::now();
+        let then = now.checked_sub(jiff::SignedDuration::from_secs(secs));
+        format_minute(&then.unwrap_or(now))
     }
 }
 

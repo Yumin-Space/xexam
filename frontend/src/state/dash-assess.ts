@@ -3,12 +3,12 @@
 // A generation goes on when the person leaves Home (the server saves it); coming back shows the saved text again.
 import { askAssess, fetchAssessLatest, stopAnswer } from '../api/ai.ts';
 import { isAbortError } from '../api/client.ts';
-import { buildAssessAsk } from '../domain/ai-plus.ts';
+import { buildAssessAsk, replyLang, type ReplyLang } from '../domain/ai-plus.ts';
 import { asAskError } from '../domain/ai-run.ts';
 import { refreshesStatus } from '../domain/ai-study.ts';
 import { IDLE, STARTING, afterRun, runReduce, type AssessLatest, type AssessRun } from '../domain/dash-assess.ts';
 import { uiLang } from '../i18n/index.ts';
-import { onRouteChange, render } from './actions.ts';
+import { onRouteChange, render, renderSoon } from './actions.ts';
 import { aiStatus, noteCallBlock, refreshAiStatus } from './ai.ts';
 import { onClearUserData, S } from './store.ts';
 
@@ -19,6 +19,8 @@ let chatId: number | null = null;
 let inflight = false;
 const POLL_MS = 5000;
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
+/** The language the running generation was asked in */
+let runLang: ReplyLang | null = null;
 /** The current visit already read the saved text (a re-render must not read again) */
 let asked = false;
 /** Bumped on sign-out: an answer for the previous user is dropped */
@@ -40,6 +42,7 @@ function readLatest(): void {
   inflight = true;
   asked = true;
   const mine = epoch;
+  const before = JSON.stringify(latest);
   void fetchAssessLatest()
     .then((r) => {
       if (mine === epoch) latest = r;
@@ -49,7 +52,7 @@ function readLatest(): void {
     .finally(() => {
       inflight = false;
       if (mine !== epoch) return;
-      paint();
+      if (JSON.stringify(latest) !== before && S.route.name === 'home') renderSoon();
       // A run that goes on elsewhere (a reload, a second tab): read again until its text is saved
       if (latest?.running) {
         if (pollTimer) clearTimeout(pollTimer);
@@ -66,6 +69,12 @@ export function ensureAssess(): void {
   if (!asked && run.phase !== 'streaming' && aiStatus().state !== 'unavailable') readLatest();
 }
 
+/** The person is back on a Home that stayed open (state/dashboard.ts): the text and what is left today may be other ones by now */
+export function refreshAssess(): void {
+  if (run.phase !== 'streaming') asked = false;
+  ensureAssess();
+}
+
 /** Starts a generation that streams into the card; the old text stays until the new one is saved */
 export function generateAssess(): void {
   if (run.phase === 'streaming') return;
@@ -74,6 +83,7 @@ export function generateAssess(): void {
   ctrl = ac;
   chatId = null;
   run = STARTING;
+  runLang = replyLang(uiLang());
   paint();
   const finish = (next: AssessRun): void => {
     if (mine !== epoch || ctrl !== ac) return;
@@ -114,7 +124,7 @@ function onEnded(): void {
   const text = run.phase === 'done' ? run.text.trim() : '';
   if (text && latest) {
     const day = latest.today;
-    latest = { ...latest, remaining: afterRun(latest.remaining), assess: { text, day, createdAt: Math.floor(Date.now() / 1000), latestAt: null, records: null, answered: null, model: latest.assess?.model ?? null } };
+    latest = { ...latest, remaining: afterRun(latest.remaining), assess: { text, day, createdAt: Math.floor(Date.now() / 1000), latestAt: null, records: null, answered: null, model: latest.assess?.model ?? null, lang: runLang } };
   }
   paint();
   void fetchAssessLatest()

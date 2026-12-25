@@ -80,7 +80,8 @@ def switch_case(rc, lang, theme, size):
     try:
         goto(d, '#/ai-settings?tab=users')
         got, before = rows(), modes()
-        if None in got or {'#%s' % k for k in got} != set(before):
+        # ten users on a page: other checks of the same run may have added some
+        if None in got or not {'#%s' % k for k in got} <= set(before) or len(got) != min(10, len(before)):
             p.append('%d rows with the switch, %d users' % (len([k for k in got if k]), len(before)))
         for r in got.values():
             for bad, what in ((r.get('overlap'), 'overlap: %s' % ', '.join(r.get('overlap') or [])), (r.get('cut'), 'the label is cut'),

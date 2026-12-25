@@ -86,6 +86,25 @@ fn number_in(line: &str, style: usize) -> Option<u64> {
     }
 }
 
+/// The number a question starts with in any numbering style, in Japanese (`問1`) or in the first cell of a table row.
+pub(super) fn question_number(line: &str) -> Option<u64> {
+    let t = line.trim_start_matches(['#', '*', '【', '[', ' ']);
+    if let Some(n) = (0..STYLES).find_map(|style| number_in(t, style)) {
+        return Some(n);
+    }
+    let cell = t.split(" | ").next().filter(|c| c.len() < t.len());
+    let digits: String = match (t.strip_prefix('問').or_else(|| t.strip_prefix("问")), cell) {
+        (Some(rest), _) => rest
+            .trim_start()
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect(),
+        (None, Some(c)) => c.trim().to_string(),
+        _ => return None,
+    };
+    digits.parse().ok().filter(|n| *n < 1_000_000)
+}
+
 /// The text after the number prefix is not needed: a line "looks like a question" by its own text or by what follows.
 fn has_question_mark_or_blank(line: &str) -> bool {
     line.contains('?')
@@ -252,6 +271,26 @@ mod tests {
         for (k, f) in styles.iter().enumerate() {
             let c = count(&quiz(12, f.as_ref()));
             assert_eq!((c.numbered, c.question_like), (12, 12), "style {k}");
+        }
+    }
+
+    #[test]
+    fn question_numbers_of_every_style() {
+        for line in [
+            "12. Pick one",
+            "12、选一个",
+            "12) Pick",
+            "（12）选一个",
+            "Q12. Pick",
+            "第12题 选",
+            "**12. Pick**",
+            "問12 どれですか",
+            "12 | Pick one | x | y",
+        ] {
+            assert_eq!(question_number(line), Some(12), "{line}");
+        }
+        for line in ["Pick 12 pots", "12 pots are hot", "3.5 kg", "ID | Question"] {
+            assert_eq!(question_number(line), None, "{line}");
         }
     }
 

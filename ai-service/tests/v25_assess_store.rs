@@ -37,6 +37,7 @@ fn insert<'a>(
         source: None,
         lang: "en",
         sample: None,
+        answer_key: None,
         user_content: line,
         model: "demo-model",
         now: NOW,
@@ -343,7 +344,7 @@ fn the_table_is_added_to_an_older_file_on_open_without_a_version_change() {
             })
         })
         .expect("schema");
-    assert_eq!(version, "11");
+    assert_eq!(version, "12");
 }
 
 #[test]

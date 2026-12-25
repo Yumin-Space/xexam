@@ -51,6 +51,8 @@
 .lg-line.lv-error { background: var(--danger-soft); }
 .lg-gap { margin: 4px 0; padding-block: 3px; text-indent: 0; padding-left: 12px; font-family: inherit; font-size: 12.5px; font-style: italic; color: var(--ink2); border-block: 1px dashed var(--line); }
 .lg-empty { padding: 12px; color: var(--ink2); }
+.lg-earlier { display: block; margin: 6px auto; }
+.lg-earlier[hidden] { display: none; }
 .lg-day { display: none; }
 /* Jump to latest: icon + text at the box's bottom right */
 .lg-jump { position: absolute; right: 12px; bottom: 12px; z-index: 2; border: 1px solid var(--line); background: var(--card); color: var(--ink); box-shadow: var(--shadow-pop); }
@@ -74,7 +76,7 @@
   .lg-searchslot:not(:has(.lg-searchbox:not([hidden]))) { flex: 0 0 auto; }
 }
 
-/* ---------- Phones (LG-1, LG-4): no box, the page scrolls; entries as dot + icon, message, last target segment ---------- */
+/* ---------- Phones (LG-1, LG-4): no box, the page scrolls; entries as dot + icon, time and target, message ---------- */
 @media (max-width: 600px), (orientation: landscape) and (max-height: 500px) { /* PHONE */
   /* The toolbar stays in reach under the top bar (or at the top while that is hidden) */
   .lg-bar {
@@ -104,13 +106,15 @@
   .lv-error .lg-ic { color: var(--danger); }
   .lv-warn .lg-ic { color: var(--warn); }
   .lv-info .lg-ic { color: var(--print); }
-  /* The message first, two lines until the entry is opened; the last segment of the target muted at the end */
+  /* A small first line says when and where; the message has the full width, two lines until the entry is opened */
+  .lg-body { display: block; flex: 1 1 auto; min-width: 0; }
+  .lg-when { display: flex; gap: 8px; font-size: 11.5px; color: var(--ink3); }
+  .lg-when > :last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .lg-phone .lg-msg {
-    flex: 1 1 auto; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
     white-space: pre-wrap; overflow-wrap: anywhere;
   }
   .lg-phone.open .lg-msg { display: block; -webkit-line-clamp: unset; overflow: visible; }
-  .lg-tail { flex: none; max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink3); }
   /* Opened: the full time and target under the message */
   .lg-detail { display: flex; flex-direction: column; gap: 2px; padding: 0 4px 8px 30px; font: 12px/1.5 var(--mono); overflow-wrap: anywhere; }
   .lg-detail[hidden] { display: none; }
@@ -160,12 +164,14 @@
 }
 .act-body { margin-top: 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; container-type: inline-size; }
 .act-body > * { min-width: 0; }
+.act-info { display: none; }
 .act-note, .act-ipoff { margin: 0; color: var(--ink3); font-size: 13px; overflow-wrap: anywhere; }
 .act-empty { margin: 12px 0; color: var(--ink2); }
 .act-err { display: grid; gap: 8px; justify-items: start; }
 .act-pop { display: grid; gap: 8px; padding: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
 .act-pop-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
-.act-days { width: 6em; min-height: 38px; font-size: 16px; }
+.act-pophost > .act-pop { margin-top: 12px; }
+.act-days { width: 6em; min-height: 44px; padding: 6px 10px; font-size: 16px; }
 /* The table: rem, not em (the head has a smaller font than the rows, and em widths would differ, so the columns would not
    line up). The object column never gets narrower than 8rem; when the log area itself is too narrow for that (a narrow
    window, a side panel), the container query below turns every entry into a card like on phones. */
@@ -193,29 +199,37 @@
 .act-detail dd { margin: 0; overflow-wrap: anywhere; }
 .act-more { justify-self: center; }
 /* NARROW LOG AREA (under 900px of its own width, also on wide windows): one card per entry, like on phones. The phone media
-   query below stays for browsers without container queries (Safari 15). v3.5: a long user name gives way first, so the
-   action beside it is not broken inside a word. */
+   query below stays for browsers without container queries (Safari 15). Time and
+   result are one line, name and action the next (the ::before is the line break), so a wide result never narrows the name; an
+   action that does not fit beside a long name goes below it and is never broken inside a word. */
 @container (max-width: 899px) {
   .act-head { display: none; }
-  .act-main { grid-template-columns: minmax(0, auto) minmax(min-content, 1fr) auto; grid-template-areas: "time time res" "user act act" "obj obj obj" "dev dev dev"; padding: 10px 8px; }
-  .act-time { grid-area: time; font-size: 13px; }
-  .act-res { grid-area: res; justify-self: end; text-align: right; }
-  .act-user { grid-area: user; }
-  .act-act { grid-area: act; word-break: keep-all; overflow-wrap: break-word; }
-  .act-obj { grid-area: obj; color: var(--ink2); }
-  .act-dev { grid-area: dev; color: var(--ink3); font-size: 13px; min-width: 0; overflow-wrap: anywhere; }
+  .act-main { display: flex; flex-wrap: wrap; padding: 10px 8px; }
+  .act-main::before { content: ""; order: 2; flex: 0 0 100%; margin-top: -4px; }
+  .act-time { order: 1; font-size: 13px; }
+  .act-res { order: 1; flex: 1 1 0; min-width: 6em; text-align: right; }
+  .act-user { order: 3; }
+  .act-act { order: 3; word-break: keep-all; overflow-wrap: break-word; }
+  .act-obj { order: 4; flex: 0 0 100%; color: var(--ink2); }
+  .act-obj:empty { display: none; }
+  .act-dev { order: 5; flex: 0 0 100%; color: var(--ink3); font-size: 13px; }
 }
 @media (max-width: 600px), (orientation: landscape) and (max-height: 500px) { /* PHONE: one card per entry */
   .act-head { display: none; }
-  .act-main { grid-template-columns: minmax(0, auto) minmax(min-content, 1fr) auto; grid-template-areas: "time time res" "user act act" "obj obj obj" "dev dev dev"; padding: 10px 8px; }
-  .act-time { grid-area: time; font-size: 13px; }
-  .act-res { grid-area: res; justify-self: end; text-align: right; }
-  .act-user { grid-area: user; }
-  .act-act { grid-area: act; word-break: keep-all; overflow-wrap: break-word; }
-  .act-obj { grid-area: obj; color: var(--ink2); }
+  .act-main { display: flex; flex-wrap: wrap; padding: 10px 8px; }
+  .act-main::before { content: ""; order: 2; flex: 0 0 100%; margin-top: -4px; }
+  .act-time { order: 1; font-size: 13px; }
+  .act-res { order: 1; flex: 1 1 0; min-width: 6em; text-align: right; }
+  .act-user { order: 3; }
+  .act-act { order: 3; word-break: keep-all; overflow-wrap: break-word; }
+  .act-obj { order: 4; flex: 0 0 100%; color: var(--ink2); }
+  .act-obj:empty { display: none; }
   /* v1.4: the address column (IP · place · device) sits under the action on the full row width and may wrap */
-  .act-dev { grid-area: dev; color: var(--ink3); font-size: 13px; min-width: 0; overflow-wrap: anywhere; }
-  .act-sel { flex: 1 1 40%; }
+  .act-dev { order: 5; flex: 0 0 100%; color: var(--ink3); font-size: 13px; }
+  /* The two filters share one row; the explanation of the log is the (i) tip of the tool row */
+  .act-sel { flex: 1 1 calc(50% - 6px); min-width: 0; text-overflow: ellipsis; }
+  .act-note { display: none; }
+  .act-info { display: inline-flex; }
   .act-seg button { min-width: 44px; }
 }
 

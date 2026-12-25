@@ -130,6 +130,48 @@ async fn suspended_ids_are_sorted_and_admins_are_never_listed() {
     assert_eq!(t.backend.last_heartbeat()["suspended"], json!([12, 40]));
 }
 
+/// The main backend keeps the last report in memory only: after its restart it must get a new one soon, not after the
+/// regular 25 s.
+#[tokio::test]
+async fn a_lost_backend_gets_a_new_report_soon_and_an_error_status_does_not_ask_for_one() {
+    let t = start().await;
+    let task = tokio::spawn(xexam_ai_service::retention::heartbeat_loop(
+        t.app.clone(),
+        t.app.0.shutdown.clone(),
+    ));
+    let calls = || t.backend_calls("/internal/ai/heartbeat");
+    // the report of the loop's start
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let n = calls();
+    let ask = || async {
+        t.app
+            .0
+            .link
+            .data_call("/internal/ai/question", json!({}))
+            .await
+    };
+    // an error status: the link counts as failed, but the backend is there
+    t.backend.set_mode(Mode::Status500);
+    assert!(ask().await.is_err());
+    assert!(!t.app.0.link.is_connected());
+    t.backend.set_mode(Mode::Normal);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(calls(), n);
+    assert!(t.app.0.heartbeat_now().await);
+    let accepted = count(&t);
+    // no answer at all, as during a restart: a report at once, tried again until it is accepted
+    t.backend.set_mode(Mode::Hang);
+    assert!(ask().await.is_err());
+    t.backend.set_mode(Mode::Normal);
+    let until = Instant::now() + Duration::from_secs(5);
+    while count(&t) == accepted {
+        assert!(Instant::now() < until, "no new report");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(t.app.0.link.is_connected());
+    task.abort();
+}
+
 #[tokio::test]
 async fn one_report_at_a_time_and_the_newest_state_last() {
     let t = start().await;

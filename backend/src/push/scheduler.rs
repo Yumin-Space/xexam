@@ -124,12 +124,13 @@ pub fn tick_once(st: &AppState, now: i64, housekeeping: bool) {
     }
     if housekeeping {
         match store.push_housekeeping(now) {
-            Ok(h) if h.expired + h.deleted + h.subscriptions + h.saved > 0 => tracing::info!(
-                "push: housekeeping expired {}, deleted {} row(s), {} subscription(s), {} saved session(s)",
+            Ok(h) if h.expired + h.deleted + h.subscriptions + h.saved + h.closed > 0 => tracing::info!(
+                "push: housekeeping expired {}, deleted {} row(s), {} subscription(s), {} saved session(s), {} marked as finished",
                 h.expired,
                 h.deleted,
                 h.subscriptions,
-                h.saved
+                h.saved,
+                h.closed
             ),
             Ok(_) => {}
             Err(e) => tracing::warn!("push: housekeeping failed: {e}"),

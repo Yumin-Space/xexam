@@ -47,10 +47,12 @@ export function noteText(note: Note, deps: StudyUiDeps, sessionChatId: number | 
       return t('aiplus.failed.prev', { reason: stripFinalStop(note.reason === 'stopped' ? t('ai.status.stopped') : deps.errorText({ status: 0, code: note.code })) });
     case 'otherLang':
       return t('aiplus.otherLang', { lang: deps.langName(note.lang) });
+    case 'keyChanged':
+      return t('aiplus.keyChanged');
   }
 }
 
-/** Notes that are problems (announced at once, role=alert); the language and busy notes are quiet */
+/** Notes that are problems (announced at once, role=alert); the language, answer-key and busy notes are quiet */
 export const noteIsAlert = (note: Note | null): boolean =>
   note != null && (note.kind === 'error' || note.kind === 'withheld' || note.kind === 'withheldPrev' || note.kind === 'failedPrev');
 
@@ -66,7 +68,7 @@ export function stateText(v: EntryView): string {
   }
 }
 
-/** The note for an answer cut at the length limit; administrators also learn where to raise it */
+/** The note for an answer that was cut off; administrators also learn which limit to raise */
 export function truncatedText(): string {
   return isAdmin() ? `${t('aiplus.truncated')} ${t('aiplus.truncatedAdmin')}` : t('aiplus.truncated');
 }

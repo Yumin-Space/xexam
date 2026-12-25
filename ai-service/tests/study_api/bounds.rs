@@ -51,15 +51,22 @@ async fn busy_names_the_running_answer_and_never_stops_it() {
 }
 
 #[tokio::test]
-async fn busy_while_a_memory_suggestion_holds_the_place_says_null() {
+async fn busy_before_the_answer_has_a_name_says_null_and_a_suggestion_is_no_reason() {
     let e = env().await;
-    // the place is taken by another kind of call: no answer to name
-    let place =
+    let reserve = |kind| {
         e.t.app
             .0
             .registry
-            .reserve(e.user.id, xexam_ai_service::chat::Kind::Suggest, None, 1)
-            .expect("reserve");
+            .reserve(e.user.id, kind, None, 1)
+            .expect("reserve")
+    };
+    // a memory suggestion has a place of its own
+    let suggestion = reserve(xexam_ai_service::chat::Kind::Suggest);
+    let ev = ask(&e.t, &e.user, hint_body(K1, "q1", 1)).await;
+    assert_eq!(terminal_name(&ev), "done");
+    drop(suggestion);
+    // the place of an answer whose rows are not written yet: no answer to name
+    let place = reserve(xexam_ai_service::chat::Kind::Chat);
     let (st, v) = refused(&e.t, &e.user, STUDY_ASK, hint_body(K1, "q1", 1)).await;
     assert_eq!((st, &v["code"]), (409, &json!("ai.busy")));
     assert_eq!(v["running"], Value::Null);
@@ -142,6 +149,7 @@ async fn two_concurrent_first_asks_of_one_session_make_one_chat() {
         .expect("error");
     assert_eq!((st, &v["code"]), (409, &json!("ai.busy")));
     let mut good = ok.into_iter().next().expect("stream").expect("ok");
+    stub_waiting(&e.t).await;
     e.t.stub.release();
     assert_eq!(terminal_name(&good.all().await), "done");
     settle(&e.t).await;

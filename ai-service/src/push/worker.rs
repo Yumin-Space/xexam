@@ -29,9 +29,18 @@ const QUICK_EMPTY: Duration = Duration::from_millis(200);
 const QUICK_EMPTY_PAUSE: Duration = Duration::from_secs(1);
 /// How often the summary line is written (when there was anything to report).
 const SUMMARY_EVERY: Duration = Duration::from_secs(60);
-/// The first wait after a 429 without `Retry-After`, in seconds; it doubles per host up to [`MAX_WAIT`].
+/// The first wait after a 429 without `Retry-After` or after no answer at all, in seconds; it doubles per host up to
+/// [`MAX_WAIT`] (no answer: [`MAX_DOWN_WAIT`], so messages go out soon after the network is back).
 const FIRST_WAIT: u32 = 60;
 const MAX_WAIT: u32 = 3600;
+const MAX_DOWN_WAIT: u32 = 900;
+/// Pauses before the results of a batch are posted again when the backend did not take them. All tries end well inside
+/// the lease of the jobs (120 s); without them the backend would hand the delivered messages out a second time.
+const RESULT_PAUSES: [Duration; 3] = [
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+    Duration::from_secs(10),
+];
 
 /// Starts the courier. It ends when `stop` turns `true` (or its sender is gone).
 pub fn spawn(app: AppState, stop: watch::Receiver<bool>) -> JoinHandle<()> {
@@ -69,7 +78,7 @@ impl Stats {
 /// What the courier remembers between batches (memory only).
 pub struct Courier {
     client: reqwest::Client,
-    /// Per host: the wait of the last 429 that came without `Retry-After` (it doubles while that goes on)
+    /// Per host: the wait after the last 429 without `Retry-After` or missing answer (it doubles while that goes on)
     escalation: Mutex<HashMap<String, u32>>,
     stats: Mutex<Stats>,
 }
@@ -88,12 +97,12 @@ impl Courier {
         std::mem::take(&mut *self.stats.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
-    /// The wait for a 429 that carries no `Retry-After`: 60 s, doubling per host while it keeps happening.
-    fn next_wait(&self, host: &str) -> u32 {
+    /// The next wait of a host that names none itself: 60 s, doubling while it keeps happening, at most `max`.
+    fn next_wait(&self, host: &str, max: u32) -> u32 {
         let mut m = self.escalation.lock().unwrap_or_else(|e| e.into_inner());
         let next = m
             .get(host)
-            .map_or(FIRST_WAIT, |w| w.saturating_mul(2).min(MAX_WAIT));
+            .map_or(FIRST_WAIT, |w| w.saturating_mul(2).min(max));
         m.insert(host.to_string(), next);
         next
     }
@@ -114,6 +123,40 @@ async fn nap(stop: &mut watch::Receiver<bool>, d: Duration) -> bool {
     tokio::select! {
         _ = tokio::time::sleep(d) => !*stop.borrow(),
         _ = stop.changed() => false,
+    }
+}
+
+/// The hosts whose remaining jobs of this batch wait, with the wait in seconds.
+type Held = Mutex<HashMap<String, u32>>;
+
+/// Holds the rest of a host's jobs and returns the wait. Two requests to a host run together and fail together: the
+/// second one uses the wait of the first instead of doubling it.
+fn hold(courier: &Courier, held: &Held, host: &str, max: u32) -> u32 {
+    let mut h = held.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(secs) = h.get(host) {
+        return *secs;
+    }
+    let secs = courier.next_wait(host, max);
+    h.insert(host.to_string(), secs);
+    secs
+}
+
+/// Posts the results of a batch, again after a short pause while the backend does not take them (it ignores results it
+/// already has). Given up on a stop, on a backend without the route and after the last pause: the leases then run out
+/// and the backend hands the jobs out again.
+async fn post_results(app: &AppState, stop: &mut watch::Receiver<bool>, results: &[PushResult]) {
+    let mut pauses = RESULT_PAUSES.iter();
+    loop {
+        match app.0.link.push_result(results).await {
+            Ok(()) | Err(LinkError::Rejected) => return,
+            Err(_) => {}
+        }
+        let Some(pause) = pauses.next() else {
+            return;
+        };
+        if !nap(stop, *pause).await {
+            return;
+        }
     }
 }
 
@@ -169,9 +212,8 @@ async fn run(app: AppState, mut stop: watch::Receiver<bool>) {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
                 let results = serve_batch(&courier, jobs, target).await;
-                // A result post that fails is dropped: the leases run out and the backend hands the jobs out again
                 if !results.is_empty() {
-                    let _ = app.0.link.push_result(&results).await;
+                    post_results(&app, &mut stop, &results).await;
                 }
                 None
             }
@@ -201,8 +243,8 @@ pub async fn serve_batch(
                 .or_insert_with(|| Arc::new(Semaphore::new(PER_HOST)));
         }
     }
-    // Hosts that answered 429 in this batch: the rest of their jobs wait
-    let held: Mutex<HashMap<String, u32>> = Mutex::new(HashMap::new());
+    // Hosts that answered 429 or not at all in this batch: the rest of their jobs wait
+    let held: Held = Mutex::new(HashMap::new());
     let results = futures_util::future::join_all(jobs.iter().map(|job| {
         let global = global.clone();
         let host_sem = allow::allowed_host(&job.endpoint)
@@ -237,14 +279,22 @@ pub async fn serve_batch(
                     let secs = match d.retry_after {
                         Some(s) => {
                             courier.calm(&host);
+                            held.lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(host.clone(), s);
                             s
                         }
-                        None => courier.next_wait(&host),
+                        None => hold(courier, held, &host, MAX_WAIT),
                     };
                     d.retry_after = Some(secs);
-                    held.lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .insert(host.clone(), secs);
+                }
+                // No connection: nothing was sent, this job waits with the others
+                PushOutcome::Deferred => {
+                    d.retry_after = Some(hold(courier, held, &host, MAX_DOWN_WAIT));
+                }
+                // Connected but no answer: the try counts (the message may have arrived), the others wait
+                PushOutcome::Retry if d.status == Some(0) => {
+                    hold(courier, held, &host, MAX_DOWN_WAIT);
                 }
                 _ => {}
             }
@@ -303,14 +353,29 @@ mod tests {
     #[test]
     fn a_429_without_retry_after_doubles_per_host() {
         let c = Courier::new().expect("client");
-        assert_eq!(c.next_wait("a.example"), 60);
-        assert_eq!(c.next_wait("a.example"), 120);
-        assert_eq!(c.next_wait("b.example"), 60);
+        let next = |host: &str| c.next_wait(host, MAX_WAIT);
+        assert_eq!(next("a.example"), 60);
+        assert_eq!(next("a.example"), 120);
+        assert_eq!(next("b.example"), 60);
         for _ in 0..10 {
-            c.next_wait("a.example");
+            next("a.example");
         }
-        assert_eq!(c.next_wait("a.example"), 3600);
+        assert_eq!(next("a.example"), 3600);
+        // a host that is down is asked again after 15 minutes at the latest
+        assert_eq!(c.next_wait("a.example", MAX_DOWN_WAIT), 900);
         c.calm("a.example");
-        assert_eq!(c.next_wait("a.example"), 60);
+        assert_eq!(next("a.example"), 60);
+    }
+
+    #[test]
+    fn a_host_is_held_once_per_batch() {
+        let c = Courier::new().expect("client");
+        let held: Held = Mutex::new(HashMap::new());
+        // two requests of one batch fail together: one wait, not two doublings
+        assert_eq!(hold(&c, &held, "a.example", MAX_DOWN_WAIT), 60);
+        assert_eq!(hold(&c, &held, "a.example", MAX_DOWN_WAIT), 60);
+        // the next batch waits longer
+        let held: Held = Mutex::new(HashMap::new());
+        assert_eq!(hold(&c, &held, "a.example", MAX_DOWN_WAIT), 120);
     }
 }

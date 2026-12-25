@@ -12,9 +12,9 @@
 //   · reanchorAiPanel()      from main.ts right after every redraw: moves the panel into the new dock, follows a question change;
 //   · closeAiPanel(), clearAiPanelData(), forgetStudyChats()
 import { t } from '../i18n/index.ts';
-import { entryView, emptyEntry, CALL_LIMIT, type EntryView } from '../domain/ai-study.ts';
+import { entryView, emptyEntry, CALL_LIMIT, type AnswerKey, type EntryView } from '../domain/ai-study.ts';
 import { createRunner, type Runner, type RunSpec } from '../domain/ai-run.ts';
-import { freshSpec, isSharedSpec } from '../domain/ai-spec.ts';
+import { askSpecFor } from '../domain/ai-spec.ts';
 import { busyView, chatNameOf, popTitleKey, replyLang, type RunningInfo, type StudyKind, type StudySource } from '../domain/ai-plus.ts';
 import {
   capNote, cardAnchorPlan, chevronPlan, createAlertGate, focusAfterPress, followsText, footerSlots, headVisible, isNotAsked, pairOf, pressPlan,
@@ -49,6 +49,8 @@ export interface PanelOpenArgs {
   cacheKey: string;
   /** studySpec(...) of domain/ai-spec.ts */
   spec: RunSpec;
+  /** The question's answer key now (an analysis written for another one gets a note); null = not known, or a hint */
+  answerKey: () => AnswerKey | null;
   /** `${mode}|${sessionKey}|`: entries with this key prefix belong to the session (to know the session's chat id) */
   sessionPrefix: string;
   /** The button sits in the bottom action bar */
@@ -109,7 +111,7 @@ const stopFollow = (): void => {
 
 const nowSec = (): number => Math.floor(Date.now() / 1000);
 const viewFor = (a: PanelOpenArgs | null): EntryView =>
-  entryView((a && runner?.entry(a.cacheKey)) || emptyEntry(), replyLang(deps ? deps.uiLang() : 'en'), nowSec());
+  entryView((a && runner?.entry(a.cacheKey)) || emptyEntry(), replyLang(deps ? deps.uiLang() : 'en'), nowSec(), a?.answerKey() ?? null);
 const viewOf = (): EntryView => viewFor(cur);
 const sessionChat = (): number | null => (cur && runner ? runner.chatIdWhere(cur.sessionPrefix) : null);
 const stateNow = (): PanelState => ({ pair: cur ? pairOf(cur) : null, dock: cur ? cur.dock : mountedKey, collapsed });
@@ -153,18 +155,22 @@ export function installAiPanel(d: StudyUiDeps): void {
   // The reader takes over the scrolling: the press scroll stops following the panel
   for (const ev of ['touchstart', 'wheel', 'keydown']) window.addEventListener(ev, stopFollow, { capture: true, passive: true });
   window.addEventListener('hashchange', () => closeAiPanel(false));
+  // Back from another tab, app or device, or online again: the answer may have been written meanwhile (never an ask)
+  const check = (): void => { if (cur && !collapsed && !document.hidden) void runner?.peek(cur.cacheKey, cur.spec); };
+  document.addEventListener('visibilitychange', check);
+  window.addEventListener('online', check);
   onClearUserData(clearAiPanelData);
 }
 
 /**
  * A button was pressed (AI 提示, AI 解析, a card's AI 解析). The plan (domain/ai-panel.ts pressPlan): another answer → switch,
- * expand, show it; the answer already shown → ask only when its entry is empty, else just expand and bring the panel into view.
+ * expand, show it; the answer already shown → ask only when its entry is empty or failed, else expand and bring it into view.
  */
 export function openAiPanel(args: PanelOpenArgs): void {
   if (!deps || !runner) return;
   const e = runner.entry(args.cacheKey);
   const notAsked = isNotAsked(e ? viewFor(args) : null);
-  const plan = pressPlan(stateNow(), { pair: pairOf(args), dock: args.dock }, notAsked, e?.loading === true);
+  const plan = pressPlan(stateNow(), { pair: pairOf(args), dock: args.dock }, { notAsked, loading: e?.loading === true, failed: e?.failure != null && !e.requesting });
   const stubFocus = focusInStub();
   cur = args;
   collapsed = !plan.expand;
@@ -174,7 +180,7 @@ export function openAiPanel(args: PanelOpenArgs): void {
   markOpeners();
   if (plan.switchTo) deps.refreshAi(false);
   if (plan.action === 'open') void runner.open(args.cacheKey, args.spec);
-  else if (plan.action === 'ask') void runner.regenerate(args.cacheKey, args.spec);
+  else void runner.peek(args.cacheKey, args.spec);
   paint();
   if (plan.scroll) afterPress(args.byKeyboard, stubFocus);
 }
@@ -222,7 +228,7 @@ export function reanchorAiPanel(): void {
       const next = opener?.__aipArgs?.() ?? null;
       const plan = questionChangePlan(
         { pair: pairOf(cur), kind: cur.kind },
-        opener ? { pair: next ? pairOf(next) : opener.getAttribute('data-aip-pair') ?? '', kind: next?.kind ?? cur.kind } : null,
+        opener ? { pair: next ? pairOf(next) : opener.getAttribute('data-aip-pair') ?? '', kind: next?.kind ?? cur.kind, usable: next != null } : null,
       );
       if (plan.change === 'forget') {
         cur = null;
@@ -311,6 +317,7 @@ function refreshStubs(key: string): void {
 
 const viewForKey = (key: string): EntryView | null => {
   const e = runner?.entry(key);
+  // A collapsed bar shows only the state, not the note: it needs no answer key
   return e && deps ? entryView(e, replyLang(deps.uiLang()), nowSec()) : null;
 };
 
@@ -558,31 +565,33 @@ function paint(): void {
 function paintNote(v: EntryView | null): void {
   if (!ui.note || !ui.noteRow || !deps) return;
   let text = '';
-  let cap = false;
+  // The callout look: the call caps, and an analysis that explains an older answer key (its text is wrong now)
+  let ico: MiniIcon | null = null;
   let alertish = false;
   if (v) {
     const cn = capNote({ block: callBlock(), expanded: !collapsed, view: v });
     if (cn.show) {
-      cap = true;
+      ico = 'clock';
       alertish = cn.alert;
       text = cn.source === 'refused' && v.note ? noteText(v.note, deps, sessionChat()) : capText();
     } else if (v.note) {
       text = noteText(v.note, deps, sessionChat());
       alertish = noteIsAlert(v.note);
+      if (v.note.kind === 'keyChanged') ico = 'warn';
     } else if (v.truncated) {
       text = truncatedText();
-    } else if (cur && isSharedSpec(cur.spec) && (v.phase === 'done' || v.phase === 'streaming') && v.text.trim() !== '') {
+    } else if (cur && v.shared && (v.phase === 'done' || v.phase === 'streaming') && v.text.trim() !== '') {
       // v1.3: the answer came from the shared store (a muted line, no dialog)
       text = t(cur.kind === 'hint' ? 'ai.panel.shared.hint' : 'ai.panel.shared.explain');
     }
   }
-  const sig = `${cap ? 'cap' : 'note'}|${text}`;
+  const sig = `${ico ?? 'note'}|${text}`;
   if (sig !== lastNoteSig) {
     lastNoteSig = sig;
     // An alert is announced once, when it appears; a callout that only stands there while blocked stays quiet
     const again = text !== '' && alertish ? alertGate.take(sig) : (alertGate.take(null), false);
-    ui.note.className = cap ? 'aip-note callout warn' : 'aip-note';
-    ui.note.replaceChildren(...(cap ? [miniIcon('clock', 'aip-note-ico'), h('span', null, text)] : [text]));
+    ui.note.className = ico ? 'aip-note callout warn' : 'aip-note';
+    ui.note.replaceChildren(...(ico ? [miniIcon(ico, 'aip-note-ico'), h('span', null, text)] : [text]));
     if (again) ui.note.setAttribute('role', 'alert');
     else ui.note.removeAttribute('role');
   }
@@ -612,7 +621,7 @@ function paintBody(v: EntryView | null): void {
   } else if (v.text.trim() === '' && busy) {
     // Asked, nothing written yet (a reasoning model may think for a while): say so in the panel, not only in the head
     const line = stateText(v);
-    set(`pending|${line}`, h('p', { class: 'aip-panel-empty aip-panel-pending' }, miniIcon('refresh', 'aip-ami'), line));
+    set(`pending|${line}`, h('p', { class: 'aip-pending' }, miniIcon('refresh', 'aip-ami'), line));
   } else if (v.text !== lastText || bodyKey !== 'text') {
     bodyKey = 'text';
     lastText = v.text;
@@ -623,7 +632,7 @@ function paintBody(v: EntryView | null): void {
   }
   // Waiting for a new answer (Regenerate, or a reasoning model still thinking) while the old one is on screen: dim the old
   // text and say so at the top, so the press visibly does something
-  const waiting = !notAsked && v.text.trim() !== '' && (v.phase === 'requesting' || (v.phase === 'streaming' && v.thinking === true));
+  const waiting = v.waiting === true;
   body.classList.toggle('aip-wait', waiting);
   if (waiting) body.setAttribute('data-wait', t('aiplus.panel.regenerating'));
   else body.removeAttribute('data-wait');
@@ -679,8 +688,11 @@ function runRegenerate(): void {
   const a = cur;
   if (!a || !runner || !regenerateAllowed(runner.entry(a.cacheKey))) return;
   if (ui.body) ui.body.scrollTop = 0;
-  void runner.regenerate(a.cacheKey, freshSpec(a.spec));
+  void runner.regenerate(a.cacheKey, askSpec(a));
 }
+
+/** The request behind Regenerate and "stop it and write this one": see askSpecFor */
+const askSpec = (a: PanelOpenArgs): RunSpec => askSpecFor(runner?.entry(a.cacheKey), a.spec, replyLang(deps ? deps.uiLang() : 'en'), a.answerKey());
 
 /**
  * The footer, fixed slots (spec 2.5): Copy · Regenerate / 正在回答… · Stop, then the muted "saved in AI Chat" text at the right end (a tip names the chat; no navigation). All are always
@@ -769,7 +781,7 @@ function paintNoteActs(v: EntryView | null): void {
     if (running) {
       btns.push(h('button', {
         class: 'btn aip-note-btn', type: 'button',
-        onclick: () => { const a = cur; if (a) void r.stopAndAsk(a.cacheKey, a.spec, running.chatId); },
+        onclick: () => { const a = cur; if (a) void r.stopAndAsk(a.cacheKey, askSpec(a), running.chatId); },
       }, t('aiplus.busy.stopAndAsk')));
       if (other) btns.push(h('button', { class: 'btn quiet aip-note-btn', type: 'button', onclick: () => openAiPanel({ ...other, byKeyboard: false }) }, t('aiplus.busy.show')));
     }

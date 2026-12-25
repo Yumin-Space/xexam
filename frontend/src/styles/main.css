@@ -368,7 +368,7 @@ input, select, textarea { font: inherit; color: var(--ink); }
 .dim { color: var(--ink3); }
 .pre { white-space: pre-line; overflow-wrap: anywhere; }
 /* User content wraps wherever it must (SH-1): no page scrolls sideways, whatever a question, bank name or username holds */
-.paper, .panel, .callout, .opt, .chip, .props dd, .hist .meta, .explain, .mnemo { overflow-wrap: anywhere; }
+.paper, .panel, .callout, .opt, .chip, .props dd, .explain, .mnemo { overflow-wrap: anywhere; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 
 /* ---------- Form fields ----------
@@ -384,8 +384,35 @@ input, select, textarea { font: inherit; color: var(--ink); }
   outline: 2px solid transparent; outline-offset: 1px;
   border-color: var(--print); box-shadow: 0 0 0 1px var(--print), 0 0 0 4px var(--print-ring);
 }
-:where(input[type="checkbox"], input[type="radio"]) { accent-color: var(--print); }
+:where(input[type="radio"]) { accent-color: var(--print); }
 :where(input[type="checkbox"]) { width: var(--check-size); height: var(--check-size); flex: none; }
+/* Tick boxes are drawn here, not by the browser: its dash on a white accent cannot be seen, and its empty box in the dark theme
+   is a grey square that looks switched off. --ck is the fill of a ticked or partly ticked box, --ck-ink its mark */
+:root {
+  --ck-tick: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.2 6.4 4.9 9 9.8 3.2'/%3E%3C/svg%3E");
+  --ck-dash: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='M2.6 6h6.8'/%3E%3C/svg%3E");
+}
+input[type="checkbox"] {
+  --ck: var(--print); --ck-ink: var(--on-solid);
+  -webkit-appearance: none; appearance: none; display: inline-grid; place-content: center; padding: 0;
+  border: 1.5px solid var(--field-line); border-radius: 5px; background-color: var(--card); cursor: pointer;
+  transition: background-color .12s ease, border-color .12s ease;
+}
+input[type="checkbox"]::before {
+  content: ""; width: 12px; height: 12px; background: var(--ck-ink); transform: scale(0); transition: transform .12s ease-out;
+  -webkit-mask: var(--ck-tick) center / contain no-repeat; mask: var(--ck-tick) center / contain no-repeat;
+}
+input[type="checkbox"]:is(:checked, :indeterminate) { background-color: var(--ck); border-color: var(--ck); }
+input[type="checkbox"]:is(:checked, :indeterminate)::before { transform: none; }
+input[type="checkbox"]:indeterminate::before { -webkit-mask-image: var(--ck-dash); mask-image: var(--ck-dash); }
+/* Locked: grey, whatever the colour of its place */
+input[type="checkbox"]:disabled { opacity: .5; cursor: not-allowed; }
+input[type="checkbox"]:disabled:is(:checked, :indeterminate) { --ck: var(--ink3); }
+@media (forced-colors: active) {
+  input[type="checkbox"] { -webkit-appearance: auto; appearance: auto; }
+  input[type="checkbox"]::before { content: none; }
+}
+@media (prefers-reduced-motion: reduce) { input[type="checkbox"], input[type="checkbox"]::before { transition: none; } }
 
 /* The quiz page (no shell) */
 .wrap {
@@ -395,6 +422,12 @@ input, select, textarea { font: inherit; color: var(--ink); }
 /* Loading / fatal error / shut down */
 .solo { max-width: 600px; margin: 0 auto; padding: max(12vh, env(safe-area-inset-top)) 20px 40px; }
 .solo-brand { margin-bottom: 24px; }
+/* index.html, while the script loads: a thin moving bar, only when it takes a moment */
+.boot-bar { position: relative; width: 160px; max-width: 60%; height: 3px; overflow: hidden; border-radius: 2px; background: var(--hover-strong); opacity: 0; animation: boot-in .3s ease .4s forwards; }
+.boot-bar::before { content: ""; position: absolute; inset: 0; width: 40%; border-radius: 2px; background: var(--print); animation: boot-run 1.4s ease-in-out infinite; }
+@keyframes boot-in { to { opacity: 1; } }
+@keyframes boot-run { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+@media (prefers-reduced-motion: reduce) { .boot-bar::before { animation: none; } }
 .solo .err h2 { font-size: 17px; margin-bottom: 6px; }
 .solo .err p + p { margin-top: 8px; }
 .solo .err .acts { margin-top: 16px; }
@@ -554,6 +587,8 @@ html[data-hand] .brand-name { font-family: 'Xexam Hand', var(--en); font-weight:
 }
 .btn:disabled { opacity: .45; cursor: not-allowed; box-shadow: none; }
 .btn[aria-disabled="true"] { cursor: not-allowed; }
+/* Working on it: dimmed like a disabled button, but it keeps the focus */
+.btn[aria-disabled="true"][aria-busy="true"]:not(.is-saving) { opacity: .6; cursor: progress; }
 /* A disabled primary button is a neutral key, not a faded blue one (SH-8): --ink3 on --fill is 5.6:1 light / 5.0:1 dark,
    where the old 45 % opacity gave 2.1:1 in the dark theme. aria-disabled gets the same look (it only keeps the focus). */
 .btn.primary:disabled, .btn.primary[aria-disabled="true"] {
@@ -565,7 +600,6 @@ html[data-hand] .brand-name { font-family: 'Xexam Hand', var(--en); font-weight:
 .btn.big { min-height: 44px; padding: 8px 24px; border-radius: 8px; font-size: 16px; }
 
 /* ---------- Brand ---------- */
-.top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; margin-bottom: 24px; }
 .brand { display: flex; align-items: center; gap: 10px; }
 /* The app icon (v0.8, /icon.svg): a navy rounded square; in the dark themes a thin ring keeps it apart from the dark sheet */
 .logo { display: block; flex: none; width: 28px; height: 28px; border-radius: 8px; }
@@ -581,8 +615,8 @@ html[data-hand] .brand-name { font-family: 'Xexam Hand', var(--en); font-weight:
 .ai-badge {
   display: inline-flex; align-items: center; vertical-align: middle; flex: none; padding: 2px 15px 2px 11px;
   border-radius: 4px; transform: skewX(-12deg); color: var(--ai-ink);
-  background: linear-gradient(100deg, var(--ai-1) 0%, var(--ai-2) 48%, var(--ai-3) 100%);
-  background-size: 200% 100%; box-shadow: 0 0 0 1px var(--ai-glow), 0 0 10px var(--ai-glow);
+  position: relative; isolation: isolate; overflow: hidden; overflow: clip;
+  box-shadow: 0 0 0 1px var(--ai-glow), 0 0 10px var(--ai-glow);
   /* Its own Latin family (the inherited Chinese / Japanese UI fonts draw Latin letters narrower). Bold, not Black: at this
      size the Black weight and a blurred outline fill the counter of the "A". */
   font-family: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
@@ -590,6 +624,12 @@ html[data-hand] .brand-name { font-family: 'Xexam Hand', var(--en); font-weight:
   letter-spacing: .03em; white-space: nowrap;
   /* White letters on orange: a crisp dark-orange shadow (no blur, so the letter holes stay open) keeps them readable. */
   text-shadow: 0 1px 0 rgba(110, 32, 0, .7), 1px 0 0 rgba(110, 32, 0, .35);
+}
+/* The gradient is a layer of its own, twice as wide as the badge, that slides behind the letters: only `transform` moves, so the
+   browser never paints it again (a moving background-position repainted the page 60 times a second) */
+.ai-badge:not(.off)::before {
+  content: ""; position: absolute; inset: 0; z-index: -1; width: 200%;
+  background: linear-gradient(100deg, var(--ai-1) 0%, var(--ai-2) 48%, var(--ai-3) 100%);
   animation: ai-shine 3.2s ease-in-out infinite;
 }
 /* v1.1 (GB-6): the AI+题集 marker is the same badge with the word after the hung "+": only the right padding changes */
@@ -603,15 +643,15 @@ html[data-hand] .brand-name { font-family: 'Xexam Hand', var(--en); font-weight:
 .ai-badge-plus { position: absolute; left: 100%; top: -.04em; margin-left: .12em; font-size: .9em; }
 .ai-badge.off {
   background: var(--ai-off-bg); color: var(--ai-off-ink); box-shadow: 0 0 0 1px var(--ai-off-ring);
-  text-shadow: none; animation: none;
+  text-shadow: none;
 }
 .ai-badge:focus-visible { outline: 2px solid var(--print); outline-offset: 3px; }
-@keyframes ai-shine { 0%, 100% { background-position: 0% 0; } 50% { background-position: 100% 0; } }
-@media (prefers-reduced-motion: reduce) { .ai-badge { animation: none; } }
+@keyframes ai-shine { 0%, 100% { transform: none; } 50% { transform: translateX(-50%); } }
+@media (prefers-reduced-motion: reduce) { .ai-badge:not(.off)::before { animation: none; } }
 /* Nothing animates in a hidden tab (F3 sets html.is-hidden on visibilitychange) */
-html.is-hidden .ai-badge { animation-play-state: paused; }
-@media (forced-colors: active) { .ai-badge { forced-color-adjust: auto; border: 1px solid CanvasText; } }
-.acct-btn .ai-badge { margin-left: -1px; }
+html.is-hidden .ai-badge:not(.off)::before { animation-play-state: paused; }
+@media (forced-colors: active) { .ai-badge { forced-color-adjust: auto; border: 1px solid CanvasText; } .ai-badge:not(.off)::before { content: none; } }
+.acct-btn .ai-badge { margin-left: 4px; }
 .nav-who-tags .ai-badge { margin-left: 2px; }
 /* v3.1.1 (owner): the green paper plane next to the name while this device receives notifications */
 .nav-push-on { display: inline-flex; align-items: center; justify-content: center; align-self: center; color: var(--answer-right); }
@@ -673,16 +713,6 @@ html.is-hidden .ai-badge { animation-play-state: paused; }
 
 fieldset { border: 0; padding: 0; margin: 0 0 20px; min-width: 0; }
 legend { padding: 0; margin-bottom: 8px; font-weight: 600; }
-/* A count tag (orange: wrong answers to review). Its tint sits on an opaque card base, so a hover fill or a tinted row
-   under it never adds up and lowers the contrast of the orange number. */
-.chipnum {
-  font: 500 12.5px/1.7 var(--num), var(--en); color: var(--answer-wrong); padding: 0 6px; border-radius: 4px; white-space: nowrap;
-  background-color: var(--card); background-image: linear-gradient(var(--answer-wrong-soft), var(--answer-wrong-soft));
-}
-.inline { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; margin-bottom: 20px; }
-.inline label { display: inline-flex; align-items: center; gap: 8px; }
-.inline input[type="number"] { width: 84px; min-height: 36px; padding: 4px 10px; border: 1px solid var(--field-line); border-radius: 6px; background: var(--card); font: 600 15px var(--num); }
-.inline input[type="checkbox"] { accent-color: var(--print); }
 
 /* ---------- Tags ----------
    Small, square-ish (radius 4px), soft background, no border. .g a correct answer (green), .r the danger colour (for example a
@@ -715,12 +745,8 @@ legend { padding: 0; margin-bottom: 8px; font-weight: 600; }
 .err { background: var(--danger-soft); color: var(--ink); margin-bottom: 16px; }
 .err h2, .err h3 { color: var(--danger); }
 
-/* ---------- Row list / property list (shared patterns) ----------
-   .rows: the children are rows separated by a hairline, each with a soft hover; no box of their own.
+/* ---------- Property list (shared pattern) ----------
    .props: a definition list of "label  value" property rows (label --ink3, value --ink). */
-.rows { list-style: none; margin: 0; padding: 0; }
-.rows > * { padding: 8px 0; border-top: 1px solid var(--line-soft); }
-.rows > :first-child { border-top: 0; }
 .props { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 20px; margin: 0; font-size: 14px; line-height: 1.5; }
 .props dt { color: var(--ink3); }
 .props dd { margin: 0; min-width: 0; color: var(--ink); overflow-wrap: anywhere; }
@@ -728,10 +754,6 @@ legend { padding: 0; margin-bottom: 8px; font-weight: 600; }
 /* Score history */
 .stat { display: flex; align-items: baseline; gap: 10px; margin-bottom: 4px; }
 .stat b { font: 700 40px/1 var(--num); letter-spacing: -.01em; }
-.hist { list-style: none; margin: 16px 0 0; padding: 0; }
-.hist li { display: grid; grid-template-columns: 64px 1fr; gap: 12px; align-items: baseline; padding: 10px 0; border-top: 1px solid var(--line-soft); }
-.hist .pct { font: 700 24px/1 var(--num); text-align: right; }
-.hist .meta { font-size: 13.5px; color: var(--ink2); overflow-wrap: anywhere; }
 .bars { display: flex; align-items: flex-end; gap: 4px; height: 44px; margin: 8px 0 0; }
 .bars i { flex: 1; max-width: 22px; background: var(--print); border-radius: 3px 3px 1px 1px; min-height: 2px; }
 /* v1.0 footer: the disclaimer (small, muted) and, as the last line of the page, the centered GitHub line; compact, the page's bottom */
@@ -777,7 +799,7 @@ legend { padding: 0; margin-bottom: 8px; font-weight: 600; }
 .dlg-pick .dl-langs { display: flex; flex-wrap: wrap; gap: 4px 14px; min-width: 0; margin: 12px 0 0; padding: 0; border: 0; }
 .dlg-pick .dl-langs legend { padding: 0; margin-bottom: 2px; font-size: 13px; font-weight: 600; color: var(--ink2); }
 .dlg-pick .dl-lang { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; font-size: 15px; }
-.dlg-pick .dl-lang input { width: 20px; height: 20px; margin: 0; flex: none; accent-color: var(--print); }
+.dlg-pick .dl-lang input { width: 20px; height: 20px; margin: 0; flex: none; }
 .dlg-pick .dl-langs .bk-hint { flex: 1 0 100%; margin: 0; font-size: 12.5px; }
 .dlg-pick .dl-langs .dl-none { color: var(--danger); font-weight: 600; }
 
@@ -786,7 +808,7 @@ legend { padding: 0; margin-bottom: 8px; font-weight: 600; }
   display: flex; align-items: flex-start; gap: 10px; margin-top: 14px; padding: 10px 12px;
   border: 1px solid var(--line-soft); border-radius: 8px; background: var(--fill); cursor: pointer;
 }
-.dlg-check input { width: 18px; height: 18px; margin: 2px 0 0; flex: none; accent-color: var(--danger); }
+.dlg-check input { width: 18px; height: 18px; margin: 2px 0 0; flex: none; --ck: var(--danger); }
 .dlg-check-l { display: block; font-weight: 600; font-size: 14.5px; }
 .dlg-check-h { display: block; font-size: 13px; color: var(--ink3); }
 
@@ -822,7 +844,7 @@ legend { padding: 0; margin-bottom: 8px; font-weight: 600; }
 }
 .lang-btn:disabled { opacity: .4; cursor: not-allowed; }
 
-.stem p { font-size: 16.5px; line-height: 1.85; margin-bottom: .55em; max-width: 44em; overflow-wrap: anywhere; }
+.stem p { font-size: 18px; line-height: 1.75; margin-bottom: .55em; max-width: 44em; overflow-wrap: anywhere; }
 .stem { margin-bottom: 20px; }
 
 /* Options: rows with a hairline (radius 8px), a soft hover; the picked one turns print-soft with a print border.
@@ -860,6 +882,17 @@ legend { padding: 0; margin-bottom: 8px; font-weight: 600; }
 .chip .dot { width: 18px; height: 18px; border: 1.5px solid var(--print); border-radius: 50%; flex: none; background: var(--card); }
 .chip[aria-pressed="true"] { border-color: var(--print); background: var(--print-soft); font-weight: 600; }
 .chip[aria-pressed="true"] .dot { background: var(--graphite); border-color: var(--graphite); }
+/* Phones: a statement's choices are tighter, three or more of them more so: three short ones fit on one line */
+@media (max-width: 600px) {
+  .hs-item { grid-template-columns: 26px minmax(0, 1fr); column-gap: 6px; }
+  .chips { gap: 6px; }
+  .chip:first-child:nth-last-child(n+3), .chip:first-child:nth-last-child(n+3) ~ .chip { gap: 5px; padding: 5px 9px 5px 6px; font-size: 14.5px; }
+  .chip:first-child:nth-last-child(n+3) .dot, .chip:first-child:nth-last-child(n+3) ~ .chip .dot { width: 15px; height: 15px; }
+}
+@media (max-width: 380px) {
+  .chip:first-child:nth-last-child(n+3), .chip:first-child:nth-last-child(n+3) ~ .chip { gap: 4px; padding: 5px 6px 5px 5px; font-size: 14px; }
+  .chip:first-child:nth-last-child(n+3) .dot, .chip:first-child:nth-last-child(n+3) ~ .chip .dot { width: 13px; height: 13px; }
+}
 
 /* "Your answer / Correct answer": a plain line under the options (the callouts below carry the tint). Its letters follow
    the options (v0.7, owner): the correct answer green (.r); in your answer each letter is green (.r) when it is one of the
@@ -893,7 +926,11 @@ legend { padding: 0; margin-bottom: 8px; font-weight: 600; }
   .opt.is-ans:hover { background-color: var(--ans-r-bg, var(--answer-right-solid)); border-color: var(--ans-r-bd, var(--answer-right-solid)); }
   .opt.is-bad:hover { background-color: var(--ans-w-bg, var(--answer-wrong-solid)); border-color: var(--ans-w-bd, var(--answer-wrong-solid)); }
 }
-.opt.review .body { display: grid; gap: 4px; min-width: 0; }
+/* v3.8: the text first, its tags float at the right end of its last line: a checked option is as tall as it was before, and the text
+   stays where it was read. When there is no room the tags go under it */
+.opt.review .body { display: flow-root; flex: 1 1 auto; min-width: 0; padding-top: 2px; }
+.opt.review .body .t { display: inline; }
+.opt.review .body .tags { float: right; min-height: 0; max-width: 100%; margin: 3px 0 0 12px; }
 /* Tags on a solid option: a white chip with the key's own colour as text (green 4.52:1; orange 5.03:1 light, 4.65:1 dark) */
 .opt.is-ans .tag { background: var(--ans-r-tag, var(--on-answer-solid)); }
 .opt.is-bad .tag { background: var(--ans-w-tag, var(--on-answer-solid)); }
@@ -902,15 +939,13 @@ legend { padding: 0; margin-bottom: 8px; font-weight: 600; }
 .opt.is-bad .tag.ng { color: var(--ans-w-tx, var(--answer-wrong-solid)); }
 /* v2.2 (owner): on phones the letter does not take a column of its own: it starts the first line and the text runs on
    after it, wrapping back to the left edge, so a long option uses the full width and a short one stays one line. The
-   bubble (26 px) sits inside the first 28 px text line; review options keep their tags beside it. */
+   bubble (26 px) sits inside the first 28 px text line; v3.8: the tags of a review option float at the right end of the text. */
 @media (max-width: 600px), (orientation: landscape) and (max-height: 500px) {
   .opt { display: flow-root; padding: 10px 12px; }
   .opt .bubble { float: left; width: 26px; height: 26px; margin: 1px 10px 0 0; font-size: 12px; }
   .opt .t { display: block; padding-top: 0; }
-  .opt.review .body { display: block; }
-  /* a review option with tags: the bubble and the tags make the first line, the text starts on the next one */
-  .opt.review .tags { min-height: 28px; align-items: center; margin-bottom: 2px; }
-  .opt.review .tags + .t { clear: left; }
+  .opt.review .body { display: block; padding-top: 0; }
+  .opt.review .body .tags { margin: 3px 0 0 10px; gap: 4px; }
 }
 
 /* Hotspot statements in a review: neutral blocks instead of hairline rows (v0.7). The result is carried by the solid green /
@@ -983,9 +1018,17 @@ dialog.dlg h3:focus { outline: none; }
 dialog.dlg > .acts, dialog.dlg > .dlg-form > .acts {
   position: sticky; bottom: 0; z-index: 1; margin: 12px 0 0; padding: 8px 0 var(--dlg-pb); background: var(--card);
 }
+/* The buttons of a sheet share its width: easy to hit with either thumb */
+@media (max-width: 480px) {
+  dialog.dlg > .acts > .btn, dialog.dlg > .dlg-form > .acts > .btn { flex: 1 1 0; min-width: max-content; max-width: 100%; }
+}
 /* No scroller inside the scroller: a list in a dialog is as tall as its rows */
-dialog.dlg :is(ul, ol, .rows) { max-height: none; overflow: visible; }
+dialog.dlg :is(ul, ol) { max-height: none; overflow: visible; }
 @keyframes dlg-sheet-in { from { transform: translateY(100%); } to { transform: none; } }
+@keyframes dlg-in { from { opacity: 0; transform: translateY(6px) scale(.985); } }
+@keyframes dlg-fade { from { opacity: 0; } }
+@media (min-width: 481px) and (min-height: 501px) { dialog.dlg[open] { animation: dlg-in .16s ease-out; } }
+dialog.dlg::backdrop { animation: dlg-fade .16s ease-out; }
 /* Narrow phones and short landscape: a bottom sheet (full width, rounded top, the safe area under the buttons) */
 @media (max-width: 480px), (orientation: landscape) and (max-height: 500px) {
   dialog.dlg, dialog.dlg.dlg-wide {
@@ -997,7 +1040,7 @@ dialog.dlg :is(ul, ol, .rows) { max-height: none; overflow: visible; }
     animation: dlg-sheet-in .15s ease-out;
   }
 }
-@media (prefers-reduced-motion: reduce) { dialog.dlg { animation: none !important; } }
+@media (prefers-reduced-motion: reduce) { dialog.dlg, dialog.dlg::backdrop { animation: none !important; } }
 /* The toast sits above a pinned bottom bar while there is one (liftToastAbove in utils/toast.ts sets --toast-lift) */
 #toast {
   position: fixed; left: 50%; transform: translateX(-50%); z-index: 50;
@@ -1027,7 +1070,6 @@ dialog.dlg :is(ul, ol, .rows) { max-height: none; overflow: visible; }
   .acct-role-l { display: none; }
   .acct-role-s { display: inline; }
   .wrap { padding-inline: 12px; padding-left: max(12px, env(safe-area-inset-left)); padding-right: max(12px, env(safe-area-inset-right)); }
-  .brand h1 { font-size: 24px; }
 }
 
 /* PHONE (spec, "How to read it"): cards and panels get tighter padding so the content has the room (SH-1) */
@@ -1065,8 +1107,6 @@ dialog.dlg :is(ul, ol, .rows) { max-height: none; overflow: visible; }
   .lang-btn { min-height: 36px; padding-inline: 14px; font-size: 14px; }
   .seg button { min-height: 36px; }
   .lang-btn::after, .seg button::after { content: ""; position: absolute; inset: -6px -1px; }
-  .inline label { min-height: 44px; }
-  .inline input[type="number"] { min-height: 44px; }
   .chip { min-height: 44px; }
   .foot .btn.quiet { min-height: 44px; }
   /* v0.8: the small switch and the info buttons keep their look; an invisible margin makes them 44px to tap */
@@ -1108,8 +1148,9 @@ html:lang(zh-CN) :is(.rec-table th, .ais-table thead th, .bk-cols thead th) { fo
 }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --cat-head: var(--primary); --cat-ink: var(--on-primary); --cat-edge: var(--primary); --cat-rail: rgba(60, 108, 240, .6); --cat-body: rgba(60, 108, 240, .07); } }
 :root[data-theme="dark"] { --cat-head: var(--primary); --cat-ink: var(--on-primary); --cat-edge: var(--primary); --cat-rail: rgba(60, 108, 240, .6); --cat-body: rgba(60, 108, 240, .07); }
-/* The tick boxes on the head bar take the bar's text colour, so a ticked box stands out on the blue */
-.home-cathead .home-catbox, .us-cat-row .us-cat-box { accent-color: var(--cat-ink); }
+/* The tick boxes on the head bar take the bar's text colour: an empty one is an outline on the blue, a ticked or partly ticked one
+   is filled with the mark in the bar's blue */
+.home-cathead .home-catbox, .us-cat-row .us-cat-box { --ck: var(--cat-ink); --ck-ink: var(--cat-head); border-color: var(--cat-ink); background-color: transparent; }
 /* v3.5: and their keyboard focus ring too (the blue ring is under 3:1 on the blue bar) */
 .home-cathead .home-catbox:focus-visible, .us-cat-row .us-cat-box:focus-visible { outline-color: var(--cat-ink); }
 /* The folder glyph in front of a category name */
@@ -1125,4 +1166,48 @@ html:lang(zh-CN) :is(.rec-table th, .ais-table thead th, .bk-cols thead th) { fo
   .tapbox { padding: 12px; margin: -12px; }
   /* the next item starts after the 12 px tap margin, so the name never takes a slice of the box's 44 px */
   .home-catlabel:has(> .tapbox), .home-bankrow:has(> .tapbox), .us-cat-l:has(> .tapbox) { column-gap: 13px; }
+}
+
+/* ---------- Pressed (v3.8) ----------
+   The browser's own tap highlight is off, so what lies under the finger is shaded here until it is let go. The shade is laid over
+   the control's own colours. Controls with a pressed colour of their own (Start exam / practice, the menu, the Home tiles) set
+   `background` in their own rule and keep it. iOS needs the touchstart listener of components/shell.ts. */
+.btn:active:not(:disabled):not([aria-disabled="true"]), .ibtn:active:not(:disabled):not([aria-disabled="true"]),
+.icon-btn:active, .acct-btn:active, .lang-btn:active:not(:disabled), .seg button:active {
+  background-image: linear-gradient(var(--hover-strong), var(--hover-strong));
+}
+.btn.primary:active:not(:disabled):not([aria-disabled="true"]), .btn.danger.solid:active:not(:disabled), .ibtn.ai-send:active:not([aria-disabled="true"]) {
+  background-image: linear-gradient(rgba(255, 255, 255, .16), rgba(255, 255, 255, .16));
+}
+.opt:not(.review):active, .chip:active { background-color: var(--hover-strong); border-color: var(--field-line); }
+.tile:active { transform: scale(.94); }
+@media (prefers-reduced-motion: reduce) { .tile:active { transform: none; } }
+
+/* ---------- Contrast themes (forced colours, v3.8) ----------
+   The browser drops the background colours that say what is chosen, answered, right or wrong here. `!important`: the page style
+   sheets come after this one and colour the same controls. */
+@media (forced-colors: active) {
+  :is([aria-pressed="true"], [aria-current]:not(.tile), [role="option"][aria-selected="true"], [role="menuitemradio"][aria-checked="true"], .mseg:has(input:checked)) {
+    forced-color-adjust: none; background: Highlight !important; border-color: Highlight !important; color: HighlightText !important;
+  }
+  :is([aria-pressed="true"], [aria-current]:not(.tile), [role="option"][aria-selected="true"], [role="menuitemradio"][aria-checked="true"], .mseg:has(input:checked)) * {
+    background: transparent !important; border-color: HighlightText !important; color: HighlightText !important;
+  }
+  .chip[aria-pressed="true"] .dot, .set-card[aria-pressed="true"] .set-radio { background: HighlightText !important; }
+  /* Switches: a track with an edge, filled when it is on */
+  :is(.mini-track, .set-track) { forced-color-adjust: none; background: Canvas !important; border: 1px solid CanvasText; }
+  :is(.mini-knob, .set-knob) { background: CanvasText !important; box-shadow: none; margin: -1px; }
+  [aria-checked="true"] > :is(.mini-track, .set-track) { background: Highlight !important; }
+  [aria-checked="true"] > * > :is(.mini-knob, .set-knob) { background: HighlightText !important; }
+  /* Right: a double edge, wrong: a dashed one (checked answers, the answer sheet and its legend) */
+  .opt.is-ans { border: 3px double CanvasText !important; }
+  .opt.is-bad { border: 2px dashed CanvasText !important; }
+  :is(.tiles .tile, .legend i):is(.done, .ok, .ng, .part) { forced-color-adjust: none; background: Canvas !important; color: CanvasText !important; text-shadow: none; }
+  :is(.tiles .tile, .legend i).done { background: Highlight !important; border-color: Highlight !important; color: HighlightText !important; }
+  :is(.tiles .tile, .legend i).part { border: 2px dotted CanvasText !important; }
+  :is(.tiles .tile, .legend i).ok { border: 3px double CanvasText !important; }
+  :is(.tiles .tile, .legend i).ng { border: 2px dashed CanvasText !important; }
+  .tile.flag::after, .legend i.flag { forced-color-adjust: none; background: Highlight !important; border-color: Canvas !important; }
+  /* The lines of an SVG (the boards of Home, the icons) keep their colour, the page under them does not */
+  :root:root { --chalk: CanvasText; --chalk-dim: CanvasText; --chalk-hi: Highlight; --ink: CanvasText; --ink2: CanvasText; --ink3: CanvasText; }
 }

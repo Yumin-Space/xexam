@@ -49,7 +49,11 @@ v1.9: the upstreams and the DNS resolver are no longer fixed names in nginx.conf
 v3.7: GET /api/figure (the pictures of questions) has its own location: the same proxy, header, timeout and error lines as /api/
   except that answers are buffered in memory and never in a file, GET / HEAD only, its own rate limit zone (a flood of
   pictures leaves the API budget alone and the other way round), the answer and its headers arrive unchanged; the Excel upload
-  takes 80 MiB, at most four at a time from one address (the limit and the 413 text are the backend's own), every other /api/ route and the AI import stay at 20 MiB.
+  takes 80 MiB, at most four at a time from one address (the limit and the 413 text are the backend's own), the AI import stays at 20 MiB.
+
+v3.8: a body limit of 64 KiB on /api/ (a body waits in memory before the backend can check the session); only /api/attempt and
+  /api/study/saved take 1 MiB, never less than MAX_JSON of the backend; the AI auth step has no limit, so a signed-in AI
+  import of 20 MiB arrives whole; a 404 below /assets/ is not cacheable.
 
 Usage: python -I tests/integration/nginx_check.py <image, default xexam-frontend:test> [port, default 18080]
 Uses only Docker and the standard library; the containers and the network carry the prefix xexam-nginxcheck- plus a random
@@ -329,6 +333,7 @@ try:
     SNIPPETS.update(snippet_map(r.stdout))
     ok(set(SNIPPETS) >= {'ai-proxy.conf', 'api-proxy.conf'}, 'nginx -T lists the snippets api-proxy.conf and ai-proxy.conf. Found %r' % sorted(SNIPPETS))
     STREAM_SPEC = '~ ^/api/ai/(send|retry|regenerate|edit|study/ask|summary/ask|assess/ask)$'
+    BIG_SPEC = '~ ^/api/(attempt|study/saved)$'
     ADMIN_SPEC = '~ ^/api/ai/admin/(connections/save|connections/test|models/pick|models/test|enable)$'
     ai_prefix = location_block(r.stdout, '/api/ai/')
     ai_stream = location_block(r.stdout, STREAM_SPEC)
@@ -340,7 +345,7 @@ try:
     conf_text = r.stdout
     for spec, snip in (('/api/ai/', 'ai-proxy.conf'), ('= /api/ai/import/upload', 'ai-proxy.conf'), (STREAM_SPEC, 'ai-proxy.conf'),
                        (ADMIN_SPEC, 'ai-proxy.conf'), ('/api/', 'api-proxy.conf'), ('= /api/upload', 'api-proxy.conf'),
-                       ('= /api/figure', 'api-proxy.conf'),
+                       ('= /api/figure', 'api-proxy.conf'), (BIG_SPEC, 'api-proxy.conf'),
                        ('= /api/auth/login', 'api-proxy.conf')):
         i = conf_text.index('location %s {' % spec)
         body = conf_text[i:conf_text.index('\n        }', i)]
@@ -374,10 +379,10 @@ try:
        'Default /tmp/xexam-upstreams.conf: Docker DNS resolver, backend:8765 and ai-service:8766, no proxy_ssl lines. Actual %r' % up_lines)
     own_conf = no_comments(r.stdout.replace(up_conf, ''))
     ok(not re.search(r'^\s*resolver\s', own_conf, re.M), 'nginx.conf itself has no resolver line any more (the generated file has the only one)')
-    ok(r.stdout.count('set $backend_upstream $xexam_backend_upstream;') == 4
+    ok(r.stdout.count('set $backend_upstream $xexam_backend_upstream;') == 5
        and 'set $ai_auth_upstream $xexam_backend_upstream/internal/ai/auth;' in r.stdout
        and 'http://backend:8765' not in own_conf and 'http://ai-service:8766' not in own_conf,
-       'The four backend locations and /_ai_auth use $xexam_backend_upstream; no fixed service address is left in nginx.conf')
+       'The five backend locations and /_ai_auth use $xexam_backend_upstream; no fixed service address is left in nginx.conf')
     # v3.7: the pictures: a copy of /api/ with four differences (methods, zone, buffering, no temporary file); the upload's own limit
     api, fig, upload = (location_block(r.stdout, x) for x in ('/api/', '= /api/figure', '= /api/upload'))
     ok(None not in (api, fig, upload), 'nginx -T shows the locations /api/, = /api/figure and = /api/upload')
@@ -391,8 +396,26 @@ try:
     max_mb = re.search(r'pub const MAX_UPLOAD: usize = (\d+) \* 1024 \* 1024;', config_rs)
     ok(max_mb and [l for l in upload if l.startswith('client_max_body_size')] == ['client_max_body_size %sm;' % max_mb.group(1)],
        'The body limit of /api/upload equals MAX_UPLOAD of the backend. Actual %r' % [l for l in upload if l.startswith('client_max_body_size')])
+    parse_secs = int(re.search(r'pub const MAX_PARSE_TIMEOUT_SECS: u64 = (\d+);', config_rs).group(1))
+    read_secs = int(re.search(r'proxy_read_timeout (\d+)s;', ' '.join(upload)).group(1))
+    ok(read_secs > parse_secs, 'Nginx waits longer for an upload (%d s) than the backend may read the file (%d s)' % (read_secs, parse_secs))
     page = open(os.path.join(ROOT, 'frontend', 'src', 'pages', 'banks.ts'), encoding='utf-8').read()
     ok(max_mb and 'const MAX_MB = %s;' % max_mb.group(1) in page, 'The page refuses a larger file with the same limit before it is sent')
+    # v3.8: a small body limit for everything else, and the two routes that carry a whole exam
+    size = lambda text: int(re.fullmatch(r'(\d+)([km])', text).group(1)) * {'k': 1024, 'm': 1024 * 1024}[text[-1]]
+    limit = lambda lines: [line.split()[1].rstrip(';') for line in lines if line.startswith('client_max_body_size')]
+    max_json = int(re.search(r'pub const MAX_JSON: usize = ([\d_]+);', config_rs).group(1).replace('_', ''))
+    big, login = location_block(r.stdout, BIG_SPEC), location_block(r.stdout, '= /api/auth/login')
+    server_limit = re.findall(r'^    client_max_body_size (\w+);', own_conf, re.M)
+    ok(server_limit == ['64k'] and limit(api) == limit(fig) == limit(login) == [],
+       'The body limit is 64 KiB, also for /api/, the pictures and the sign-in. Actual %r' % server_limit)
+    ok(big is not None and sorted(set(big) - set(api)) == ['client_max_body_size 1m;'] and set(api) <= set(big),
+       'The location of the big JSON routes equals /api/ except for its body limit. Only here: %r' % sorted(set(big or []) - set(api)))
+    ok(limit(location_block(r.stdout, '= /_ai_auth') or []) == ['0'],
+       'The auth step /_ai_auth has no body limit of its own (Nginx checks the length of the AI request against it too)')
+    ok(size(limit(big)[0]) >= max_json, 'Its limit is not below MAX_JSON of the backend (%d)' % max_json)
+    ok(re.findall(r'^    keepalive_timeout (\d+)s;', own_conf, re.M) == ['120'],
+       'Idle connections stay open longer than the 90 s of cloudflared (keepalive_timeout 120s)')
     ok('limit_conn uploads 4;' in upload and 'proxy_request_buffering on;' in upload, 'At most 4 Excel uploads of one address are received at the same time')
     ok('limit_conn uploads_all 6;' in upload and re.search(r'limit_conn_zone \$server_name +zone=uploads_all:1m;', own_conf),
        'At most 6 Excel uploads of all addresses together are received at the same time')
@@ -443,9 +466,17 @@ try:
     ok(h.get('cache-control') == 'no-cache', 'index.html: Cache-Control: no-cache. Actual %r' % h.get('cache-control'))
     asset = re.search(rb'/assets/[\w.\-]+\.js', b)
     ok(bool(asset), 'Page references a hashed JS file')
+    # v3.8: the script that runs before the app holds up the whole page, so the browser must be able to keep it for good
+    ok(re.search(rb'<script\s+src="/assets/boot-[\w\-]{8}\.js"', b) and b'src="/src/' not in b, 'The page runs the hashed start script before the app')
+    boot = re.search(rb'/assets/boot-[\w\-]+\.js', b)
+    st, h2, b2 = req('GET', boot.group(0).decode() if boot else '/assets/boot.js', host='localhost:%d' % PORT)
+    ok(st == 200 and b'data-theme' in b2 and 'immutable' in h2.get('cache-control', ''), 'The start script is cacheable long-term. Actual %d %r' % (st, h2.get('cache-control')))
     st, h2, b2 = req('GET', asset.group(0).decode(), host='localhost:%d' % PORT)
     ok(st == 200 and 'immutable' in h2.get('cache-control', ''), 'Hashed assets are cacheable long-term. Actual %r' % h2.get('cache-control'))
     ok('javascript' in h2.get('content-type', ''), 'JS Content-Type is correct. Actual %r' % h2.get('content-type'))
+    st, h2, b2 = req('GET', '/assets/does-not-exist.js', host='localhost:%d' % PORT)
+    ok(st == 404 and not re.search('immutable|max-age', h2.get('cache-control', '')) and h2.get('x-content-type-options') == 'nosniff',
+       'A missing asset is a 404 that nobody may keep, with nosniff. Actual %d %r' % (st, h2.get('cache-control')))
     for p, ct in (('/icon.svg', 'svg'), ('/icon-32.png', 'png'), ('/icon-192.png', 'png'), ('/icon-512.png', 'png'),
                   ('/apple-touch-icon.png', 'png')):
         st, h3, b3 = req('GET', p, host='localhost:%d' % PORT)
@@ -456,17 +487,18 @@ try:
            '%s is served as image/png (v3.1). Actual %d %r' % (p, st, h3.get('content-type')))
 
     # -- v3.1: the service worker and the web app manifest (own locations, headers repeated) --
-    st, h3, b3 = req('GET', '/sw.js', host='localhost:%d' % PORT)
-    ok(st == 200 and len(b3) > 0, '/sw.js is served. Actual %d' % st)
-    ok(h3.get('content-type', '').split(';')[0].strip() in ('application/javascript', 'text/javascript'),
-       '/sw.js Content-Type is JavaScript. Actual %r' % h3.get('content-type'))
-    ok(h3.get('cache-control') == 'no-cache', '/sw.js: Cache-Control: no-cache. Actual %r' % h3.get('cache-control'))
-    for k, want in (('x-content-type-options', 'nosniff'), ('x-frame-options', 'DENY'), ('referrer-policy', 'no-referrer'),
-                    ('permissions-policy', 'camera=(), microphone=(), geolocation=()')):
-        ok(h3.get(k) == want, '/sw.js security header %s: %s. Actual %r' % (k, want, h3.get(k)))
-    csp_sw = h3.get('content-security-policy', '')
-    ok("default-src 'self'" in csp_sw and "script-src 'self'" in csp_sw and "frame-ancestors 'none'" in csp_sw,
-       '/sw.js carries the strict CSP. Actual %r' % csp_sw[:80])
+    for p in ('/sw.js',):
+        st, h3, b3 = req('GET', p, host='localhost:%d' % PORT)
+        ok(st == 200 and len(b3) > 0, '%s is served. Actual %d' % (p, st))
+        ok(h3.get('content-type', '').split(';')[0].strip() in ('application/javascript', 'text/javascript'),
+           '%s Content-Type is JavaScript. Actual %r' % (p, h3.get('content-type')))
+        ok(h3.get('cache-control') == 'no-cache', '%s: Cache-Control: no-cache. Actual %r' % (p, h3.get('cache-control')))
+        for k, want in (('x-content-type-options', 'nosniff'), ('x-frame-options', 'DENY'), ('referrer-policy', 'no-referrer'),
+                        ('permissions-policy', 'camera=(), microphone=(), geolocation=()')):
+            ok(h3.get(k) == want, '%s security header %s: %s. Actual %r' % (p, k, want, h3.get(k)))
+        csp_sw = h3.get('content-security-policy', '')
+        ok("default-src 'self'" in csp_sw and "script-src 'self'" in csp_sw and "frame-ancestors 'none'" in csp_sw,
+           '%s carries the strict CSP. Actual %r' % (p, csp_sw[:80]))
     st, h3, b3 = req('GET', '/manifest.webmanifest', host='localhost:%d' % PORT)
     ok(st == 200 and len(b3) > 0, '/manifest.webmanifest is served. Actual %d' % st)
     ok(h3.get('content-type', '').split(';')[0].strip() == 'application/manifest+json',
@@ -474,7 +506,7 @@ try:
     ok(h3.get('cache-control') == 'no-cache', '/manifest.webmanifest: Cache-Control: no-cache. Actual %r' % h3.get('cache-control'))
     for k, want in (('x-content-type-options', 'nosniff'), ('x-frame-options', 'DENY'), ('referrer-policy', 'no-referrer')):
         ok(h3.get(k) == want, '/manifest.webmanifest security header %s: %s. Actual %r' % (k, want, h3.get(k)))
-    for p in ('/sw.js/', '/sw.js.map', '/manifest.webmanifest/x', '/service-worker.js'):
+    for p in ('/sw.js/', '/sw.js.map', '/boot.js', '/manifest.webmanifest/x', '/service-worker.js'):
         st, _, _ = req('GET', p, host='localhost:%d' % PORT)
         ok(st == 404, '%s is not served (404). Actual %d' % (p, st))
     st, h3, _ = req('GET', '/sw.js', host='localhost:%d' % PORT, headers={'Accept-Encoding': 'gzip'})
@@ -1077,8 +1109,21 @@ try:
     ok(json.loads(b)['error'] == backend_constant('MSG_UPLOAD_TOO_LARGE'), '413 carries the same Chinese message as the backend. Actual %r' % json.loads(b)['error'])
     ok(json.loads(b).get('code') == 'net.tooLarge', '413 carries the code net.tooLarge. Actual %r' % json.loads(b).get('code'))
 
-    st, hh, b = req('POST', '/api/attempt', host='localhost', headers={'Content-Type': 'application/json'}, body=b'x' * (20 * 1024 * 1024 + 1), timeout=60)
-    ok(st == 413, 'Every other /api/ route stays at 20 MB. Actual %d' % st)
+    # v3.8: everything else is small; the two routes with a whole exam take what the backend takes (MAX_JSON)
+    def post_size(path, n):
+        st, hh, b = req('POST', path, host='localhost', headers={'Content-Type': 'application/json'}, body=b'x' * n)
+        return st, hh, jbody(b) or {}
+    for path in ('/api/attempt', '/api/study/saved'):
+        st, hh, j = post_size(path, max_json)
+        ok(st == 200 and j.get('body_len') == max_json and j.get('path') == path, 'POST %s with %d bytes reaches the backend whole. Actual %d' % (path, max_json, st))
+        st, hh, j = post_size(path, 1024 * 1024 + 1)
+        ok(st == 413 and j == {'error': 'too large'} and 'json' in hh.get('content-type', '') and hh.get('cache-control') == 'no-store',
+           "POST %s over 1 MiB is 413 with the backend's own JSON. Actual %d %r" % (path, st, j))
+    st, hh, j = post_size('/api/settings', 64 * 1024)
+    ok(st == 200 and j.get('body_len') == 64 * 1024, 'Any other route takes 64 KiB. Actual %d' % st)
+    for path in ('/api/settings', '/api/auth/login', '/api/study/saved/discard'):
+        st, hh, j = post_size(path, 64 * 1024 + 1)
+        ok(st == 413 and j == {'error': 'too large'}, 'POST %s over 64 KiB is 413, without a word about 80 MB. Actual %d %r' % (path, st, j))
 
     # -- Rate limiting --
     codes = [req('POST', '/api/upload', host='localhost', headers={'Content-Type': 'application/octet-stream', 'X-Filename': 'a.xlsx'}, body=b'x')[0] for _ in range(12)]
@@ -1158,6 +1203,9 @@ try:
     ok((seen.get('headers') or {}).get('x-xexam-identity', 'forged') != 'forged' and seen.get('body_len') == 10,
        'The upload carries the identity of the auth step (a client value is overwritten) and its body')
     ok((seen.get('headers') or {}).get('x-filename') == 'Kitchen%20notes.pdf', 'X-Filename reaches the AI service unchanged')
+    st, hh, b = req('POST', '/api/ai/import/upload', host=host, headers=dict(up_headers, Cookie='xexam_session=good'), body=b'x' * (20 * 1024 * 1024), timeout=60)
+    ok(st == 200 and (jbody(b) or {}).get('body_len') == 20 * 1024 * 1024,
+       'A signed-in 20 MiB upload passes the auth step and arrives whole. Actual %d %r' % (st, b[:100]))
     st, hh, b = req('POST', '/api/ai/import/upload', host=host, headers=dict(up_headers, Cookie='xexam_session=good'), body=b'x' * (20 * 1024 * 1024 + 1))
     ok(st == 413 and (jbody(b) or {}).get('code') == 'ai.import.tooLarge' and 'json' in hh.get('content-type', ''),
        '20 MiB + 1 is 413 JSON with the code ai.import.tooLarge. Actual %d %r' % (st, b[:100]))

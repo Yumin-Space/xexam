@@ -120,7 +120,7 @@ pub fn origin_host(origin: Option<&str>) -> Option<String> {
     None
 }
 
-/// `XEXAM_ALLOWED_HOSTS` / `XEXAM_ALLOWED_ORIGINS`: separated by commas, whitespace or semicolons; each item may carry a scheme, port and path, and is normalized to a host name.
+/// `XEXAM_ALLOWED_HOSTS` / `XEXAM_ALLOWED_ORIGINS`: separated by commas, whitespace or semicolons; each item may carry a scheme, port and path, and is normalized to a host name. An IPv6 address may be written without its brackets (then without a port): the 403 text shows it like that.
 pub fn parse_allowed_hosts(text: Option<&str>) -> HashSet<String> {
     let mut out = HashSet::new();
     for item in text
@@ -133,7 +133,10 @@ pub fn parse_allowed_hosts(text: Option<&str>) -> HashSet<String> {
         }
         let after = item.split_once("://").map(|(_, r)| r).unwrap_or(item);
         let hostpart = after.split('/').next().unwrap_or("");
-        let n = host_name(Some(hostpart));
+        let n = match hostpart.parse::<std::net::Ipv6Addr>() {
+            Ok(ip) => ip.to_string(),
+            Err(_) => host_name(Some(hostpart)),
+        };
         if !n.is_empty() {
             out.insert(n);
         }

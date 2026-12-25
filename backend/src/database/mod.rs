@@ -14,23 +14,25 @@
 //! - `store`            the `Store` itself: open (+ schema v2 migration), question banks, import, study records, settings
 //! - `legacy_progress`  reading and item-by-item conversion of the old progress.json (Python `int()` / truthiness semantics)
 //! - `timefmt`          local time `%Y-%m-%d %H:%M` and a replaceable `Clock`
+//! - `saved_state`      the state of an unfinished practice / exam and its merge rules (v3.8)
 //! - `pyjson`           output identical to Python `json.dumps(ensure_ascii=False)` (separators, key sorting)
 
 pub mod journal;
 pub mod legacy_progress;
 pub mod pyjson;
+pub mod saved_state;
 pub mod schema;
 pub mod store;
 pub mod timefmt;
 
 pub use journal::{Checkpoint, JournalMode};
 pub use store::{
-    percent_round_half_even, scoped_id, ActiveFacts, ActivityEntry, ActivityFilter, ActivityPage,
-    ActivityRow, ActivitySource, AiUserRow, EndedSession, FacetUser, LegacyMigration, Merge,
-    MigrationReport, NewSession, PasswordChange, Place, RetiredBank, SessionRow, SessionUser,
-    SigninInfo, Store, Touch, UpdatedUser, UserChange, UserFilter, UserRow, UserUpdate,
-    ACTIVITY_RETENTION_DAYS, ACTIVITY_USER_VISITS, BACKUP_DIR, DEFAULT_RETENTION_DAYS, GEO_SOURCE,
-    MAX_RETENTION_DAYS, MIN_RETENTION_DAYS, SIGNIN_INFO,
+    backup_now, is_complete_copy, percent_round_half_even, scoped_id, upgrade_copies, ActiveFacts,
+    ActivityEntry, ActivityFilter, ActivityPage, ActivityRow, ActivitySource, AiUserRow,
+    EndedSession, FacetUser, LegacyMigration, Merge, MigrationReport, NewSession, PasswordChange,
+    Place, RetiredBank, SessionRow, SessionUser, SigninInfo, Store, Touch, UpdatedUser, UserChange,
+    UserFilter, UserRow, UserUpdate, ACTIVITY_RETENTION_DAYS, ACTIVITY_USER_VISITS, BACKUP_DIR,
+    DEFAULT_RETENTION_DAYS, GEO_SOURCE, MAX_RETENTION_DAYS, MIN_RETENTION_DAYS, SIGNIN_INFO,
 };
 pub use timefmt::{Clock, FixedClock, FnClock, SystemClock};
 

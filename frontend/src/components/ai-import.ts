@@ -2,18 +2,25 @@
 // the upload, the card of a file job and the confirm dialog. The decisions are the pure functions of domain/ai-import.ts;
 // the state (upload, status, polling) is state/ai-gen.ts. Nothing here is drawn on #/quiz.
 import '../styles/ai-import.css';
-import { awaitsConfirm, acceptFile, ACCEPT, cardLines, confirmText, fmtSize, importView, type CardAction, type CardModel, type CountLabels } from '../domain/ai-import.ts';
+import {
+  awaitsConfirm, acceptFile, ACCEPT, cardLines, confirmText, fmtSize, importNotes, importView, STOP_KEY, type CardAction, type CardLine, type CardModel, type CountLabels,
+  type ImportViewState,
+} from '../domain/ai-import.ts';
 import { jobReasonText } from '../i18n/errors.ts';
 import { localeTag, t, tn, type MsgKey } from '../i18n/index.ts';
 import { aiGenStatus } from '../state/ai.ts';
 import { categoryPicker, pickerAllowed } from './category-picker.ts';
 import { cancelJob, confirmJob, currentUpload, onConfirmDue, scrollToCard, startUpload, subscribeGen, type UploadView } from '../state/ai-gen.ts';
-import type { GenJob } from '../types/api.ts';
+import { onRouteChange } from '../state/actions.ts';
+import { onClearUserData, S } from '../state/store.ts';
+import type { GenJob, GenStatus } from '../types/api.ts';
 import { NAME_MAX_BANK } from '../domain/ai-gen.ts';
 import { ask, askChoice, dialogTitleId, formDialog } from '../utils/dialog.ts';
 import { h } from '../utils/dom.ts';
 import { toast } from '../utils/toast.ts';
-import { cancelButton, dismissButton, whileSending, practiceBank, usageNote, quotaLine, reasonText, viewOf } from './ai-gen.ts';
+import {
+  cancelButton, dismissButton, liveJob, onlyOnChange, practiceButton, progressBar, quotaLine, reasonText, setText, stopReason, usageView, viewOf, whileSending, type DrawnCard,
+} from './ai-gen.ts';
 import { iconButton, withReason } from './icon-button.ts';
 import { miniIcon } from './mini-icons.ts';
 
@@ -26,10 +33,15 @@ const clockOf = (unix: number): string => {
 
 // ---------------------------------------------------------------- the card (IM-6)
 
+/** Lines with a one-form in English */
+const COUNTED = new Set(['aigen.imp.card.done', 'aigen.imp.card.confirmQ', 'aigen.imp.note.tooLong', 'aigen.imp.note.aiAnswers', 'aigen.imp.note.pages']);
+
 function lineText(job: GenJob | null, l: { key: string; params: Record<string, string | number> }): string {
   const params: Record<string, string | number> = { ...l.params };
   if (l.key === 'aigen.imp.card.failed' && job) params['reason'] = jobReasonText(job);
-  if (l.key === 'aigen.imp.card.done' || l.key === 'aigen.imp.card.confirmQ') return tn(msg(l.key), Number(params['made'] ?? params['n'] ?? 0), params);
+  if (typeof params['list'] === 'string') params['list'] = params['list'].split(/, ?/).join(t('common.listSep'));
+  if (l.key === STOP_KEY && job) params['reason'] = stopReason(job);
+  if (COUNTED.has(l.key)) return tn(msg(l.key), Number(params['made'] ?? params['n'] ?? 0), params);
   return t(msg(l.key), params);
 }
 
@@ -38,17 +50,21 @@ function actionButtons(m: CardModel, job: GenJob | null, upload: UploadView | nu
   return m.actions.flatMap((a: CardAction): HTMLElement[] => {
     switch (a) {
       case 'cancelUpload':
-        return [cancelButton(t('aigen.imp.card.cancelUpload'), () => upload?.abort())];
+        return [cancelButton(t('aigen.imp.card.cancelUpload'), () => upload?.abort(), 'gen-cancel-upload')];
       case 'cancel':
-        return job ? [cancelButton(t('aigen.imp.card.cancel'), (btn) => void askCancelImport(job, m.cancelBodyKey ?? 'aigen.card.cancelBody', btn, m.cancelKeep))] : [];
+        return job ? [cancelButton(t('aigen.imp.card.cancel'), (btn) => {
+          // the card is kept while the numbers move on: what a cancel means now
+          const now = cardLines(liveJob(job), null) ?? m;
+          void askCancelImport(job, now.cancelBodyKey ?? 'aigen.card.cancelBody', btn, now.cancelKeep);
+        }, `gen-cancel-${job.id}`)] : [];
       case 'cancelDisabled':
-        return [withReason(cancelButton(t('aigen.imp.card.cancel'), () => undefined), t('aigen.err.tooLate'))];
+        return [withReason(cancelButton(t('aigen.imp.card.cancel'), () => undefined, job ? `gen-cancel-${job.id}` : undefined), t('aigen.err.tooLate'))];
       case 'import':
         return job ? [h('button', { type: 'button', class: 'btn primary ai gen-import', onclick: () => openConfirm(job) }, t('aigen.imp.card.import'))] : [];
       case 'decline':
         return job ? [h('button', { type: 'button', class: 'btn quiet danger-text gen-decline', onclick: () => void askDecline(job) }, t('aigen.imp.card.decline'))] : [];
       case 'practice':
-        return job ? [h('button', { type: 'button', class: 'btn primary', onclick: () => practiceBank(job) }, t('aigen.card.practice'))] : [];
+        return job ? [practiceButton(job)] : [];
       case 'dismiss':
         // drawn in the card's top-right corner by fileCard (A-OWNER-33), not in the action row
         return [];
@@ -93,26 +109,40 @@ function countsEl(c: CountLabels | undefined): HTMLElement[] {
 }
 
 /** The card of a file job, or of the client-only upload (`job` null) */
-export function fileCard(job: GenJob | null, upload: UploadView | null): HTMLElement {
+export function fileCard(job: GenJob | null, upload: UploadView | null): DrawnCard {
   const m = cardLines(job, upload, clockOf);
   const card = h('section', { class: 'panel gen-card gen-file', 'data-gen-card': String(job?.id ?? 'upload'), tabindex: '-1' });
-  if (!m) return card;
+  if (!m) return { el: card, update: () => {} };
   card.setAttribute('aria-label', t(m.titleKey, { file: m.file }));
-  const barEl = m.bar.mode === 'none' ? null : h('div', {
-    class: 'gen-bar' + (m.bar.mode === 'indeterminate' ? ' ind' : ''), role: 'progressbar', 'aria-label': t('aigen.card.progressLabel'),
-    'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': m.bar.mode === 'determinate' ? String(m.bar.pct) : null,
-  }, h('div', { class: 'gen-fill', style: m.bar.mode === 'determinate' ? `width:${m.bar.pct}%` : '' }));
+  const share = (x: CardModel): number | null => (x.bar.mode === 'determinate' ? x.bar.pct : null);
+  const barView = m.bar.mode === 'none' ? null : progressBar(share(m), t('aigen.card.progressLabel'));
   const failed = m.kind === 'failed';
   const acts = actionButtons(m, job, upload);
+  // The upload's line changes with every percent: the bar tells it, a live region would read out each one
+  const live = m.kind !== 'uploading';
+  const lines = m.lines.map((l, i) => h('p', { class: (l.muted ? 'dim gen-note' : 'gen-line') + (failed && i === 0 ? ' gen-failed' : ''), ...(i === 0 && live ? { 'aria-live': 'polite' } : {}) }, lineText(job, l)));
+  const usage = job ? usageView(job) : null;
   card.append(
     ...(job && m.actions.includes('dismiss') ? [dismissButton(job)] : []),
     h('h3', { class: 'gen-title gen-file-title', title: m.file }, t(m.titleKey, { file: m.file })),
-    ...(barEl ? [barEl] : []),
+    ...(barView ? [barView.el] : []),
     ...countsEl(m.counts),
-    ...m.lines.map((l, i) => h('p', { class: (l.muted ? 'dim gen-note' : 'gen-line') + (failed && i === 0 ? ' gen-failed' : ''), ...(i === 0 ? { 'aria-live': 'polite' } : {}) }, lineText(job, l))),
-    ...(job ? usageNote(job) : []),
+    ...lines,
+    ...(usage ? [usage.el] : []),
     ...(acts.length ? [h('div', { class: 'acts gen-acts' + (m.kind === 'confirm' ? ' gen-confirm-acts' : '') }, ...acts)] : []));
-  return card;
+  return {
+    el: card,
+    update: (j, u) => {
+      const now = cardLines(j, u, clockOf);
+      if (!now) return;
+      barView?.set(share(now));
+      now.lines.forEach((l: CardLine, i) => {
+        const el = lines[i];
+        if (el) setText(el, lineText(j, l));
+      });
+      if (j) usage?.update(j);
+    },
+  };
 }
 
 // ---------------------------------------------------------------- the confirm dialog (IM-7)
@@ -140,6 +170,16 @@ function openConfirm(job: GenJob): void {
     ? categoryPicker({ id: 'gen-cfm-cat-' + job.id, initial: null, hint: t('banks.catpick.hintNew'), onChange: () => { err.hidden = true; } })
     : null;
   let busy = false;
+  /** The job no longer waits: confirmed or declined on another device, or expired. An unread status says nothing. */
+  const gone = (): boolean => {
+    const now = aiGenStatus();
+    return now != null && (now.job?.id !== job.id || !awaitsConfirm(now.job));
+  };
+  const closeStale = (): void => {
+    if (!d.open) return;
+    d.close('stale');
+    toast(t('aigen.imp.toast.stale'), 5000);
+  };
   const sync = (): void => {
     const v = name.value.trim();
     const bad = v === '' ? t('aigen.imp.cfm.nameNeed') : [...v].length > NAME_MAX_BANK ? t('aigen.dlg.nameLong', { max: NAME_MAX_BANK }) : '';
@@ -161,6 +201,10 @@ function openConfirm(job: GenJob): void {
       d.close('ok');
       return;
     }
+    if (gone()) {
+      closeStale();
+      return;
+    }
     sync();
     err.textContent = problem;
     err.hidden = false;
@@ -172,6 +216,7 @@ function openConfirm(job: GenJob): void {
       h('h3', { id: titleId, tabindex: '-1' }, t('aigen.imp.cfm.title')),
       ...countsEl(m.counts),
       h('p', null, tn(m.bodyKey, m.n, m.params)),
+      ...importNotes(job).map((l) => h('p', { class: 'dim' }, lineText(job, l))),
       h('div', { class: 'fld' }, h('label', { class: 'fld-l', for: nameId }, t('aigen.imp.cfm.nameLabel')), name, need),
       ...(picker ? [picker.el] : []),
       err,
@@ -186,6 +231,7 @@ function openConfirm(job: GenJob): void {
   });
   sync();
   document.body.append(d);
+  subscribeGen(d, () => { if (!busy && gone()) closeStale(); });
   if (typeof d.showModal === 'function') d.showModal();
   else d.setAttribute('open', '');
 }
@@ -212,6 +258,21 @@ function noticeDialog(file: File): Promise<boolean> {
   });
 }
 
+/** The refusal shown on the card: kept here, because the page may be drawn again while a file is being sent */
+let importErr: string | null = null;
+/** Shows `importErr` in the card that is on the page now */
+let showImportErr: () => void = () => {};
+
+function setImportErr(text: string | null): void {
+  importErr = text;
+  showImportErr();
+}
+
+onRouteChange((from, to) => {
+  if (from.name === 'banks' && to.name !== 'banks') importErr = null;
+});
+onClearUserData(() => { importErr = null; });
+
 /**
  * The "AI 导入" card of Bank management (A-OWNER-35): its own card under the Excel one with the same layout (heading, the
  * accepted types / size / question limit, the AI+ orange button and "or drop it here", the notice that the file goes to the
@@ -222,28 +283,28 @@ export function importCard(): HTMLElement | null {
   const host = h('section', { class: 'panel bk-import bk-drop bk-aicard', id: 'bk-aiimport', 'aria-labelledby': 'bk-aiimport-h' });
   const input = h('input', { type: 'file', accept: ACCEPT, hidden: true, id: 'bk-aifile' });
   let usable = false;
-  let errText: string | null = null;
+  const changed = onlyOnChange();
   const errBox = h('div', { class: 'err', role: 'alert' });
-  const drawErr = (): void => {
-    errBox.hidden = errText == null;
-    errBox.replaceChildren(...(errText == null ? [] : [h('p', null, errText)]));
-  };
-  const setError = (text: string | null): void => {
-    errText = text;
-    drawErr();
+  showImportErr = () => {
+    errBox.hidden = importErr == null;
+    errBox.replaceChildren(...(importErr == null ? [] : [h('p', null, importErr)]));
   };
   const pick = async (file: File): Promise<void> => {
     const gen = aiGenStatus();
     const a = acceptFile(file.name, file.size, gen?.import?.maxMb ?? 20);
     if (!a.ok) {
-      const key: Record<string, string> = { type: 'aigen.imp.err.type', legacy: 'aigen.imp.err.legacy', image: 'aigen.imp.err.image', empty: 'aigen.imp.err.empty', tooLarge: 'aigen.imp.err.tooLarge' };
-      setError(t(msg(key[a.error] ?? 'aigen.imp.err.type'), { ext: a.ext ? `.${a.ext}` : '', types: t('aigen.imp.types'), mb: gen?.import?.maxMb ?? 20 }));
+      const key: Record<string, string> = { type: a.ext ? 'aigen.imp.err.type' : 'aigen.imp.err.typeNone', legacy: 'aigen.imp.err.legacy', image: 'aigen.imp.err.image', empty: 'aigen.imp.err.empty', tooLarge: 'aigen.imp.err.tooLarge' };
+      setImportErr(t(msg(key[a.error] ?? 'aigen.imp.err.type'), { ext: a.ext ? `.${a.ext}` : '', types: t('aigen.imp.types'), mb: gen?.import?.maxMb ?? 20 }));
       return;
     }
-    setError(null);
+    setImportErr(null);
     if (!(await noticeDialog(file))) return;
+    const user = S.user?.id;
     const r = await startUpload(file, a.type);
-    if (r != null && r !== 'aborted') setError(r);
+    if (r == null || r === 'aborted' || S.user?.id !== user) return;
+    // The person may be on another page by now
+    if (S.route.name === 'banks') setImportErr(r);
+    else toast(r, 9000);
   };
   input.addEventListener('change', () => {
     const f = input.files?.[0];
@@ -267,6 +328,9 @@ export function importCard(): HTMLElement | null {
   const draw = (): void => {
     const gen = aiGenStatus();
     const st = importView(viewOf('import'), gen, currentUpload() != null);
+    changed([st, gen?.bank, gen?.import], () => paint(gen, st));
+  };
+  const paint = (gen: GenStatus | null, st: ImportViewState): void => {
     if (!st.show) {
       host.replaceChildren();
       host.hidden = true;
@@ -274,6 +338,8 @@ export function importCard(): HTMLElement | null {
     }
     host.hidden = false;
     usable = st.usable;
+    // read by the page-wide drag handler (pages/banks.ts)
+    host.dataset['drop'] = usable ? '1' : '0';
     const n = gen ? gen.bank.single + gen.bank.multi : 20;
     const max = gen?.import?.maxQuestions ?? 50;
     const note = h('p', { class: 'bk-hint gen-impnote', id: 'bk-aiimport-note' }, t('aigen.imp.note', { types: t('aigen.imp.types'), mb: gen?.import?.maxMb ?? 20, max, n }));
@@ -297,7 +363,7 @@ export function importCard(): HTMLElement | null {
       btn.classList.add('gen-impwrap');
     }
     if (st.usable || st.reason === 'ownImport') btn.classList.add('gen-impbtn');
-    drawErr();
+    showImportErr();
     host.replaceChildren(
       h('div', { class: 'bk-head' }, h('h2', { id: 'bk-aiimport-h' }, t('aigen.imp.group'))),
       note,
@@ -308,10 +374,10 @@ export function importCard(): HTMLElement | null {
         h('span', { class: 'bk-note', id: 'bk-aidrop-note' }, t('aigen.imp.dropNote', { mb: gen?.import?.maxMb ?? 20 }))),
       h('p', { class: 'bk-hint gen-imppriv' }, miniIcon('info', 'gen-ic'), t('aigen.imp.privacy')),
       errBox);
+    twinWidth();
   };
   draw();
-  subscribeGen(host, () => { draw(); twinWidth(); });
-  twinWidth();
+  subscribeGen(host, draw);
   return host.hidden ? null : host;
 }
 

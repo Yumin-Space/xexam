@@ -44,6 +44,8 @@ details.ab-entry .ab-body { margin-top: 4px; padding: 0 0 6px 21px; }
 .ab-body { margin-top: 8px; line-height: 1.7; max-width: 52em; }
 .ab-body p { margin: 0 0 10px; }
 .ab-body strong { font-weight: 600; }
+/* Emphasis is a heavier weight in Chinese and Japanese: slanted characters read badly */
+html:lang(zh-CN) .ab-body em, html:lang(ja) .ab-body em { font-style: normal; font-weight: 600; }
 .ab-body ul { margin: 0 0 10px; padding-left: 20px; }
 .ab-body li + li { margin-top: 4px; }
 .ab-body li::marker { color: var(--ink3); }

@@ -3,13 +3,16 @@
 // only in this state: they are forgotten after a successful save, when the page is left and on sign-out.
 import type { UsagePeriod } from '../../api/ai-admin.ts';
 import { jobTime, subOfHash, type SafetySub } from '../../domain/ai-settings.ts';
+import { createTurns } from '../../domain/conn-turns.ts';
 import { parsePeriod } from '../../domain/usage-bars.ts';
 import type { ConnForm, LimitKey, LimitsForm, SettingsField, SvcCause } from '../../domain/ai-settings.ts';
+import { ApiError } from '../../api/client.ts';
+import { errorText } from '../../i18n/errors.ts';
 import { localeTag, t } from '../../i18n/index.ts';
 import { render } from '../../state/actions.ts';
 import { S } from '../../state/store.ts';
 import type {
-  AiAdminUserRow, AiLimitsAnswer, AiModelList, AiService, AiSettings, AiSlot, AiUsage, GenAdminJob,
+  AiAdminUserRow, AiConnection, AiLimitsAnswer, AiModelList, AiService, AiSettings, AiSlot, AiUsage, GenAdminJob, ModelRef,
 } from '../../types/api.ts';
 
 const PERIOD_KEY = 'xexam.ais.usagePeriod';
@@ -78,6 +81,9 @@ export function writeSafetySub(sub: SafetySub): void {
 /** While the status panel is shown, the page checks again this often */
 export const RECHECK_MS = 10_000;
 
+/** A list of a tab is read again when the tab is chosen and the last read is older than this */
+export const STALE_MS = 10_000;
+
 /** One line of feedback under a control: green when it worked, red when it did not */
 export interface Msg { ok: boolean; text: string }
 
@@ -101,6 +107,8 @@ export interface PageState {
   // ---- connections: which card's form is open ('new', a connection id or none), and the save in progress
   open: 'new' | number | null;
   form: ConnForm | null;
+  /** The saved connection as it was when its form opened (null: a new one); a save compares with it and sends its `rev` */
+  formBase: AiConnection | null;
   fieldErr: Partial<Record<SettingsField, string>>;
   connBusy: boolean;
   connSecs: number;
@@ -119,13 +127,18 @@ export interface PageState {
   modelsError: string | null;
   /** The model chosen for the first AI+ switch-on (a `connectionId|model` key) */
   enableChoice: string;
+  /** That model was picked by the administrator, not preselected by the page */
+  enableByHand: boolean;
   enableBusy: boolean;
   enableMsg: Msg | null;
   slotBusy: Partial<Record<AiSlot, boolean>>;
   slotMsg: Partial<Record<AiSlot, Msg | null>>;
+  /** The pick being tested per row (null = follow the default): the row shows it until the answer is in */
+  picking: Partial<Record<AiSlot, ModelRef | null>>;
   /** The slot whose "type a model name" row is open */
   manualOpen: AiSlot | null;
-  featBusy: number | null;
+  /** The users whose feature boxes or free mode are being saved */
+  featBusy: Set<number>;
 
   // ---- users, usage, limits, AI banks
   users: AiAdminUserRow[] | null;
@@ -151,28 +164,38 @@ export interface PageState {
   featErr: Map<number, string>;
   featSaved: string;
   shareBusy: boolean;
+  /** When the lists of the tabs were last asked for (ms) */
+  readAt: { users: number; usage: number; gen: number };
 }
 
 function fresh(): PageState {
   return {
     settings: null, loadError: null, loading: false, wanted: true, phase: 'checking', svc: null, cause: null, svcBusy: false,
     svcTimer: null, panelSince: 0, failedAs: null, lastDownAt: 0, forbidden: false,
-    open: null, form: null, fieldErr: {}, connBusy: false, connSecs: 0, connTimer: null, connMsg: null, retest: {},
+    open: null, form: null, formBase: null, fieldErr: {}, connBusy: false, connSecs: 0, connTimer: null, connMsg: null, retest: {},
     connGroupOpen: readGroups(), connOnBusy: null,
-    models: null, modelsBusy: false, modelsError: null, enableChoice: '', enableBusy: false, enableMsg: null, slotBusy: {}, slotMsg: {},
-    manualOpen: null, featBusy: null,
+    models: null, modelsBusy: false, modelsError: null, enableChoice: '', enableByHand: false, enableBusy: false, enableMsg: null,
+    slotBusy: {}, slotMsg: {}, picking: {}, manualOpen: null, featBusy: new Set(),
     users: null, usersError: null, fnBusy: null, usage: null, usageDays: readPeriod(), usageError: null,
     retentionText: '', retentionError: null, retentionSaving: false,
     limits: null, limitsForm: null, limitsError: null, limitsFieldErr: null, limitsSaveError: null, limitsSaving: false, limitsTab: 'safety',
     genJobs: null, genJobsError: null, featErr: new Map(), featSaved: '', shareBusy: false,
+    readAt: { users: 0, usage: 0, gen: 0 },
   };
 }
 
 /** The one state object of the page */
 export const A: PageState = fresh();
 
+/** The tests of one connection wait for each other (the service refuses a second one meanwhile) */
+export const connTurns = createTurns();
+
+/** Why a test failed; "busy" here means another test of the connection (another device), not an answer of AI Chat */
+export const connErrorText = (e: unknown): string => (e instanceof ApiError && e.code === 'ai.busy' ? t('ai.set.testBusy') : errorText(e));
+
 /** Forgets everything (sign-out, another account) */
 export function resetState(): void {
+  connTurns.clear();
   if (A.svcTimer != null) window.clearTimeout(A.svcTimer);
   if (A.connTimer != null) window.clearInterval(A.connTimer);
   Object.assign(A, fresh());
@@ -188,6 +211,15 @@ export const onPage = (): boolean => S.route.name === 'aiSettings' && !S.authVie
 /** Redraws the page when it is the one on screen */
 export function redraw(): void {
   if (onPage()) render();
+}
+
+/** Whether a finished request may take the keyboard focus: nothing has it and no dialog is open */
+export const focusFree = (): boolean => (!document.activeElement || document.activeElement === document.body) && !document.querySelector('dialog[open]');
+
+/** Gives the focus back to a control that was disabled while its request ran. When the user went on to another field meanwhile
+ *  it stays there, and the page never scrolls */
+export function restoreFocus(id: string): void {
+  if (focusFree()) document.getElementById(id)?.focus({ preventScroll: true });
 }
 
 export const num = (n: number): string => n.toLocaleString(localeTag());

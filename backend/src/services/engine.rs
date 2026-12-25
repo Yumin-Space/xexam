@@ -113,7 +113,13 @@ pub trait Engine: Send + Sync + 'static {
     fn delete_record(&self, _user: i64, _id: i64) -> Result<bool, DbError> {
         Err(DbError::Unsupported)
     }
-    fn delete_all_records(&self, _user: i64, _with_stats: bool) -> Result<(), DbError> {
+    /// Every record of the user, or (v3.8) those with an id of at most `up_to`. Returns how many were deleted.
+    fn delete_records_up_to(
+        &self,
+        _user: i64,
+        _up_to: Option<i64>,
+        _with_stats: bool,
+    ) -> Result<usize, DbError> {
         Err(DbError::Unsupported)
     }
     /// `GET /api/settings`
@@ -254,6 +260,22 @@ pub trait Engine: Send + Sync + 'static {
             Some(_) => Err(DbError::Unsupported),
         }
     }
+    /// v3.8: [`Engine::apply_import_placed`] that refuses to retire more questions than the preview said (`previewed`; see
+    /// `Store::apply_import_previewed`). The default ignores the number.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_import_previewed(
+        &self,
+        v: &Viewer,
+        target: ImportTarget,
+        category: Option<i64>,
+        filename: &str,
+        sheets: &[ParsedSheet],
+        questions: &[Question],
+        previewed: Option<i64>,
+    ) -> Result<Option<(Value, i64)>, DbError> {
+        let _ = previewed;
+        self.apply_import_placed(v, target, category, filename, sheets, questions)
+    }
     /// `POST /api/banks/delete` as `v` (a bank manager: only their own banks, and only their own records go with it).
     /// `POST /api/banks/sheets/delete` as `v` (C-B1).
     fn delete_sheets_as(
@@ -378,8 +400,13 @@ impl Engine for RealEngine {
     fn delete_record(&self, user: i64, id: i64) -> Result<bool, DbError> {
         self.store.delete_record(user, id)
     }
-    fn delete_all_records(&self, user: i64, with_stats: bool) -> Result<(), DbError> {
-        self.store.delete_all_records(user, with_stats)
+    fn delete_records_up_to(
+        &self,
+        user: i64,
+        up_to: Option<i64>,
+        with_stats: bool,
+    ) -> Result<usize, DbError> {
+        self.store.delete_records_up_to(user, up_to, with_stats)
     }
     fn settings(&self, user: i64) -> Result<Value, DbError> {
         self.store.settings(user)
@@ -464,6 +491,19 @@ impl Engine for RealEngine {
     ) -> Result<Option<(Value, i64)>, DbError> {
         self.store
             .apply_import_placed(v, target, category, filename, sheets, questions)
+    }
+    fn apply_import_previewed(
+        &self,
+        v: &Viewer,
+        target: ImportTarget,
+        category: Option<i64>,
+        filename: &str,
+        sheets: &[ParsedSheet],
+        questions: &[Question],
+        previewed: Option<i64>,
+    ) -> Result<Option<(Value, i64)>, DbError> {
+        self.store
+            .apply_import_previewed(v, target, category, filename, sheets, questions, previewed)
     }
     fn delete_bank_as(
         &self,

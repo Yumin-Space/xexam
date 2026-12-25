@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { GenJob, GenStatus } from '../types/api.ts';
 import {
-  ACCEPT, acceptFile, approxOf, countLabels, foundOf, awaitsConfirm, cardLines, confirmText, cutOf, extOf, fileStem, fileTypeOf, fmtSize, IMPORT_EXTS, importName, importView,
+  ACCEPT, acceptFile, approxOf, countLabels, foundOf, awaitsConfirm, cardLines, confirmText, cutOf, extOf, fileStem, fileTypeOf, fmtSize, IMPORT_EXTS, importName, importNotes, importView, STOP_KEY,
 } from './ai-import.ts';
 
 const gen = (o: Partial<GenStatus> = {}): GenStatus => ({
@@ -268,4 +268,17 @@ test('A-OWNER-84: an import job cancels with import words, generation keeps its 
   setUiLang('en');
   assert.equal(tn('aigen.card.calls', 1, { calls: 1 }), '1 call this run');
   setUiLang('zh');
+});
+
+test('v3.8: the confirm step names questions that are too long and answers the file does not state; the done card says why it ended early', () => {
+  const long = Array.from({ length: 12 }, (_, i) => i + 1);
+  assert.deepEqual(importNotes(job()), []);
+  assert.deepEqual(importNotes(job({ tooLong: [7] })), [{ key: 'aigen.imp.note.tooLong', params: { n: 1, list: '7' }, muted: true }]);
+  assert.deepEqual(importNotes(job({ unreadable: 2, pages: 9 })), [{ key: 'aigen.imp.note.pages', params: { n: 2, pages: 9 }, muted: true }]);
+  assert.equal(importNotes(job({ tooLong: long }))[0]?.params['list'], '1, 2, 3, 4, 5, 6, 7, 8, 9, 10 …');
+  const keys = (o: Partial<GenJob>): string[] => cardLines(job(o), null)!.lines.map((l) => l.key);
+  assert.deepEqual(keys({ phase: 'confirm', mode: 'questions', goal: 20, total: 20, tooLong: [7], aiAnswers: 3 }), ['aigen.imp.card.confirmQ', 'aigen.imp.note.tooLong', 'aigen.imp.note.aiAnswers']);
+  // on the finished card the skipped questions are already named
+  assert.deepEqual(keys({ state: 'done', made: 15, goal: 20, skipped: [16, 17, 18, 19, 20], tooLong: [20], aiAnswers: 3, stop: 'ai.gen.timeout' }),
+    ['aigen.imp.card.donePartial', STOP_KEY, 'aigen.imp.note.aiAnswers']);
 });

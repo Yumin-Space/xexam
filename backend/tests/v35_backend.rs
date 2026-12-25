@@ -411,8 +411,13 @@ fn delete_a(x: &Exams, viewer: &Viewer, with_records: bool) {
         .expect("delete")
         .expect("deleted");
     assert_eq!(x.e.int("SELECT COUNT(*) FROM questions"), 5);
-    // the wrong-answer statistics of the deleted questions go for every user, whoever deletes
-    assert_eq!(x.e.int("SELECT COUNT(*) FROM user_stats"), 2);
+    // v3.8: the statistics follow the records: everyone's for an administrator, the own ones for a bank manager, or nobody's
+    let stats = match (with_records, viewer.admin) {
+        (false, _) => 6,
+        (true, false) => 4,
+        (true, true) => 2,
+    };
+    assert_eq!(x.e.int("SELECT COUNT(*) FROM user_stats"), stats);
 }
 
 #[test]

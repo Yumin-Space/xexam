@@ -17,6 +17,7 @@
 //! only the viewer's visible banks are read; bank mode needs a bank the viewer may manage (the banks Bank management lists).
 //! The permission to generate is "administrator, or AI+ on and may manage banks".
 use super::banks::{bank_owner, insert_bank, is_ai_bank, unique_name, viewer_of, NewBankShare};
+use super::study::{stem_pictures, StudyLang};
 use super::{question_data_json, Store};
 use crate::database::MASTER_STREAK;
 use crate::error::DbError;
@@ -1120,6 +1121,8 @@ const CORPUS_PAGE_BYTES: usize = 3_500_000;
 const CORPUS_STEM_CHARS: usize = 600;
 const CORPUS_OPTION_CHARS: usize = 150;
 const CORPUS_EXPL_CHARS: usize = 400;
+/// The description of a question's pictures (all of them together).
+const CORPUS_ALT_CHARS: usize = 200;
 
 /// What `POST /internal/ai/gen/corpus` asks (after validation): the source selection of [`GenSourceReq`] (its `max` is
 /// not used), the offset and the page size (1 ..= 200).
@@ -1262,7 +1265,7 @@ fn corpus_item(id: &str, sheet: &str, q: &Question, diff: Option<&'static str>) 
             .collect(),
         Answer::Indexes(_) => Vec::new(),
     };
-    json!({
+    let mut item = json!({
         "id": id,
         "sheet": sheet,
         "kind": if q.kind == Kind::Multi { "multi" } else { "single" },
@@ -1271,7 +1274,17 @@ fn corpus_item(id: &str, sheet: &str, q: &Question, diff: Option<&'static str>) 
         "answer": answer,
         "explanation": tri_present(&explanation),
         "diff": diff,
-    })
+    });
+    // v3.8: the model gets no pictures, so it is told that the question has some (not in the stem: that text is compared
+    // with the new questions)
+    if let (Some((n, alt)), Some(m)) = (stem_pictures(q, StudyLang::En), item.as_object_mut()) {
+        let mut pictures = json!({ "n": n });
+        if !alt.is_empty() {
+            pictures["alt"] = json!(cut(&alt, CORPUS_ALT_CHARS));
+        }
+        m.insert("pictures".into(), pictures);
+    }
+    item
 }
 
 impl Store {
@@ -1459,6 +1472,36 @@ mod tests {
             answer: answer.iter().map(|s| (*s).to_string()).collect(),
             explanation: tri("why"),
         }
+    }
+
+    #[test]
+    fn the_corpus_says_that_a_question_has_pictures() {
+        let mut q = build_question(&aq("Which spoon?", 3, &["A"], false));
+        let picture = |at: &str, lang: &str, alt: &str| crate::models::Figure {
+            at: at.into(),
+            lang: lang.into(),
+            hash: "0".repeat(32),
+            w: 10,
+            h: 10,
+            alt: alt.into(),
+            data: None,
+        };
+        let pictures = |q: &Question| corpus_item("q", "S", q, None).get("pictures").cloned();
+        assert_eq!(pictures(&q), None);
+        // a picture of the explanation is not part of the question
+        q.figures = vec![picture("explain", "en", "The answer")];
+        assert_eq!(pictures(&q), None);
+        q.figures.push(picture("stem", "zh", "一把勺子"));
+        assert_eq!(pictures(&q), Some(json!({"n": 1, "alt": "一把勺子"})));
+        // one language is counted, English first
+        q.figures.push(picture("stem", "en", "A spoon"));
+        q.figures.push(picture("stem", "en", &"x".repeat(300)));
+        let p = pictures(&q).expect("pictures");
+        assert_eq!(p["n"], 2);
+        let alt = p["alt"].as_str().expect("alt");
+        assert!(alt.starts_with("A spoon; x") && alt.chars().count() == CORPUS_ALT_CHARS);
+        q.figures = vec![picture("stem", "en", "")];
+        assert_eq!(pictures(&q), Some(json!({"n": 1})));
     }
 
     #[test]

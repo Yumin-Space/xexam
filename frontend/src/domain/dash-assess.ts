@@ -1,6 +1,6 @@
 // v2.6: pure logic of the Home AI study assessment capsule: the shape of GET /api/ai/assess/latest, the run state of a
 // generation that streams into the card, and which button the card offers. No DOM, no fetch.
-import type { ControlState } from './ai-plus.ts';
+import type { ControlState, ReplyLang } from './ai-plus.ts';
 import type { AskError } from './ai-study.ts';
 
 /** The saved assessment of the viewer (one per user; a new one replaces it) */
@@ -15,6 +15,8 @@ export interface AssessSaved {
   answered: number | null;
   /** Sent to administrators only */
   model: string | null;
+  /** The language it is written in; null = not known (an older server) */
+  lang: ReplyLang | null;
 }
 
 export interface AssessLatest {
@@ -47,6 +49,7 @@ export function parseAssessLatest(json: unknown): AssessLatest | null {
       records: num(a.records),
       answered: num(a.answered),
       model: str(a.model),
+      lang: a.lang === 'en' || a.lang === 'zh-CN' || a.lang === 'ja' ? a.lang : null,
     }
     : null;
   return { assess, today: str(o.today) ?? '', perDay: num(o.perDay), remaining: num(o.remaining), running: o.running === true };
@@ -121,6 +124,10 @@ export function assessDay(a: Pick<AssessSaved, 'day' | 'createdAt'>): string {
   const p = (n: number): string => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
+
+/** The language of a saved text that is not in the Settings language (the card says so); null = nothing to say */
+export const assessOtherLang = (a: Pick<AssessSaved, 'lang'>, settingsLang: ReplyLang): ReplyLang | null =>
+  a.lang !== null && a.lang !== settingsLang ? a.lang : null;
 
 /** The muted meta line "N left today" when the viewer has a limit and some runs left; null otherwise */
 export const remainingNote = (remaining: number | null): number | null => (remaining !== null && remaining > 0 ? remaining : null);

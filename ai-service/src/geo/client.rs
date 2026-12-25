@@ -30,8 +30,9 @@ fn transport(e: &reqwest::Error) -> Failure {
 }
 
 /// `GET`s the filled URL: the whole exchange (connect, answer headers, body) has to end within `total`. A 3xx is a
-/// `redirect` (never followed), another non-2xx status an `httpStatus`, more than 64 KiB of body `tooLarge`, and a body
-/// that is not a JSON object `notJson`.
+/// `redirect` (never followed), a 429 `rateLimited` (the provider's quota is used up; the backend then pauses the
+/// lookups of old records instead of giving the address up), another non-2xx status an `httpStatus`, more than 64 KiB of
+/// body `tooLarge`, and a body that is not a JSON object `notJson`.
 pub async fn fetch(
     client: &reqwest::Client,
     total: Duration,
@@ -51,7 +52,11 @@ pub async fn fetch(
     }
     if !(200..300).contains(&status) {
         return Err(Failure {
-            code: FailureCode::HttpStatus,
+            code: if status == 429 {
+                FailureCode::RateLimited
+            } else {
+                FailureCode::HttpStatus
+            },
             status: Some(status),
             message: None,
         });

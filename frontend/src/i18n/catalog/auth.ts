@@ -1,5 +1,5 @@
 // UI text of the "auth" area: the sign-in page, the "choose a new password" page, and the password checks shared with
-// Settings > Account and User management. Keys are prefixed with "auth.". zh and ja must define every English key.
+// the Profile page and User management. Keys are prefixed with "auth.". zh and ja must define every English key.
 import { defineCatalog } from '../define.ts';
 
 export default defineCatalog({
@@ -17,7 +17,6 @@ export default defineCatalog({
     'auth.caps': 'Caps Lock is on.',
     'auth.lang.label': 'Language',
     'auth.note.signedOut': 'You have signed out.',
-    'auth.note.expired': 'Your session has ended: it expired, or your account was changed. Sign in again to continue where you left off.',
     'auth.err.missing': 'Enter your e-mail and password.',
     'auth.err.email': 'Sign in with your e-mail address; your username cannot be used to sign in.',
     'auth.err.tooMany': 'Too many failed attempts. Try again in {wait}.',
@@ -63,8 +62,8 @@ export default defineCatalog({
   },
   zh: {
     'auth.signin.title': '登录',
-    'auth.signin.lead': '请用你的 Xexam 账户登录。',
-    'auth.signin.hint': '还没有账户？请让这个 Xexam 的管理员为你创建。',
+    'auth.signin.lead': '请用你的 Xexam 账号登录。',
+    'auth.signin.hint': '还没有账号？请让这个 Xexam 的管理员为你创建。',
     'auth.firstRun': '首次启动：请用账号 {name} 和密码 admin 登录，登录后会马上请你设置自己的密码。',
     'auth.signin.submit': '登录',
     'auth.signin.busy': '正在登录…',
@@ -75,7 +74,6 @@ export default defineCatalog({
     'auth.caps': '大写锁定已打开。',
     'auth.lang.label': '语言',
     'auth.note.signedOut': '你已退出登录。',
-    'auth.note.expired': '登录已失效：可能已过期，或者你的账户被修改了。重新登录后可以从刚才的地方继续。',
     'auth.err.missing': '请输入邮箱和密码。',
     'auth.err.email': '请用邮箱登录，用户名不能用来登录。',
     'auth.err.tooMany': '失败次数太多，请在 {wait}后再试。',
@@ -130,7 +128,6 @@ export default defineCatalog({
     'auth.caps': 'Caps Lock がオンになっています。',
     'auth.lang.label': '言語',
     'auth.note.signedOut': 'ログアウトしました。',
-    'auth.note.expired': 'セッションが終了しました。有効期限が切れたか、アカウントが変更された可能性があります。もう一度ログインすると、中断したところから続けられます。',
     'auth.err.missing': 'メールアドレスとパスワードを入力してください。',
     'auth.err.email': 'メールアドレスでログインしてください。ユーザー名ではログインできません。',
     'auth.err.tooMany': 'ログインの失敗が多すぎます。{wait}後にもう一度お試しください。',

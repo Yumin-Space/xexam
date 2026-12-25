@@ -126,7 +126,7 @@ fn a_v7_file_migrates_to_v8_with_a_backup_and_the_backfill() {
             &c,
             "SELECT actor || '|' || action || '|' || detail || '|' || result FROM activity_log"
         ),
-        "system|system.migrate|{\"from\":7,\"to\":14}|ok"
+        "system|system.migrate|{\"from\":7,\"to\":15}|ok"
     );
     // fresh == migrated
     assert_eq!(master(&db), master(&fresh));
@@ -455,8 +455,30 @@ fn the_signin_info_switch_only_hides_and_the_clear_wipes() {
     // the explicit clear: users and sessions in one step, the log in batches; the device and the switch stay
     assert_eq!(s.clear_signin_info().expect("clear"), 2);
     assert_eq!(s.clear_signin_info().expect("clear"), 0);
-    assert_eq!(s.clear_activity_ip(100).expect("clear"), 1);
-    assert_eq!(s.clear_activity_ip(100).expect("clear"), 0);
+    let (n, last) = s.clear_activity_ip(0, 100).expect("clear");
+    assert_eq!((n, last.is_some()), (1, true));
+    assert_eq!(s.clear_activity_ip(0, 100).expect("clear"), (0, None));
+    // batches go on after the last row: 12 rows with an address between 12 without one, five at a time
+    let with = row(NOW, "bank.import", None);
+    let without = ActivityRow {
+        ip: None,
+        country: None,
+        region: None,
+        city: None,
+        ..with.clone()
+    };
+    for _ in 0..12 {
+        s.activity_insert(&[without.clone(), with.clone()])
+            .expect("insert");
+    }
+    let (mut after, mut sizes) = (0, Vec::new());
+    while let (n, Some(last)) = s.clear_activity_ip(after, 5).expect("batch") {
+        assert!(last > after);
+        sizes.push(n);
+        after = last;
+    }
+    assert_eq!(sizes, [5, 5, 2]);
+    assert_eq!(s.clear_activity_ip(0, 5).expect("clear"), (0, None));
     let c = raw(&db);
     assert_eq!(count(&c, USERS_WITH_INFO), 0);
     assert_eq!(
@@ -973,6 +995,7 @@ fn a_repeated_attempt_save_writes_nothing_and_returns_the_same_record() {
     let tag = SessionTag {
         key: Some("a".repeat(32)),
         started_at: Some(1_794_000_000),
+        ago: 0,
     };
     let a = attempt(&[("q1", true), ("q2", false)], AttemptKind::Exam);
     let first = s

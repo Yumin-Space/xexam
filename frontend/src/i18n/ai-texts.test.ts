@@ -9,14 +9,14 @@ import aiplus from './catalog/aiplus.ts';
 import settings from './catalog/settings.ts';
 import users from './catalog/users.ts';
 import { ApiError } from '../api/client.ts';
-import { aiCodeText, errorText, knownAiCode, studyErrorText } from './errors.ts';
-import { setUiLang } from './index.ts';
+import { aiCodeText, errorText, genCodeText, knownAiCode, studyErrorText } from './errors.ts';
+import { setUiLang, tn } from './index.ts';
 import { localizeServerMessage } from './server-messages.ts';
 
 test('the administrator notice of AI Chat says what administrators can see, in all three languages', () => {
-  assert.equal(ai.en['ai.adminNotice'], 'Admins can view and delete your AI chats and memories.');
-  assert.equal(ai.zh['ai.adminNotice'], '管理员可查看、删除你的 AI 对话、记忆和用量。');
-  assert.equal(ai.ja['ai.adminNotice'], '管理者は AI の会話・メモリー・利用量を見て削除できます。');
+  assert.equal(ai.en['ai.adminNotice'], 'Admins can see usage and view / delete chats and memories.');
+  assert.equal(ai.zh['ai.adminNotice'], '管理员可查看、删除你的 AI 对话和记忆，也能看到用量。');
+  assert.equal(ai.ja['ai.adminNotice'], '管理者は会話とメモリーを閲覧・削除でき、利用量も見られます。');
 });
 
 test('the tips of Select all / Deselect all quote "Include banks imported later" exactly', () => {
@@ -79,8 +79,6 @@ test('round 2: the exact Chinese words of the owner', () => {
   assert.equal(ai.zh['ai.badge.suspended'], 'AI+ 功能已被暂停使用。');
   assert.equal(ai.zh['ai.badge.tip.on'], 'AI+ 功能已开启');
   assert.equal(ai.zh['ai.badge.unavailable'], 'AI 暂时无法使用，请稍后再试或联系管理员。');
-  assert.equal(ai.zh['ai.set.fn.suspend'], '暂停');
-  assert.equal(ai.zh['ai.set.fn.resume'], '恢复');
   assert.equal(ai.zh['ai.set.fn.suspended'], '已暂停');
   assert.equal(ai.zh['ai.err.serviceOff'], '请先在 AI 设置里开启 AI+ 功能。');
   assert.equal(ai.zh['ai.err.disabled'], 'AI+ 功能暂时不可用。');
@@ -145,11 +143,9 @@ test('the language names are the languages own names', () => {
 
 test('owner decisions of 2026-11-12: pause / resume everywhere, one name, no container name for users', () => {
   const langs = ['en', 'zh', 'ja'] as const;
-  assert.deepEqual([ai.en['ai.set.fn.suspend'], ai.en['ai.set.fn.resume'], ai.en['ai.set.fn.suspended']], ['Pause', 'Resume', 'Paused']);
-  assert.deepEqual([ai.zh['ai.set.fn.suspend'], ai.zh['ai.set.fn.resume'], ai.zh['ai.set.fn.suspended']], ['暂停', '恢复', '已暂停']);
-  assert.deepEqual([ai.ja['ai.set.fn.suspend'], ai.ja['ai.set.fn.resume'], ai.ja['ai.set.fn.suspended']], ['一時停止', '再開', '一時停止中']);
+  assert.deepEqual(langs.map((l) => ai[l]['ai.set.fn.suspended']), ['Paused', '已暂停', '一時停止中']);
   const fnKeys = Object.keys(ai.en).filter((k) => k.startsWith('ai.set.fn.') || ['ai.badge.suspended', 'ai.err.suspended', 'ai.err.adminAlways', 'ai.readOnlySuspended', 'ai.noAccess.suspended'].includes(k));
-  assert.ok(fnKeys.length >= 10);
+  assert.ok(fnKeys.length >= 8);
   for (const key of fnKeys) {
     assert.ok(!/停用|启用|停止/.test(ai.zh[key as keyof typeof ai.zh] ?? ''), `zh ${key}`);
     assert.ok(!/(^|[^時])停止/.test(ai.ja[key as keyof typeof ai.ja] ?? ''), `ja ${key}`);
@@ -163,9 +159,6 @@ test('owner decisions of 2026-11-12: pause / resume everywhere, one name, no con
   }
   assert.equal(ai.zh['ai.set.enabled'], 'AI+ 功能已开启。');
   assert.equal(ai.zh['ai.set.disabled'], 'AI+ 功能已关闭。');
-  assert.equal(ai.en['ai.set.state.on'], 'AI+ feature on');
-  assert.equal(ai.zh['ai.set.state.off'], 'AI+ 功能已关闭');
-  assert.equal(ai.ja['ai.set.state.on'], 'AI+ 機能はオン');
   // only administrators see the container: every user text outside the settings page and the *Admin keys leaves it out
   const userKeys = Object.keys(ai.en).filter((k) => !k.startsWith('ai.set.') && !k.endsWith('Admin') && !k.startsWith('ai.badge.tip.admin') && k !== 'ai.err.guard');
   for (const lang of langs) {
@@ -181,14 +174,11 @@ test('owner decisions of 2026-11-12: pause / resume everywhere, one name, no con
   assert.ok(!/メモ(?!リー)/.test(ai.ja['ai.set.user.noData'] + ai.ja['ai.set.user.clearMemories.ask']));
 });
 
-test('UX findings: saving turns the AI+ feature off and says what to do; test lines and keep-on name the feature', () => {
-  assert.equal(ai.en['ai.set.savedOff'], 'The AI settings were saved. The AI+ feature is now off for everyone: test the new settings, then turn the AI+ feature on again.');
-  assert.equal(ai.en['ai.set.testOk'], 'The test worked ({ms} ms). You can turn on the AI+ feature now.');
+test('UX findings: the texts about testing and turning on name the feature', () => {
   assert.equal(ai.zh['ai.err.notVerified'], '请先保存设置并测试成功，再开启 AI+ 功能。');
-  assert.equal(ai.ja['ai.set.testKeepOn'], 'AI+ 機能はオンのままです。プロバイダー側の一時的な問題のようです。');
   assert.ok(ai.en['ai.set.keyProblem'].endsWith('then test and turn on the AI+ feature.'));
   for (const lang of ['en', 'zh', 'ja'] as const) {
-    assert.ok(!/enable AI|开启 AI。|AI を有効/.test(ai[lang]['ai.set.testOk'] + ai[lang]['ai.err.notVerified'] + ai[lang]['ai.set.keyProblem']), lang);
+    assert.ok(!/enable AI|开启 AI。|AI を有効/.test(ai[lang]['ai.err.notVerified'] + ai[lang]['ai.set.keyProblem']), lang);
   }
 });
 
@@ -208,12 +198,9 @@ test('v0.9: the owner\'s exact Chinese words of the AI+ study features, and the 
   // D6: the v0.8 text of the retry refusal is kept
   assert.equal(ai.en['ai.err.notRetryable'], 'This answer cannot be retried.');
   assert.equal(ai.zh['ai.err.notRetryable'], '这个回答不能重试。');
-  // the AI+ feature wording is untouched
-  assert.equal(ai.en['ai.set.state.on'], 'AI+ feature on');
-  assert.equal(ai.ja['ai.set.state.on'], 'AI+ 機能はオン');
   // every "By feature" label exists in all three languages
   for (const lang of ['en', 'zh', 'ja'] as const) {
-    for (const p of ['chat', 'hint', 'explain', 'summary']) assert.ok(ai[lang][`ai.set.usage.purpose.${p}` as keyof typeof ai.en], `${lang} ${p}`);
+    for (const p of ['chat', 'hint', 'explain', 'summary', 'assess', 'generate', 'import']) assert.ok(ai[lang][`ai.set.usage.purpose.${p}` as keyof typeof ai.en], `${lang} ${p}`);
   }
 });
 
@@ -234,4 +221,26 @@ test('every error code of the AI service has a front-end text (no Chinese server
   assert.ok(codes.length > 50);
   const missing = codes.filter((c) => !knownAiCode(c));
   assert.deepEqual(missing, []);
+});
+
+test('one connection and one model read right in English', () => {
+  setUiLang('en');
+  assert.equal(tn('ai.set.card.conn.allOk', 1), '1 connection, working');
+  assert.equal(tn('ai.set.card.conn.allOk', 2), '2 connections, all working');
+  assert.equal(tn('ai.set.card.conn.someBad', 1, { bad: 1 }), '1 connection, with a problem');
+  assert.equal(tn('ai.set.card.conn.someOff', 1, { on: 0 }), '1 connection, 0 on');
+  assert.equal(tn('ai.set.conn.ok', 1), 'Connected. 1 model found');
+});
+
+test('a refused import file without an extension: no empty brackets', () => {
+  try {
+    for (const lang of ['en', 'zh', 'ja'] as const) {
+      setUiLang(lang);
+      const none = genCodeText('ai.import.type', { ext: '' }) ?? '';
+      assert.ok(none.includes('.pdf') && !/\(\)|（）/.test(none), none);
+      assert.ok(genCodeText('ai.import.type', { ext: 'zip' })?.includes('.zip'), lang);
+    }
+  } finally {
+    setUiLang('en');
+  }
 });

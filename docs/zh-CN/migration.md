@@ -4,6 +4,7 @@
 
 > 本文覆盖每一条升级路径，最新的在前。从 v0.8 → v0.9 起，每一节的名字就是下面这一条的名字（例如 **v3.0 → v3.1**）；更早的各节用编号：
 >
+> - **v3.7 → v3.8**：三个镜像一起 `docker compose pull` 和 `docker compose up -d`。启动时主数据库升到 schema 15，AI 数据库升到 schema 12，各自先写自己的副本（`backups/xexam-schema14-<日期时间>.db`、`backups/xexam-ai-schema11-<日期时间>.db`）。没有新变量，也不用改 `docker-compose.yml`。数据库很大时，第一次启动可能要几分钟。回退到 v3.7：主数据库不用恢复，AI 数据库需要恢复副本或执行两行 SQL。
 > - **v3.6 → v3.7**：三个镜像 `docker compose pull` 和 `docker compose up -d`。主库启动时先写副本 `backups/xexam-schema13-<日期-时间>.db`，再升到 schema 14（多一张存图片的表）；AI 库仍是 schema 11。没有新变量，也不用改 `docker-compose.yml`。如果你自己在 Xexam 前面放了反向代理，请让它允许 80 MB 的上传。回退到 v3.6 不需要恢复数据。
 > - **v3.5 → v3.6**：三个镜像 `docker compose pull` 和 `docker compose up -d`，不用做别的。schema 没有变化（主库 schema 13，AI 库 schema 11），没有新变量，也不用改 `docker-compose.yml` 或 Nginx。回退到 v3.5 不需要恢复数据。
 > - **v3.1 → v3.5**（从 v3.1.1、v3.2、v3.3、v3.4 升级也一样）：只需要 `docker compose pull` 和 `docker compose up -d`，不必做别的。schema 没有变化（主库 schema 13，AI 库 schema 11），没有新变量。只有在 `.env` 里设置了 `XEXAM_PUSH_SUBJECT` 或 `XEXAM_PUSH_VAPID_KEY`，或者使用自带的 `cloudflared` 时，才需要新的 `docker-compose.yml`。回退不需要恢复数据。
@@ -39,6 +40,64 @@
 > **从更早的版本直接升级到 v1.0**，用当前的镜像会一次做完下面各节的每一步：写一份以数据库原来的 schema 命名的备份，然后迁移到当前的 schema（主数据库是 6，AI 数据库是 4）。下面各节是为它们升级到的那个版本写的，所以某一节写 schema 5 的地方，v1.0 最后停在 schema 6，日志里会写 `Upgraded the database to schema 6`，`/api/info` 显示 `1.0`，ai-service 创建的数据库是 schema 4。
 >
 > **从 v0.6 或更早的版本升级，都会下架你所有的题。** 从 v0.7 起只能导入六列 Excel 格式，每次启动都会下架从以前版本的三列和四列格式导入的题；v0.6 及更早版本的每道题都是这两种格式之一。题库、学习记录和统计保留。升级之前请为每份工作簿准备好六列格式的版本（见 [usage.md](usage.md) 第 12 节），升级之后用它更新每个题库（第 2.4 节）。
+
+## v3.7 → v3.8
+
+### 有什么变化
+
+对使用 Xexam 的人：
+
+- **没做完的考试或练习属于账户。** 登录同一个账户的每台设备上都能接着做；做完或放弃之后，它在所有地方都消失。升级之前开始的考试或练习还在当时用的那个浏览器里；下次在那里打开 Xexam 时，浏览器会把它发给服务器。**如果两个浏览器各有一份旧的没做完的，两份都会出现**在主页和 **考试&练习** 上：接着做一份，另一份不需要就放弃。没做完的会话在最后一次改动之后，服务器保留 90 天。
+- **练习里从没核对过的题不再进错题本**，也不再计入它的统计。它在那次练习的成绩里仍然算未作答。考试和以前一样，错题本里已有的条目保留。
+- **删除题库里的单个工作表**时，不勾选学习记录那一项，就会保留所有用户的错题本；以前总是一起删掉。
+- **导入 Excel**：能认出更多种答案写法；可以有两种读法的单元格会列为读不懂，而不是去猜。更新题库时，以前读错的题（例如题干里有列表）会作为新题导入，没有历史记录，读错的那道下架。其他题的统计都保留。
+
+对服务器：
+
+- **主数据库**从 schema 14 升到 **schema 15**：`saved_sessions` 多四个列，另有六个索引；没有任何一行改变。**AI 数据库**从 schema 11 升到 **schema 12**：多一个列 `messages.answer_key` 和一个索引。详情见 [database.md](database.md) 第 6.25 和 8.2l 节。
+- **备份命令**：`docker compose exec backend xexam-backend backup` 在 Xexam 运行时写出主数据库的完整副本。**如果你自己的脚本会复制运行中的服务器的 `xexam.db`、`xexam.db-wal` 和 `xexam.db-shm`，请改掉**：这样的副本可能是坏的（[deployment.md](deployment.md) 第 5 节）。
+- **Nginx 的请求上限变小了**：普通 API 请求 64 KB，考试、AI 请求和上传更大（[security.md](security.md) 第 9 节）。程序自己的请求远低于这些上限。
+- **`XEXAM_PARSE_TIMEOUT_SECS`** 最多到 80；更大的值启动时给一条警告，按 80 算。
+- **调用 API 的脚本**一般照常工作。要留意的有：`POST /api/attempt` 最多接受 10,000 个结果（更多就是 400；以前超过 2,000 的部分被截掉），`GET /api/records` 按完成时间排序，除了上面说的那些路由，超过 64 KB 的请求体得到 413（[api.md](api.md)）。
+
+### 升级之前
+
+- **三个镜像一起升级。** 它们是配套的；新旧混用只能是升级那几分钟里的事。
+- **自动写的副本**：后端第一次启动时，在 `xexam_backend_data` 里写 `/data/backups/xexam-schema14-<日期时间>.db`；ai-service 第一次启动时，在 `xexam_ai_data` 里写 `/data/backups/xexam-ai-schema11-<日期时间>.db`。请为每个数据库留出大约和它一样大的可用磁盘空间。副本写不出来时，那个服务不启动，它的数据库保持不变。`push-vapid.key` 和 `secret.key` 不在这些副本里。
+- **你自己的备份**：v3.7 还没有备份命令，所以请停止 Xexam，打包两个卷（[database.md](database.md) 第 5 节和第 8.4 节）。
+- **要多久**：慢的是写副本，所以取决于数据库的大小和磁盘的速度。小的数据库只要几秒；带很多图片的数据库在慢的磁盘上要几分钟。这段时间里程序没有响应。
+- 如果你把 frontend 镜像里的 Nginx 配置换成了自己的，请看 [deployment.md](deployment.md) 第 6 节的 v3.8 注意事项。
+
+### 升级
+
+`docker compose pull`，再 `docker compose up -d`。`docker-compose.yml`、`.env` 和数据卷都保持原样。`docker compose logs -f backend` 会显示什么时候完成：`Upgraded the database to schema 15. A copy of the previous version was saved first: /data/backups/xexam-schema14-….db …`；`docker compose logs ai-service` 里写 `Upgraded the AI database to schema 12. A copy of the previous version was saved first: …`。
+
+- `docker compose up -d` 结束时 frontend 还没有启动（后端用的时间超过了健康检查允许的 10 分钟）：等上面那一行出现，再运行一次 `docker compose up -d`。中途不要停止后端；万一停了，也不会丢东西：数据库没有变，下次启动会重新开始。
+- `xexam.db` 里没用到的空间很多时，同一次启动还会把它还给磁盘（`Gave unused room in the database file back to the disk: …`）。
+- 还开着 Xexam 的**每台设备都要重新加载一次**，安装的应用也一样。v3.7 的页面能继续用，但它的没做完的考试只留在自己那里。
+
+### 检查
+
+程序菜单里显示 **Xexam v3.8**。在一台设备上开始一次练习，答一道题，再用同一个账户在另一台设备上打开 **主页**：那里有 **没做完的练习** 卡片，并写着上次是在哪台设备上做的。`docker compose exec backend xexam-backend backup` 输出 `Saved /data/backups/xexam-manual-….db (… MB).`
+
+### 回退到 v3.7
+
+1. `docker compose stop`。
+2. **主数据库不用恢复**：v3.7 会原样打开它（[database.md](database.md) 第 6.26 节）。没做完的考试又只在保存着它的浏览器里；重要的请在回退之前做完。
+3. **AI 数据库要做一步**，因为 v3.7 的 ai-service 不接受 schema 12。不做的话 AI 不可用，其他照常。两种做法选一种：
+
+   ```bash
+   # A. 全部保留：把新加的那一列去掉，再把 schema 编号改回去（需要能上网，以便安装 sqlite 工具）
+   docker run --rm -v xexam_ai_data:/data alpine sh -c "apk add --no-cache sqlite && sqlite3 /data/xexam-ai.db 'ALTER TABLE messages DROP COLUMN answer_key; UPDATE meta SET value = 11 WHERE value = 12;' && chown 10001:10001 /data/xexam-ai.db*"
+
+   # B. 或者恢复升级之前的副本（之后写入的 AI 设置、对话、记忆和用量都会丢失）
+   docker run --rm -v xexam_ai_data:/data alpine ls -l /data/backups
+   docker run --rm -v xexam_ai_data:/data alpine sh -c 'rm -f /data/xexam-ai.db-wal /data/xexam-ai.db-shm && cp /data/backups/xexam-ai-schema11-20261111-140501.db /data/xexam-ai.db'
+   ```
+
+4. 把三个镜像的 `:latest` 改成 `:v3.7`，再运行 `docker compose up -d`。
+
+想让主数据库完全回到升级前的状态，就恢复 `backups/xexam-schema14-<日期时间>.db`（[database.md](database.md) 第 5 节）；之后写入的一切都会丢失。以后再升级到 v3.8 就是一次普通的升级。要回退到更早的版本，接着看下一节。
 
 ## v3.6 → v3.7
 
@@ -384,7 +443,7 @@ v2.0 是一次数据库整理：Xexam 的外观和行为都不变。
 - `/api/info` 和**关于**页面显示 `2.0`。
 - 后端日志里有 `Upgraded the database to schema 11` 和它写的副本；只有清理过东西时才有：`Removed <n> orphaned rows of <relation> (copy in the backup).`、`Detached <n> questions from a missing bank; they are kept in the legacy bank.` 和 `Removed the unused legacy table <stats|settings> (<n> rows, …)`。以 `Warning: <n> user identity stamps are shared by more than one user` 开头的一行表示有重复：见 6.17。
 - ai-service 日志里有 `Upgraded the AI database to schema 10` 和 `Removed the unused legacy table secrets (<n> rows) and <k> unused columns (copy in the backup).`
-- 如果升级失败，日志写 `cannot open database: the upgrade to schema 11 stopped (<原因>). Nothing was changed; a copy is kept at <路径>.`（AI 一侧是 `cannot upgrade the AI database`）。文件原封不动，副本保留，下次启动再试（再次失败时写的副本会被删掉，所以只留一份）。
+- 如果升级失败，日志写 `cannot open database: the database upgrade stopped (<原因>). Nothing was changed; a copy is kept at <路径>.`（AI 一侧是 `cannot upgrade the AI database`）。文件原封不动，副本保留，下次启动再试（再次失败时写的副本会被删掉，所以只留一份）。
 
 ### 回滚到 v1.9
 
@@ -421,11 +480,14 @@ v2.0 是一次数据库整理：Xexam 的外观和行为都不变。
 
 ## v1.5 → v1.6
 
+（v1.5 本身只改了 CI，没有单独的一节：升级到它什么都不用做。）
+
 ### 有什么变化
 
 - **主数据库**在新后端第一次启动时，先写一份备份副本 `backups/xexam-schema9-<date-time>.db`，然后从 schema 9 升到 **schema 10**，只做一次。这一步只增不改：`users` 增加 `can_download_banks`（默认 0，即关）。所以升级之后只有管理员能下载题库，直到你在**用户管理**的题库对话框里给别的用户勾选 **下载题库**。日志行是 `system.migrate`，`from` 为 9，`to` 为 10。
 - **AI 数据库**的 schema 仍是 8：`model_slots` 增加可为 NULL 的列 `effort`（思考强度；空 = 默认，什么都不发送），在 ai-service 启动时自动添加，不需要备份副本。
 - 新功能：题库下载（Excel 和 Word）、每个功能的思考强度、结构化的 AI 出题回答、登录所在地的补查，见[更新日志](changelog.md)。
+- **Nginx** 现在也把 `X-Geo-*` 传给 ai-service（只来自受信任的代理），所以 ai-service 写进**系统日志**的行也带有 Cloudflare 的所在地（不用设置）。如果你用外部查询 API，升级后第一次切换到它（或再次保存它的设置）时，会给以前没有所在地的记录补查（[usage.md](usage.md) 第 14.2 节）。
 
 ### 升级
 
@@ -435,6 +497,7 @@ v2.0 是一次数据库整理：Xexam 的外观和行为都不变。
 
 - `/api/info` 和**关于**页显示 `1.6`；后端日志里有 `Upgraded the database to schema 10`，并附上写出的备份副本。
 - **题库管理**里每个题库有 **下载** 按钮；**用户管理**的题库对话框里有 **下载题库** 复选框。
+- **AI 设置**里每个模型行都有 **思考强度**，选中的是 **默认**。
 
 ### 回退到 v1.5
 

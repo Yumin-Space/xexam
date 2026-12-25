@@ -156,6 +156,7 @@ mod tests {
             answer: vec![1],
             explanation: tri(n + 500, 10),
             diff: Some(Diff::Mid),
+            pictures: None,
         }
     }
 
@@ -380,6 +381,7 @@ mod tests {
                     answer: vec![0, 1],
                     explanation: max_tri("c", 400),
                     diff: Some(Diff::Hard),
+                    pictures: None,
                 },
             );
             ids.push(id);

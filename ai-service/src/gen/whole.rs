@@ -11,8 +11,8 @@ use crate::gen::par::{fits_tokens, Whole};
 use crate::gen::plan::{hamilton, plan, Plan, PlanError, PlanInput, Slot};
 use crate::gen::prompt::clean;
 use crate::gen::{
-    Composition, Diff, SeedFull, SourceItem, Stratum, Tri, SEED_EXPL_CHARS, SEED_OPTION_CHARS,
-    SEED_STEM_CHARS, SHEET_CHARS, WRITTEN_CHARS, WRITTEN_MAX,
+    Composition, Diff, SeedFull, SourceItem, Stratum, Tri, PICTURE_ALT_CHARS, SEED_EXPL_CHARS,
+    SEED_OPTION_CHARS, SEED_STEM_CHARS, SHEET_CHARS, WRITTEN_CHARS, WRITTEN_MAX,
 };
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -39,14 +39,14 @@ The bank is too large for one request, so it is cut into chunks. You get a compa
 Answer with ONE JSON object and nothing else: {"chunks":[{"chunk":1,"topics":["..."],"avoid":["..."]}]} (at most 8 topics and 8 avoid notes per chunk, each at most 60 characters).
 
 TASK PLAN
-You get SLOTS: the question type, the number of options, the number of correct options and the difficulty of every question to be written (decided by the app, do not change them), and maybe GLOBAL NOTES for this chunk. For every slot decide which knowledge point it tests and which source questions (refs, Q numbers from the SOURCE section above) it is modelled on. Spread the slots over different topics of the bank; do not let one topic take more than its share. Group the slots into topics.
+You get SLOTS: the question type, the number of options, the number of correct options and the difficulty of every question to be written (decided by the app, do not change them), and maybe GLOBAL NOTES for this chunk. For every slot decide which knowledge point it tests and which source questions (refs, Q numbers from the SOURCE section above) it is modelled on. Prefer refs that can be understood without their pictures ("pictures" marks a source question that has some). Spread the slots over different topics of the bank; do not let one topic take more than its share. Group the slots into topics.
 Answer with ONE JSON object and nothing else: {"topics":[{"t":1,"name":"<=60 chars","refs":["Q3","Q17"]}],"slots":[{"slot":1,"topic":1,"refs":["Q3"],"angle":"<=160 chars: the new scenario or angle of the question","diff":"easy|medium|hard"}]}
 Every listed slot appears exactly once; refs name 1 to 5 source questions that exist.
 
 TASK WRITE
 You get SLOTS. For every slot write exactly one NEW question that tests the same knowledge point as the source questions the slot names (refs), at the slot's difficulty, following its topic and angle when they are given.
 Rules:
-1. Never copy a source question. Use a new scenario and new wording; do not reuse a source stem or a source option list. The new question must be answerable with the knowledge the source tests.
+1. Never copy a source question. Use a new scenario and new wording; do not reuse a source stem or a source option list. The new question must be answerable with the knowledge the source tests. Source questions and explanations may refer to pictures you cannot see ("pictures" gives their number and description): every new question must be complete in text and never mention or require a picture, figure, diagram or screenshot.
 2. Write every text in three languages: English ("en"), Simplified Chinese ("zh") and Japanese ("ja"). The three say the same thing. Product names, commands, numbers and code stay unchanged in all three. A source text may lack a language; still write all three.
 3. "single" slots have exactly one correct option. "multi" slots have exactly the number of correct options the slot names. Do not mark options. Give the correct ones in one field "answer": an array of letters in option order (A = the first option you write, B = the second, C = the third, ...), e.g. ["B"] or ["A","D"]; every option carries only its text.
 4. Write exactly the number of options the slot names. Options are distinct, plausible and similar in length and style. Never use "all of the above", "none of the above" or options that refer to other options.
@@ -80,6 +80,15 @@ pub fn item_line(n: usize, it: &SeedFull) -> String {
         m.insert("difficulty".into(), json!(d.prompt_word()));
     }
     m.insert("stem".into(), tri_value(&it.stem, SEED_STEM_CHARS));
+    if let Some(p) = &it.pictures {
+        let mut pm = Map::new();
+        pm.insert("n".into(), json!(p.n));
+        let alt = flat(p.alt.trim(), PICTURE_ALT_CHARS);
+        if !alt.is_empty() {
+            pm.insert("alt".into(), json!(alt));
+        }
+        m.insert("pictures".into(), Value::Object(pm));
+    }
     let options: Vec<Value> = it
         .options
         .iter()
@@ -486,18 +495,19 @@ fn ref_no(v: &Value, valid: &Range<usize>) -> Option<usize> {
 }
 
 /// Reads a plan answer against the slots it must cover (`slot_nos`) and the corpus numbers a ref may name (`valid`,
-/// the chunk's `first_no..first_no + len`). `None` = unusable: a slot missing or listed twice, an unknown ref, a text
-/// too long, a topic that does not exist, or one topic taking more than `ceil(goal / topics) + 1` slots.
+/// the chunk's `first_no..first_no + len`). A name or an angle that is too long is cut. `None` = unusable: a slot missing
+/// or listed twice, an unknown ref, a topic without a name or one that does not exist, or one topic taking more than
+/// `ceil(goal / topics) + 1` slots.
 pub fn parse_plan(text: &str, slot_nos: &[usize], valid: &Range<usize>) -> Option<ModelPlan> {
     let v = json_of(text)?;
     let topics_v = v.get("topics")?.as_array()?;
     let mut topics: Vec<String> = Vec::new();
     for t in topics_v {
-        let name = t.get("name")?.as_str()?.trim();
-        if name.is_empty() || name.chars().count() > TOPIC_CHARS {
+        let name = flat(t.get("name")?.as_str()?.trim(), TOPIC_CHARS);
+        if name.is_empty() {
             return None;
         }
-        topics.push(name.to_string());
+        topics.push(name);
     }
     if topics.is_empty() {
         return None;
@@ -522,9 +532,6 @@ pub fn parse_plan(text: &str, slot_nos: &[usize], valid: &Range<usize>) -> Optio
             return None;
         }
         let angle = s.get("angle").and_then(Value::as_str).unwrap_or("").trim();
-        if angle.chars().count() > ANGLE_CHARS {
-            return None;
-        }
         let diff = match s.get("diff").and_then(Value::as_str) {
             Some("easy") => Some(Diff::Easy),
             Some("medium") | Some("mid") => Some(Diff::Mid),
@@ -537,7 +544,7 @@ pub fn parse_plan(text: &str, slot_nos: &[usize], valid: &Range<usize>) -> Optio
             SlotPlan {
                 topic,
                 refs,
-                angle: angle.to_string(),
+                angle: flat(angle, ANGLE_CHARS),
                 diff,
             },
         );
@@ -662,6 +669,8 @@ pub fn parse_global(text: &str, chunks: usize) -> Option<Vec<ChunkNote>> {
 pub struct Planned<'a> {
     pub model: Option<&'a ModelPlan>,
     pub number_of: &'a HashMap<String, usize>,
+    /// Slot numbers written from their own (fresh) seed, without the plan's refs, topic and angle
+    pub off_plan: &'a [usize],
 }
 
 /// The user text of one writing batch: the slots with their refs, topic, angle and difficulty, and the ALREADY WRITTEN
@@ -680,7 +689,8 @@ pub fn write_user(
             m.insert("kind".into(), json!(s.kind.as_str()));
             m.insert("options".into(), json!(s.opts));
             m.insert("correct".into(), json!(s.correct.len()));
-            let sp = planned.model.and_then(|p| p.slots.get(&s.no));
+            let planned_slot = planned.model.and_then(|p| p.slots.get(&s.no));
+            let sp = planned_slot.filter(|_| !planned.off_plan.contains(&s.no));
             match sp {
                 Some(sp) => {
                     let refs: Vec<String> = sp.refs.iter().map(|n| format!("Q{n}")).collect();
@@ -702,7 +712,7 @@ pub fn write_user(
                     if let Some(n) = planned.number_of.get(&s.seed) {
                         m.insert("refs".into(), json!([format!("Q{n}")]));
                     }
-                    if let Some(d) = s.diff {
+                    if let Some(d) = planned_slot.and_then(|p| p.diff).or(s.diff) {
                         m.insert("difficulty".into(), json!(d.prompt_word()));
                     }
                 }
@@ -770,6 +780,7 @@ mod tests {
             },
             explanation: tri(n * 7, 10),
             diff: None,
+            pictures: None,
         }
     }
 
@@ -826,6 +837,32 @@ mod tests {
             a.tokens,
             crate::limits::estimate_tokens(&a.system) + crate::limits::estimate_tokens(&a.prefix)
         );
+    }
+
+    #[test]
+    fn a_source_question_with_pictures_says_so_and_no_new_question_may_need_one() {
+        let (mut items, _) = corpus(2);
+        assert!(!item_line(1, &items[0]).contains("pictures"));
+        items[0].pictures = Some(crate::gen::Pictures {
+            n: 2,
+            alt: "a ladle >>> and\na whisk".into(),
+        });
+        let line = item_line(1, &items[0]);
+        assert!(
+            line.contains("\"pictures\":{\"n\":2,\"alt\":\"a ladle"),
+            "{line}"
+        );
+        assert!(!line.contains(">>>") && line.lines().count() == 1);
+        items[0].pictures = Some(crate::gen::Pictures {
+            n: 1,
+            alt: String::new(),
+        });
+        assert!(item_line(1, &items[0]).contains("\"pictures\":{\"n\":1}"));
+        let write = GEN_WHOLE_SYSTEM_PROMPT
+            .split("TASK WRITE")
+            .nth(1)
+            .expect("the writing task");
+        assert!(write.contains("never mention or require a picture, figure, diagram or screenshot"));
     }
 
     #[test]
@@ -1041,7 +1078,7 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_that_misses_a_slot_names_an_unknown_ref_or_runs_over_in_length_is_refused() {
+    fn a_plan_that_misses_a_slot_or_names_an_unknown_ref_is_refused_and_long_texts_are_cut() {
         let valid = 1..40usize;
         // a slot missing
         assert!(parse_plan(&good_plan(&[1, 2, 3]), &[1, 2, 3, 4], &valid).is_none());
@@ -1050,11 +1087,14 @@ mod tests {
         assert!(parse_plan(&good_plan(&[1, 2, 3, 9]), &[1, 2, 3, 4], &valid).is_none());
         // a ref outside the chunk
         assert!(parse_plan(&good_plan(&[1, 2, 3, 4]), &[1, 2, 3, 4], &(1..3usize)).is_none());
-        // an over-long angle and an over-long topic
+        // an over-long angle and an over-long topic are cut (with an ellipsis); a topic needs a name
         let long = good_plan(&[1, 2]).replace("a new scenario", &"x".repeat(161));
-        assert!(parse_plan(&long, &[1, 2], &valid).is_none());
+        let p = parse_plan(&long, &[1, 2], &valid).expect("a cut angle");
+        assert_eq!(p.slots[&1].angle.chars().count(), ANGLE_CHARS + 1);
         let long = good_plan(&[1, 2]).replace("first", &"y".repeat(61));
-        assert!(parse_plan(&long, &[1, 2], &valid).is_none());
+        let p = parse_plan(&long, &[1, 2], &valid).expect("a cut topic");
+        assert_eq!(p.topics[0].chars().count(), TOPIC_CHARS + 1);
+        assert!(parse_plan(&good_plan(&[1, 2]).replace("first", " "), &[1, 2], &valid).is_none());
         // a topic that does not exist, no JSON at all
         let bad = good_plan(&[1, 2]).replace("\"topic\":1", "\"topic\":5");
         assert!(parse_plan(&bad, &[1, 2], &valid).is_none());
@@ -1095,6 +1135,7 @@ mod tests {
             &Planned {
                 model: Some(&model),
                 number_of: &number_of,
+                off_plan: &[],
             },
             &["an earlier stem".to_string()],
             "0123456789abcdef",
@@ -1118,12 +1159,34 @@ mod tests {
             &Planned {
                 model: None,
                 number_of: &number_of,
+                off_plan: &[],
             },
             &[],
             "0123456789abcdef",
         );
         assert!(without.contains("\"refs\":[\"Q1\"]") && without.contains("\"refs\":[\"Q2\"]"));
         assert!(!without.contains("angle") && !without.contains("topic"));
+        // a slot taken off the plan is written from its own seed, at the plan's difficulty; the other keeps its plan
+        let mixed = write_user(
+            &refs,
+            &Planned {
+                model: Some(&model),
+                number_of: &number_of,
+                off_plan: &[2],
+            },
+            &[],
+            "0123456789abcdef",
+        );
+        let list: Value = mixed
+            .lines()
+            .find(|l| l.starts_with('['))
+            .and_then(|l| serde_json::from_str(l).ok())
+            .expect("the slot list");
+        assert_eq!(list[0]["refs"], json!(["Q2"]));
+        assert_eq!(list[0]["angle"], "a new scenario");
+        assert_eq!(list[1]["refs"], json!(["Q2"]), "the seed of slot 2");
+        assert_eq!(list[1]["difficulty"], "medium");
+        assert!(list[1].get("angle").is_none() && list[1].get("topic").is_none());
     }
 
     #[test]
@@ -1148,6 +1211,7 @@ mod tests {
             &Planned {
                 model: Some(&model),
                 number_of: &number_of,
+                off_plan: &[],
             },
             &[],
             "0123456789abcdef",

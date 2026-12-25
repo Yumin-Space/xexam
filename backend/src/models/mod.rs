@@ -219,7 +219,7 @@ pub struct ParsedSheet {
     pub usable: i64,
     pub skipped: Vec<SkippedRow>,
     /// Rows that were imported but deserve a look (six-column layout: the Chinese or Japanese answer differs from the
-    /// English one). Same shape as `skipped`; left out of the JSON when empty, so older outputs stay byte-identical.
+    /// English one; v3.8: such a question does not line up, or an option looks misread). Same shape as `skipped`; left out of the JSON when empty, so older outputs stay byte-identical.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub warnings: Vec<SkippedRow>,
     /// v3.7: how many pictures are used, per column A-F; left out when there is none
@@ -314,8 +314,8 @@ pub fn is_empty_answer(answer: Option<&Value>) -> bool {
 }
 
 /// What kind of study session a record is (`attempts.kind`, schema v4). Both kinds update the wrong-answer notebook the same
-/// way and count toward the same retention limit, except the not-answered questions of an exam saved under the not-answered
-/// rule (`Attempt::end` is `Some`), which leave the statistics untouched; they differ in how the page shows them.
+/// way and count toward the same retention limit; not-answered questions leave the statistics untouched (of an exam only when
+/// it was saved under the not-answered rule, `Attempt::end` is `Some`); they differ in how the page shows them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AttemptKind {
     /// A timed exam (the only kind before v0.6.5; the column default)
@@ -350,6 +350,8 @@ impl AttemptKind {
 pub struct SessionTag {
     pub key: Option<String>,
     pub started_at: Option<i64>,
+    /// v3.8: how many seconds before the save the session was finished (`"ago"`; 0 = just now)
+    pub ago: i64,
 }
 
 /// The existing question banks a plain user is given (schema v4: their `user_banks` rows), as `"banks"` of

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { GenJob, GenStatus } from '../types/api.ts';
-import { applyItems, emptyItems, placeholderOf, runningLine, wantsItems } from './ai-gen.ts';
+import { applyItems, cardShape, doneKey, emptyItems, placeholderOf, runningLine, wantsItems } from './ai-gen.ts';
 
 const gen = (o: Partial<GenStatus> = {}): GenStatus => ({
   perDay: 3, used: 1, left: 2, unlimited: false, resetAt: 1, minSource: 30, minWrong: 10, bank: { single: 14, multi: 6 },
@@ -57,4 +57,29 @@ test('placeholderOf: the running generation only; none for an import, a finished
   assert.equal(placeholderOf(gen({ job: job({ source: 'file' }) }), 'study'), null);
   assert.equal(placeholderOf(gen({ job: job({ state: 'done' }) }), 'study'), null);
   assert.equal(placeholderOf(null, 'study'), null);
+});
+
+test('v3.8 cardShape: new numbers keep the card, everything else that is drawn makes a new one', () => {
+  const j = job({ usage: { calls: 1, tokensIn: 10, tokensOut: 5 } });
+  const same = (o: Partial<GenJob>): boolean => cardShape({ ...j, ...o }) === cardShape(j);
+  assert.ok(same({}));
+  assert.ok(same({ made: 9, calls: 4, usage: { calls: 4, tokensIn: 90, tokensOut: 50, tokensCached: 7 } }));
+  assert.ok(!same({ waiting: true }));
+  assert.ok(!same({ phase: 'saving' }));
+  assert.ok(!same({ state: 'queued' }));
+  assert.ok(!same({ goal: 21 }));
+  assert.ok(!same({ id: 2 }));
+  // an import: the segments read are numbers, but the first count changes the kind of bar
+  const read = (done: number, total: number): string => cardShape(job({ source: 'file', phase: 'reading', read: { done, total } }));
+  assert.equal(read(1, 4), read(3, 4));
+  assert.notEqual(read(0, 0), read(1, 4));
+  assert.notEqual(cardShape(job({ source: 'file', phase: 'confirm', confirmBy: 5 })), cardShape(job({ source: 'file', phase: 'confirm', confirmBy: 6 })));
+  // a finished job: everything counts
+  assert.notEqual(cardShape(job({ state: 'done', made: 19 })), cardShape(job({ state: 'done', made: 20 })));
+});
+
+test('v3.8 doneKey: complete, some left out by the checks, or ended early', () => {
+  assert.equal(doneKey(job({ state: 'done', made: 20 })), 'aigen.card.done');
+  assert.equal(doneKey(job({ state: 'done', made: 18 })), 'aigen.card.donePartial');
+  assert.equal(doneKey(job({ state: 'done', made: 15, stop: 'ai.gen.providerDaily' })), 'aigen.card.doneStopped');
 });

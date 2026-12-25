@@ -110,8 +110,8 @@ fn unwrap_quotes(s: &str) -> &str {
     s
 }
 
-/// Cleans a raw answer into one paragraph: reasoning spans, code fences, Markdown markers and wrapping quotes are
-/// removed and the lines are joined (a single space between Latin lines, none next to CJK text). When two or more lines
+/// Cleans a raw answer into one paragraph: reasoning spans, code fences, Markdown markers, wrapping quotes and closing
+/// emoji are removed and the lines are joined (a single space between Latin lines, none next to CJK text). When two or more lines
 /// are list items the answer is not a paragraph: the markers are kept (and the lines stay separate) so that
 /// [`check_assess`] refuses it as [`AssessReject::List`].
 pub fn clean_assess(raw: &str) -> String {
@@ -140,7 +140,30 @@ pub fn clean_assess(raw: &str) -> String {
         }
         out.push_str(l);
     }
-    unwrap_quotes(out.trim()).to_string()
+    // Emphasis marks inside the paragraph; the page shows the text as it is
+    out.retain(|c| !matches!(c, '*' | '`'));
+    finish_ending(unwrap_quotes(&finish_ending(&out)))
+}
+
+/// An emoji or a symbol a model likes to close with (`🌱`, `✨`, `♪`), and the joiners between them.
+fn is_decoration(c: char) -> bool {
+    matches!(c, '\u{2600}'..='\u{27BF}' | '\u{2B00}'..='\u{2BFF}' | '\u{1F000}'..='\u{1FAFF}' | '\u{FE0F}' | '\u{200D}')
+}
+
+/// Drops emoji after the last sentence and turns a final `～` into a full stop. A text that ended with an emoji
+/// instead of a full stop gets one; a text that just stops stays as it is, so the check can still refuse it.
+fn finish_ending(s: &str) -> String {
+    let s = s.trim();
+    let bare = s.trim_end_matches(|c: char| c.is_whitespace() || is_decoration(c));
+    let calm = bare.trim_end_matches(['～', '〜', '~']).trim_end();
+    let mut out = calm.to_string();
+    let last = calm.chars().last();
+    if calm.len() < s.len() {
+        if let Some(c) = last.filter(|c| c.is_alphanumeric()) {
+            out.push(if is_wide(c) { '。' } else { '.' });
+        }
+    }
+    out
 }
 
 fn is_cjk(c: char) -> bool {
@@ -148,6 +171,10 @@ fn is_cjk(c: char) -> bool {
     (0x3400..=0x4DBF).contains(&u)
         || (0x4E00..=0x9FFF).contains(&u)
         || (0x3040..=0x30FF).contains(&u)
+}
+
+fn is_kana(c: char) -> bool {
+    matches!(c, '\u{3041}'..='\u{3096}' | '\u{30A1}'..='\u{30FA}' | '\u{30FC}')
 }
 
 /// `(12)` or `（12）` after a character (optionally after a space): how a model numbers characters or words while counting.
@@ -308,14 +335,19 @@ pub fn check_assess(text: &str, lang: Lang) -> Result<(), AssessReject> {
     }
     let letters = text.chars().filter(|c| c.is_alphabetic()).count();
     let cjk = text.chars().filter(|c| is_cjk(*c)).count();
-    let share = if letters == 0 {
-        0.0
-    } else {
-        cjk as f64 / letters as f64
+    let kana = text.chars().filter(|c| is_kana(*c)).count();
+    let share = |n: usize| {
+        if letters == 0 {
+            0.0
+        } else {
+            n as f64 / letters as f64
+        }
     };
+    // Chinese and Japanese share their characters; the kana tell them apart
     let wrong = match lang {
-        Lang::Zh | Lang::Ja => share < 0.6,
-        Lang::En => share > 0.2,
+        Lang::Zh => share(cjk) < 0.6 || share(kana) > 0.05,
+        Lang::Ja => share(cjk) < 0.6 || share(kana) < 0.15,
+        Lang::En => share(cjk) > 0.2,
     };
     if wrong {
         return Err(AssessReject::WrongLanguage);
@@ -331,7 +363,7 @@ pub fn check_assess(text: &str, lang: Lang) -> Result<(), AssessReject> {
         return Err(AssessReject::TooLong);
     }
     let end = text.chars().last().unwrap_or(' ');
-    if !"。！？.!?…」』”\"）)".contains(end) {
+    if !"。！？.!?…」』”\"）)’'】》".contains(end) {
         return Err(AssessReject::Unfinished);
     }
     Ok(())
@@ -477,6 +509,39 @@ mod tests {
     fn wrong_language_is_refused() {
         assert_eq!(run(GOOD_EN, Lang::Zh), Err(AssessReject::WrongLanguage));
         assert_eq!(run(GOOD_ZH, Lang::En), Err(AssessReject::WrongLanguage));
+    }
+
+    #[test]
+    fn chinese_and_japanese_are_told_apart() {
+        assert_eq!(run(GOOD_ZH, Lang::Ja), Err(AssessReject::WrongLanguage));
+        assert_eq!(run(GOOD_JA, Lang::Zh), Err(AssessReject::WrongLanguage));
+    }
+
+    #[test]
+    fn friendly_endings_are_kept_as_finished_texts() {
+        let en = GOOD_EN.trim_end_matches('.');
+        let zh = GOOD_ZH.trim_end_matches('。');
+        for (raw, lang, want) in [
+            (format!("{en}. 🌱"), Lang::En, GOOD_EN),
+            (format!("{en} 🌱✨"), Lang::En, GOOD_EN),
+            (format!("{zh}。🌱"), Lang::Zh, GOOD_ZH),
+            (format!("{zh}❤️"), Lang::Zh, GOOD_ZH),
+            (format!("{zh}。⭐️"), Lang::Zh, GOOD_ZH),
+            (format!("{en} ⭐"), Lang::En, GOOD_EN),
+            (format!("{zh}～"), Lang::Zh, GOOD_ZH),
+            (format!("{en}~"), Lang::En, GOOD_EN),
+            (format!("*{en}.*"), Lang::En, GOOD_EN),
+            (format!("“{zh}。🌱”"), Lang::Zh, GOOD_ZH),
+        ] {
+            assert_eq!(clean_assess(&raw), want, "{raw}");
+            assert_eq!(run(&raw, lang), Ok(()), "{raw}");
+        }
+        for end in ["’", "'", "】", "》"] {
+            assert_eq!(run(&format!("{GOOD_ZH}{end}"), Lang::Zh), Ok(()), "{end}");
+        }
+        // a real cut-off is still one
+        assert_eq!(run(zh, Lang::Zh), Err(AssessReject::Unfinished));
+        assert_eq!(run(en, Lang::En), Err(AssessReject::Unfinished));
     }
 
     #[test]

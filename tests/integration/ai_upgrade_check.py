@@ -1,14 +1,15 @@
 # -*- coding: utf-8 -*-
-"""AI database upgrade, end to end: schema 3 (the published v0.9.1 image) -> schema 11 (this version, v2.2), with Docker and made-up
+"""AI database upgrade, end to end: schema 3 (the published v0.9.1 image) -> schema 12 (this version, v3.8), with Docker and made-up
 data only. Run by hand or at the final gate; it is not part of CI because it pulls published images.
 
 Usage: python -I tests/integration/ai_upgrade_check.py [--old-image IMAGE] [--v19-image IMAGE] [--v21-image IMAGE] [--new-image IMAGE]
   --old-image  the published v0.9.1 ai-service image (default docker.io/yuminspace/xexam-ai-service:v0.9.1; pulled when
                it is not on this machine, and removed again at the end only when this script pulled it)
   --v19-image  the published v1.9 ai-service image (default docker.io/yuminspace/xexam-ai-service:v1.9; pulled and removed
-               the same way): it writes the genuine schema-9 database of step 6 and must refuse schema 11
+               the same way): it writes the genuine schema-9 database of step 6 and must refuse schema 12
   --v21-image  the published v2.1 ai-service image (default docker.io/yuminspace/xexam-ai-service:v2.1; pulled and removed
-               the same way): it writes the schema-11 file of step 7 that still holds the pacing 13 / 240000
+               the same way): it writes the schema-11 file of step 7 that still holds the pacing 13 / 240000, and must refuse
+               schema 12
   --new-image  the ai-service image of this version (default: built from ai-service/Dockerfile under a temporary tag that
                is removed at the end)
 Uses only Docker and the standard library. Every container, volume and image this script creates carries the prefix
@@ -19,7 +20,7 @@ What is checked:
   1. v0.9.1 creates a schema-3 database on a fresh volume; the script then writes made-up rows into it (two users, a chat
      with a hint and a study chat of each kind, memories, usage rows, a changed set of limits; memory_chars left at the
      v0.9.1 default 300) and records every table's content
-  2. This version starts on the same volume: the log says the database was upgraded after a backup copy; schema 11; exactly
+  2. This version starts on the same volume: the log says the database was upgraded after a backup copy; schema 12; exactly
      one backups/xexam-ai-schema3-*.db that still holds schema 3, the old rows, the secrets table and the retired columns
      a schema-3 file has (the ten settings columns, limits message_chars / memory_chars; the other three limits columns came
      with schema 4 / 5);
@@ -27,24 +28,27 @@ What is checked:
      settings columns, five limits columns) are gone from the live file and the log says so (counts only); memoryTokens
      200 (schema 6: lengths in tokens, 1000; schema 7: the v1.3 default 200 because it was never changed); the v1.3 tables (connections, connection_secrets, models, model_slots, study_shared, gen_items)
      exist and every chat is a straight line (messages.parent_id = the message before, chats.leaf_id = the last message); the three call caps 5 / 20 / 100 and replyMaxTokens 3000 at their defaults; sqlite_master equals that of a database this version
-     created from scratch; the seven model slots (default, chat, hint, explain, summary, generate, import; no study), every
+     created from scratch; the eight model slots (default, chat, hint, explain, summary, assess, generate, import; no study), every
      connection on, and the three pacing columns of limits (v1.9) at their defaults
   3. A second start writes no second backup, no second upgrade line and changes no row
-  4. v0.9.1 refuses the schema-11 database (its newer-schema message) and changes nothing: the rollback is the backup copy
+  4. v0.9.1 refuses the schema-12 database (its newer-schema message) and changes nothing: the rollback is the backup copy
   5. (v1.9) A schema-8 database (a fresh one taken back: the study slot with a made-up model choice and the removed
-     gemma:true thinking strength, none of the v1.9 columns) is upgraded to schema 11 with exactly one
-     backups/xexam-ai-schema8-*.db: hint and explain both hold the old study row (updated_at, updated_by, the effort now
-     google:HIGH), no study slot, connections.enabled and the pacing columns exist with their defaults, the tables have the
+     gemma:true thinking strength, none of the v1.9 columns) is upgraded to schema 12 with exactly one
+     backups/xexam-ai-schema8-*.db: hint and explain both hold the old study row (updated_at, updated_by, the effort reset
+     to Default), no study slot, connections.enabled and the pacing columns exist with their defaults, the tables have the
      same columns as a new database, and a second start changes nothing
      (v2.0) The prepared schema-8 file also gets the retired items back (a secrets table with a made-up row, the ten settings
-     and five limits columns with made-up values), so it is a realistic schema 8: it is upgraded straight to schema 11 with one
+     and five limits columns with made-up values), so it is a realistic schema 8: it is upgraded straight to schema 12 with one
      xexam-ai-schema8-* backup that holds them, the live file has none of them, and sqlite_master equals that of a new database
   6. (v2.0) The published v1.9 image creates a genuine schema-9 database on a fresh volume; a made-up secrets row (ciphertext
      marker) and made-up old settings / limits values go in via sqlite3; this version upgrades it: one xexam-ai-schema9-*
-     backup, schema 11, the log line about the removed secrets table (1 row) and 15 columns, secrets and the retired columns gone
+     backup, schema 12, the log line about the removed secrets table (1 row) and 15 columns, secrets and the retired columns gone
      (the made-up marker is in neither xexam-ai.db nor its -wal; only the backup holds it), sqlite_master equal to a new
      database, enabled / retention / updated_* of settings unchanged, a second start changes nothing; then the v1.9 image
-     refuses schema 11 and changes nothing
+     refuses schema 12 and changes nothing
+  7. (v2.2, v3.8) The published v2.1 image creates a genuine schema-11 database (pacing 13 / 240000): this version upgrades it
+     to schema 12 (messages.answer_key) and moves the pacing to 13 / 230000 with one xexam-ai-schema11-* backup, sqlite_master
+     equal to a new database, a second start changes nothing; then the v2.1 image refuses schema 12 and changes nothing
 """
 import argparse
 import hashlib
@@ -185,15 +189,18 @@ UPDATE settings SET provider = 'anthropic', base_url = 'https://example.invalid/
 UPDATE limits SET message_chars = 4321, memory_chars = 111, reply_max_chars = 2222, gen_call_chars = 3333, import_max_questions = 7 WHERE id = 1;
 '''
 
-# v1.9: takes a freshly created (schema 9) database back to what schema 8 looked like: no connections.enabled, no pacing
-# columns on limits, a model_slots table with the single study slot (a made-up choice and the removed gemma:true effort)
+# Takes a freshly created database back to what schema 8 looked like: none of the later columns (those of v1.9, v2.1,
+# v2.6 and v3.8) and no assess_latest, a model_slots table with the single study slot (a made-up choice and the removed gemma:true effort)
 DOWNGRADE = r'''
 import sqlite3
 db = sqlite3.connect('/v/xexam-ai.db')
 db.execute('PRAGMA foreign_keys = OFF')
-for table, column in (('connections', 'enabled'), ('limits', 'pace_on'), ('limits', 'pace_rpm'), ('limits', 'pace_tpm')):
+for table, column in (('connections', 'enabled'), ('limits', 'pace_on'), ('limits', 'pace_rpm'), ('limits', 'pace_tpm'),
+                      ('connections', 'effort_family'), ('chats', 'pick_effort'), ('usage', 'assess'),
+                      ('limits', 'assess_per_day'), ('limits', 'assess_admins_exempt'), ('messages', 'answer_key')):
     db.execute('ALTER TABLE %s DROP COLUMN %s' % (table, column))
 db.executescript("""
+DROP TABLE assess_latest;
 DROP TABLE model_slots;
 CREATE TABLE model_slots (
   slot TEXT PRIMARY KEY NOT NULL CHECK (slot IN ('default', 'chat', 'study', 'summary', 'generate', 'import')),
@@ -231,10 +238,12 @@ db = sqlite3.connect('file:%s?immutable=1' % path, uri=True)  # a cleanly stoppe
 out = {}
 out['schema'] = (db.execute("SELECT value FROM meta WHERE key = 'schema'").fetchone() or [None])[0]
 tables = ['users', 'chats', 'messages', 'memories', 'usage']
-# columns a later schema adds with a default (schema 5: users.features_off; schema 6: usage.tokens_cache_write; schema 7: the branch, connection and reasoning columns; schema 8 adds only the geo_settings table) are not part
+# columns a later schema adds with a default (schema 5: users.features_off; schema 6: usage.tokens_cache_write; schema 7: the branch, connection and reasoning columns; schema 8 adds only the geo_settings table;
+# schema 11: chats.pick_effort; v2.6: usage.assess; schema 12: messages.answer_key) are not part
 # of the "unchanged" content
-ADDED = {'users': {'features_off'}, 'usage': {'tokens_cache_write', 'connection_id', 'connection'},
-         'chats': {'leaf_id', 'pick_conn', 'pick_model'}, 'messages': {'parent_id', 'connection', 'reasoning', 'reasoning_ms', 'reasoning_truncated'}}
+ADDED = {'users': {'features_off'}, 'usage': {'tokens_cache_write', 'connection_id', 'connection', 'assess'},
+         'chats': {'leaf_id', 'pick_conn', 'pick_model', 'pick_effort'},
+         'messages': {'parent_id', 'connection', 'reasoning', 'reasoning_ms', 'reasoning_truncated', 'answer_key'}}
 for t in tables:
     cols = [r[1] for r in db.execute('PRAGMA table_info(%s)' % t) if r[1] not in ADDED.get(t, set())]
     rows = db.execute('SELECT %s FROM %s ORDER BY id' % (', '.join(cols), t)).fetchall()
@@ -398,17 +407,17 @@ try:
     up = wait_up(c)
     code, logs1 = stop(c)
     ok(up and code == '0', 'This version starts on the schema-3 volume, answers its health check and stops cleanly. Exit code %s. Log:\n%s' % (code, logs1[-600:]))
-    ok(re.search(r'Upgraded the AI database to schema 11\. A copy of the previous version was saved first: \S*xexam-ai-schema3-', logs1) is not None,
-       'The log says the database was upgraded to schema 11 after a backup copy. Log:\n%s' % logs1[-600:])
+    ok(re.search(r'Upgraded the AI database to schema 12\. A copy of the previous version was saved first: \S*xexam-ai-schema3-', logs1) is not None,
+       'The log says the database was upgraded to schema 12 after a backup copy. Log:\n%s' % logs1[-600:])
     m = re.search(LOG_RETIRED, logs1)
     ok(m is not None and (int(m.group(1)), int(m.group(2))) == (0, 15),
        'The log says the unused legacy table secrets (0 rows) and 15 unused columns were removed (counts only). Log:\n%s' % logs1[-800:])
     after = report(VOL)
-    ok(after['schema'] == '11', 'meta.schema is 11. Actual %r' % after['schema'])
+    ok(after['schema'] == '12', 'meta.schema is 12. Actual %r' % after['schema'])
     ok(retired_gone(after), 'v2.0: the secrets table and the ten settings / five limits columns are gone from the live file. Actual %r' % after['retired'])
-    SLOTS9 = ['chat', 'default', 'explain', 'generate', 'hint', 'import', 'summary']
-    ok([r[0] for r in after['slots']] == SLOTS9 and "'study'" not in after['slot_sql'] and "'explain'" in after['slot_sql'],
-       'v1.9: the seven model slots exist and study does not. Actual %r' % [r[0] for r in after['slots']])
+    SLOTS = ['assess', 'chat', 'default', 'explain', 'generate', 'hint', 'import', 'summary']
+    ok([r[0] for r in after['slots']] == SLOTS and "'study'" not in after['slot_sql'] and "'explain'" in after['slot_sql'],
+       'The eight model slots exist and study does not. Actual %r' % [r[0] for r in after['slots']])
     ok('enabled' in after['cols']['connections'] and all(c in after['cols']['limits'] for c in ('pace_on', 'pace_rpm', 'pace_tpm'))
        and (after['limits']['pace_on'], after['limits']['pace_rpm'], after['limits']['pace_tpm']) == (1, 13, 230000),
        'v1.9: connections.enabled exists and the pacing columns of limits hold 1 / 13 / 230000. Actual %r' % after['cols'])
@@ -443,8 +452,8 @@ try:
     code, _ = stop(c)
     ok(up and code == '0', 'This version creates a fresh database on the second volume')
     fresh = report(VOL_FRESH)
-    ok(fresh['schema'] == '11' and fresh['backups'] == [] and fresh['limits']['memory_tokens'] == 200 and retired_gone(fresh),
-       'A new database is schema 11 with no backup, memoryTokens 200 and none of the retired items. Actual %r' % {k: fresh[k] for k in ('schema', 'backups', 'retired')})
+    ok(fresh['schema'] == '12' and fresh['backups'] == [] and fresh['limits']['memory_tokens'] == 200 and retired_gone(fresh),
+       'A new database is schema 12 with no backup, memoryTokens 200 and none of the retired items. Actual %r' % {k: fresh[k] for k in ('schema', 'backups', 'retired')})
     ok(fresh['master'] == after['master'], 'sqlite_master of the upgraded database equals that of a new one (%d objects)' % len(fresh['master']))
 
     # -- 3. the next start writes nothing --
@@ -458,18 +467,18 @@ try:
     ok(all(again[t] == after[t] for t in ('users', 'chats', 'messages', 'memories', 'usage')) and again['limits'] == after['limits']
        and again['master'] == after['master'], 'The next start changed no row, no limit and no table')
 
-    # -- 4. v0.9.1 refuses schema 11 --
+    # -- 4. v0.9.1 refuses schema 12 --
     c = start(OLD, VOL, 'old2')
     time.sleep(3)
     running = docker('inspect', '-f', '{{.State.Running}}', c).stdout.strip()
     code, logs3 = stop(c) if running == 'true' else (docker('inspect', '-f', '{{.State.ExitCode}}', c).stdout.strip(), (docker('logs', c).stdout + docker('logs', c).stderr))
-    ok(code != '0' and 'has schema 11' in logs3 and 'newer ai-service' in logs3,
-       'v0.9.1 refuses the schema-11 database with its newer-schema message (exit code %s). Log:\n%s' % (code, logs3[-400:]))
+    ok(code != '0' and 'has schema 12' in logs3 and 'newer ai-service' in logs3,
+       'v0.9.1 refuses the schema-12 database with its newer-schema message (exit code %s). Log:\n%s' % (code, logs3[-400:]))
     final = report(VOL)
-    ok(all(final[t] == after[t] for t in ('users', 'chats', 'messages', 'memories', 'usage')) and final['schema'] == '11'
+    ok(all(final[t] == after[t] for t in ('users', 'chats', 'messages', 'memories', 'usage')) and final['schema'] == '12'
        and final['backups'] == after['backups'], 'The refusal changed nothing; the rollback is the backup copy')
 
-    # -- 5. schema 8 -> 11 (v1.9 + v2.0 + v2.1): the study slot is split; the removed gemma strength is rewritten; the retired items go --
+    # -- 5. schema 8 -> 12 (v1.9 + v2.0 + v2.1 + v3.8): the study slot is split; the removed gemma strength is reset; the retired items go --
     ok(docker('volume', 'create', VOL8).returncode == 0, 'A third temporary volume is created')
     c = start(NEW, VOL8, 'seed8')
     up = wait_up(c)
@@ -488,17 +497,17 @@ try:
     up = wait_up(c)
     code, logs8 = stop(c)
     ok(up and code == '0', 'This version starts on the schema-8 volume and stops cleanly. Exit code %s. Log:\n%s' % (code, logs8[-600:]))
-    ok(re.search(r'Upgraded the AI database to schema 11\. A copy of the previous version was saved first: \S*xexam-ai-schema8-', logs8) is not None,
-       'The log says the database was upgraded to schema 11 after a backup copy named xexam-ai-schema8-. Log:\n%s' % logs8[-600:])
+    ok(re.search(r'Upgraded the AI database to schema 12\. A copy of the previous version was saved first: \S*xexam-ai-schema8-', logs8) is not None,
+       'The log says the database was upgraded to schema 12 after a backup copy named xexam-ai-schema8-. Log:\n%s' % logs8[-600:])
     m = re.search(LOG_RETIRED, logs8)
     ok(m is not None and (int(m.group(1)), int(m.group(2))) == (1, 15),
        'The log says the unused legacy table secrets (1 row) and 15 unused columns were removed. Log:\n%s' % logs8[-800:])
     new8 = report(VOL8)
-    ok(new8['schema'] == '11' and len(new8['backups']) == 1 and re.fullmatch(r'xexam-ai-schema8-\d{8}-\d{6}\.db', new8['backups'][0]) is not None,
-       'meta.schema is 9 and there is exactly one backups/xexam-ai-schema8-<date-time>.db. Actual %r' % {k: new8[k] for k in ('schema', 'backups')})
+    ok(new8['schema'] == '12' and len(new8['backups']) == 1 and re.fullmatch(r'xexam-ai-schema8-\d{8}-\d{6}\.db', new8['backups'][0]) is not None,
+       'meta.schema is 12 and there is exactly one backups/xexam-ai-schema8-<date-time>.db. Actual %r' % {k: new8[k] for k in ('schema', 'backups')})
     slots8 = {r[0]: r[1:] for r in new8['slots']}
-    ok(sorted(slots8) == SLOTS9 and slots8['hint'] == slots8['explain'] == [None, 1234, 'old-admin', 'google:HIGH'],
-       'hint and explain both hold the old study row (updated_at 1234, updated_by old-admin) and gemma:true is now google:HIGH. Actual %r' % slots8)
+    ok(sorted(slots8) == SLOTS and slots8['hint'] == slots8['explain'] == [None, 1234, 'old-admin', None],
+       'hint and explain both hold the old study row (updated_at 1234, updated_by old-admin) and the removed gemma:true is reset to Default (v2.1: no connection has that family). Actual %r' % slots8)
     ok(slots8['default'] == [None, 1, '', None] and slots8['chat'] == [None, 1, '', None] and slots8['summary'] == [None, 1, '', None],
        'The other slots are unchanged. Actual %r' % slots8)
     ok("'study'" not in new8['slot_sql'] and "'explain'" in new8['slot_sql'], 'The model_slots table no longer allows study')
@@ -546,20 +555,20 @@ try:
     up = wait_up(c)
     code, logs19 = stop(c)
     ok(up and code == '0', 'This version starts on the schema-9 volume and stops cleanly. Exit code %s. Log:\n%s' % (code, logs19[-600:]))
-    ok(re.search(r'Upgraded the AI database to schema 11\. A copy of the previous version was saved first: \S*xexam-ai-schema9-', logs19) is not None,
-       'The log says the database was upgraded to schema 11 after a backup copy named xexam-ai-schema9-. Log:\n%s' % logs19[-600:])
+    ok(re.search(r'Upgraded the AI database to schema 12\. A copy of the previous version was saved first: \S*xexam-ai-schema9-', logs19) is not None,
+       'The log says the database was upgraded to schema 12 after a backup copy named xexam-ai-schema9-. Log:\n%s' % logs19[-600:])
     m = re.search(LOG_RETIRED, logs19)
     ok(m is not None and (int(m.group(1)), int(m.group(2))) == (1, 15),
        'The log says the unused legacy table secrets (1 row) and 15 unused columns were removed. Log:\n%s' % logs19[-800:])
     ok(MARKER not in logs19 and 'made-up-key-id' not in logs19 and 'made-up-fp' not in logs19, 'The log holds none of the made-up secret values')
     new19 = report(VOL19)
-    ok(new19['schema'] == '11' and len(new19['backups']) == 1 and re.fullmatch(r'xexam-ai-schema9-\d{8}-\d{6}\.db', new19['backups'][0]) is not None,
-       'meta.schema is 11 and there is exactly one backups/xexam-ai-schema9-<date-time>.db. Actual %r' % {k: new19[k] for k in ('schema', 'backups')})
+    ok(new19['schema'] == '12' and len(new19['backups']) == 1 and re.fullmatch(r'xexam-ai-schema9-\d{8}-\d{6}\.db', new19['backups'][0]) is not None,
+       'meta.schema is 12 and there is exactly one backups/xexam-ai-schema9-<date-time>.db. Actual %r' % {k: new19[k] for k in ('schema', 'backups')})
     ok(retired_gone(new19), 'The secrets table and the retired columns are gone from the live file. Actual %r' % new19['retired'])
     ok(new19['master'] == fresh['master'], 'sqlite_master of the upgraded v1.9 file equals that of a new database (%d objects)' % len(fresh['master']))
     ok(new19['settings'] == before19['settings'], 'enabled, retention and who changed it are unchanged. Before %r, after %r' % (before19['settings'], new19['settings']))
     # v2.1: the pacing is kept as entered (v2.2: no 0.9 factor): the old defaults 15 / 250000 become 13 / 230000
-    ok(all(new19['limits'][k] == before19['limits'][k] for k in new19['limits'] if k not in ('pace_rpm', 'pace_tpm'))
+    ok(all(new19['limits'][k] == before19['limits'][k] for k in new19['limits'] if k in before19['limits'] and k not in ('pace_rpm', 'pace_tpm'))
        and (new19['limits']['pace_rpm'], new19['limits']['pace_tpm']) == (13, 230000),
        'Every limit that still exists is unchanged except the pacing (15 / 250000 -> 13 / 230000). Actual %r' % new19['limits'])
     seen = scan_marker(VOL19)
@@ -581,13 +590,13 @@ try:
     time.sleep(3)
     running = docker('inspect', '-f', '{{.State.Running}}', c).stdout.strip()
     code, logs19c = stop(c) if running == 'true' else (docker('inspect', '-f', '{{.State.ExitCode}}', c).stdout.strip(), (docker('logs', c).stdout + docker('logs', c).stderr))
-    ok(code != '0' and 'has schema 11' in logs19c and 'newer ai-service' in logs19c,
-       'The v1.9 image refuses the schema-11 database with its newer-schema message (exit code %s). Log:\n%s' % (code, logs19c[-400:]))
+    ok(code != '0' and 'has schema 12' in logs19c and 'newer ai-service' in logs19c,
+       'The v1.9 image refuses the schema-12 database with its newer-schema message (exit code %s). Log:\n%s' % (code, logs19c[-400:]))
     last19 = report(VOL19)
-    ok(last19['schema'] == '11' and last19['master'] == new19['master'] and last19['backups'] == new19['backups']
+    ok(last19['schema'] == '12' and last19['master'] == new19['master'] and last19['backups'] == new19['backups']
        and last19['settings'] == new19['settings'], 'The refusal changed nothing; going back to v1.9 needs the xexam-ai-schema9-* backup copy')
 
-    # -- 7. (v2.2) a genuine schema-11 file written by the published v2.1 image: pacing left at its default 13 / 240000 --
+    # -- 7. (v2.2, v3.8) a genuine schema-11 file written by the published v2.1 image: pacing left at its default 13 / 240000 --
     if docker('image', 'inspect', V21).returncode != 0:
         pulled = docker('pull', V21)
         ok(pulled.returncode == 0, 'The published v2.1 image %s is pulled. %s' % (V21, pulled.stderr.strip()[-300:]))
@@ -608,13 +617,15 @@ try:
     ok(up and code == '0', 'This version starts on the v2.1 volume and stops cleanly. Exit code %s. Log:\n%s' % (code, logs21[-600:]))
     ok(re.search(r'Provider pacing default is now 13 requests / 230,000 tokens a minute .* A copy of the previous database was saved first: \S*xexam-ai-schema11-', logs21) is not None,
        'The log says the pacing default moved after a backup copy named xexam-ai-schema11-. Log:\n%s' % logs21[-600:])
+    ok(re.search(r'Upgraded the AI database to schema 12\. A copy of the previous version was saved first: \S*xexam-ai-schema11-', logs21) is not None,
+       'The log says the database was upgraded to schema 12 after that copy. Log:\n%s' % logs21[-600:])
     new21 = report(VOL21)
-    ok(new21['schema'] == '11' and len(new21['backups']) == 1 and re.fullmatch(r'xexam-ai-schema11-\d{8}-\d{6}\.db', new21['backups'][0]) is not None
-       and new21['pace_flag'] == ['1'], 'meta.schema stays 11, there is exactly one backups/xexam-ai-schema11-<date-time>.db and the meta flag is set. Actual %r'
+    ok(new21['schema'] == '12' and len(new21['backups']) == 1 and re.fullmatch(r'xexam-ai-schema11-\d{8}-\d{6}\.db', new21['backups'][0]) is not None
+       and new21['pace_flag'] == ['1'], 'meta.schema is 12, there is exactly one backups/xexam-ai-schema11-<date-time>.db and the meta flag is set. Actual %r'
        % {k: new21[k] for k in ('schema', 'backups', 'pace_flag')})
     ok((new21['limits']['pace_rpm'], new21['limits']['pace_tpm']) == (13, 230000)
-       and all(new21['limits'][k] == g21['limits'][k] for k in new21['limits'] if k != 'pace_tpm')
-       and new21['master'] == g21['master'] and new21['settings'] == g21['settings']
+       and all(new21['limits'][k] == g21['limits'][k] for k in g21['limits'] if k != 'pace_tpm')
+       and new21['master'] == fresh['master'] and new21['settings'] == g21['settings']
        and all(new21[t] == g21[t] for t in ('users', 'chats', 'messages', 'memories', 'usage')),
        'The pacing is now 13 / 230000 and nothing else changed. Actual %r' % new21['limits'])
     bk21 = report(VOL21, '/v/backups/' + new21['backups'][0])
@@ -623,16 +634,19 @@ try:
     up = wait_up(c)
     code, logs21b = stop(c)
     again21 = report(VOL21)
-    ok(up and code == '0' and 'Provider pacing default' not in logs21b and again21['backups'] == new21['backups']
+    ok(up and code == '0' and 'Provider pacing default' not in logs21b and 'Upgraded the AI database' not in logs21b and again21['backups'] == new21['backups']
        and again21['limits'] == new21['limits'] and again21['master'] == new21['master'] and again21['pace_flag'] == new21['pace_flag'],
        'The next start changes nothing and writes no second backup')
     c = start(V21, VOL21, 'v21b')
-    up = wait_up(c)
-    code, logs21c = stop(c)
+    time.sleep(3)
+    running = docker('inspect', '-f', '{{.State.Running}}', c).stdout.strip()
+    code, logs21c = stop(c) if running == 'true' else (docker('inspect', '-f', '{{.State.ExitCode}}', c).stdout.strip(), (docker('logs', c).stdout + docker('logs', c).stderr))
+    ok(code != '0' and 'has schema 12' in logs21c and 'newer ai-service' in logs21c,
+       'The v2.1 image refuses the schema-12 database with its newer-schema message (exit code %s). Log:\n%s' % (code, logs21c[-400:]))
     last21 = report(VOL21)
-    ok(up and code == '0' and last21['schema'] == '11' and last21['master'] == new21['master'] and last21['backups'] == new21['backups']
+    ok(last21['schema'] == '12' and last21['master'] == new21['master'] and last21['backups'] == new21['backups']
        and last21['limits'] == new21['limits'],
-       'The v2.1 image still opens the file (schema stays 11) and changes nothing. Exit code %s. Log:\n%s' % (code, logs21c[-400:]))
+       'The refusal changed nothing; going back needs the xexam-ai-schema11-* backup copy')
 finally:
     cleanup()
 

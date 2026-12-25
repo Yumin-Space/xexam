@@ -15,6 +15,8 @@ const RELS: &str = r#"<Relationships xmlns="http://schemas.openxmlformats.org/pa
 const SKIP6_NO_ENGLISH: &str = "这一行没有英文题目（六列格式以 A 列的英文题目为准）";
 const SKIP6_NO_ANSWER: &str = "D 列没有找到英文答案（D 列要写「【Answer】…」）";
 const WARN6_ZH_DIFFERS: &str = "E 列的中文答案和 D 列的英文答案不一致（已按英文答案导入）";
+const WARN6_ZH_UNALIGNED: &str =
+    "B 列的中文题目和 A 列对不上（选项或小项不同），这道题不会显示中文";
 const WARN6_JA_DIFFERS: &str = "F 列的日文答案和 D 列的英文答案不一致（已按英文答案导入）";
 
 fn zip_of(parts: &[(&str, &[u8])]) -> Vec<u8> {
@@ -428,7 +430,10 @@ fn header_rows_and_misaligned_translations() {
     assert!(q.zh.is_none());
     assert!(q.ja.is_some());
     assert!(q.explain.as_ref().and_then(|e| e.zh.as_ref()).is_some());
-    assert!(s.warnings.is_empty());
+    // v3.8: the preview says so
+    assert_eq!(s.warnings.len(), 1);
+    assert_eq!(s.warnings[0].row, 2);
+    assert_eq!(s.warnings[0].reason, WARN6_ZH_UNALIGNED);
 }
 
 #[test]

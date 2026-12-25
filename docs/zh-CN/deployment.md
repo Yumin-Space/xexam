@@ -62,10 +62,10 @@ docker compose -f docker/docker-compose.build.yml up -d --build
 |---|---|---|
 | `XEXAM_BIND` | `127.0.0.1:8765` | 在宿主机上发布的「地址:端口」，给 Nginx 用。必须写成 `IP:端口`。`0.0.0.0:8765` = 局域网能连。⚠️ 只写端口号 = 所有网卡 |
 | `XEXAM_BACKEND_PORT`、`XEXAM_AI_PORT` | `8765`、`8766` | *（v2.2）* 后端和 ai-service 在 Docker 私有网络内使用的端口（不发布到宿主机）。每个端口只有一个值：服务监听它，Nginx（对后端来说还有 ai-service）也连接它，所以改过的值各处都生效。只有单机 compose 文件使用它们（分机文件在各自的变量里设置端口） |
-| `XEXAM_ALLOWED_HOSTS` | 空 | 允许用哪些域名 / IP 访问，用逗号、空格或分号分隔 |
+| `XEXAM_ALLOWED_HOSTS` | 空 | 允许用哪些域名 / IP 访问，用逗号、空格或分号分隔。IPv6 地址带不带方括号都可以（v3.8；不带方括号时不能写端口） |
 | `XEXAM_ALLOWED_ORIGINS` | 空 | 代理把 Host 改写成源站地址时：填公网域名（带 `https://`） |
 | `XEXAM_ALLOW_ANY_HOST` | `0` | `1` = 不检查 Host（只在前面已经有身份验证时用） |
-| `XEXAM_PARSE_TIMEOUT_SECS` | `30` | 解析一份 Excel 的最长时间 |
+| `XEXAM_PARSE_TIMEOUT_SECS` | `30` | 解析一份 Excel 的最长时间，单位是秒：1 到 80。更大的值按 80 算，启动时给一条警告（v3.8），因为 Nginx 在 90 秒后会结束上传 |
 | `XEXAM_SQLITE_JOURNAL` | （不设：WAL） | `delete` 让 SQLite 继续用以前的回滚日志，而不是 WAL。只在数据卷放在网络文件系统上，或者是绑定挂载进 Docker Desktop 的 Windows 文件夹时才设置；其他任何值都表示 WAL。见 [database.md](database.md) 第 2.1 节 |
 | `XEXAM_COOKIE_SECURE` | （不设） | `1` = 会话 Cookie 总是带 `Secure`。只在浏览器总是通过 HTTPS 访问 Xexam 时设置（例如通过 Cloudflare Tunnel）；不设时，`Secure` 按每个请求决定（第 10 节） |
 | `XEXAM_LOG` | （不设：`info`） | 后端的日志过滤，`docker compose logs backend` 和系统日志页面都用它，例如 `debug` 或 `warn`。为空或只有空格 = `info`；不是有效过滤的值也退回 `info`，日志开头会有一条写明问题的警告 |
@@ -131,6 +131,7 @@ ai-service 把在 **AI 设置** 里输入的服务商密钥加密保存（见 [s
 | 情况 | 日志 | 解决办法 |
 |---|---|---|
 | 设置了 `XEXAM_AI_SECRET_KEY`，但不是十六进制或 base64 的 32 字节 | `XEXAM_AI_SECRET_KEY is not a valid key (expected 32 bytes as 64 hex digits or base64); AI is off` | 改正这个值，然后运行 `docker compose up -d`（从不退回到使用文件） |
+| 密钥文件是空的（之前某次启动没能写进去） | `The AI key file /data/secret.key is empty (an earlier start could not write it); creating a new one` | 不用做什么：新的密钥会自动生成（v3.8）。以前用另一个密钥保存的 AI 密钥要重新输入 |
 | 密钥文件损坏了 | `The AI key file /data/secret.key is not valid; AI is off. Move it out of the AI data volume and restart the ai-service container to create a new one, then enter the AI keys again` | 按这行日志说的做 |
 | 密钥被更换或丢失（另一个 `XEXAM_AI_SECRET_KEY`、新的密钥文件、恢复的数据库没带它的密钥） | `The saved AI keys cannot be decrypted: the AI encryption key was changed or lost. AI is off until an administrator enters the keys again` | 在 **AI 设置** 里重新输入密钥，测试，开启 |
 
@@ -158,10 +159,10 @@ ai-service 把在 **AI 设置** 里输入的服务商密钥加密保存（见 [s
 | **Cloudflare AI Gateway** | 你的网关地址，例如 `https://ai-gateway.example.com/<route>`（`…/openai` 或 `…/anthropic`）；**API 格式** 是 OpenAI、OpenAI Responses 或 Anthropic，按地址的最后一段自动填好（OpenAI Responses 只能手动选） | 和所选格式一样，放在那个地址下面（OpenAI Responses：`GET {address}/models`，带 `"stream": true` 的 `POST {address}/responses`） | **网关 API 密钥** 按 **网关认证方式** 发送：`bearer` → `Authorization: Bearer <密钥>`，`x-api-key` → `x-api-key: <密钥>`，`cf-aig-authorization` → `cf-aig-authorization: Bearer <密钥>`；另外，只在网关需要时，按格式发送 **服务商密钥**（OpenAI 和 OpenAI Responses 用 `Authorization: Bearer`，Anthropic 用 `x-api-key`） |
 
 - **自带密钥（BYOK）**：网关自己保存了服务商的密钥时，**服务商密钥** 留空。两个密钥都需要时，请选认证方式 `cf-aig-authorization`：用 `bearer`（OpenAI 或 OpenAI Responses 格式）或 `x-api-key`（Anthropic 格式）时，两个密钥要用同一个请求头，AI 设置会拒绝这种组合。
-- **发送什么**：模型、系统提示词（英语：回答要清楚，用用户写的语言回答，再加上日期和用户的记忆笔记）、对话里以前的消息（从最新的开始，默认最多大约 24 000 个字符）和新消息。不设置 temperature 或其他采样参数。OpenAI 格式用 `stream_options.include_usage` 请求返回 Token 数；Anthropic 格式的 `max_tokens` 是 8192。如果服务商在 **测试** 时拒绝了其中任何一项，测试会不带它（或者改用 4096）再试一次，并保留行得通的那种。OpenAI Responses 格式没有 `stream_options`（Token 数随最后一个事件到达），正常对话用 `max_output_tokens` 限制回答长度，但 Responses 连接的 **测试** 不发 Token 上限，也不带用量选项。
-- **后台任务拿完整回答** *（v2.4）*：AI 生成和 AI 导入向 OpenAI 兼容的连接（包括 OpenAI 格式的 Cloudflare AI Gateway）一次要完整的回答：`"stream": false`，不带 `stream_options`，`Accept: application/json`。有些服务会把流式回答截断而不给结束原因；一次拿完整回答就能避免这种情况。等这种回答的时间按下面整个回答的限制，而不是首字节的限制；服务器仍然用流式回答时，就按流式读取。这种请求超时，或者代理返回 HTTP 504 或 524（比如会切断长时间没有数据的响应的代理）时，这个连接和模型的后台任务改回流式，直到 AI 服务重启。AI 对话和学习辅助始终是流式的，Anthropic 和 OpenAI Responses 格式在所有功能里都是流式。
+- **发送什么**：模型、系统提示词（英语：回答要清楚，用用户写的语言回答，再加上日期和用户的记忆笔记）、对话里以前的消息（从最新的开始，最多 32 000 个字符）和新消息。不设置 temperature 或其他采样参数。OpenAI 格式用 `stream_options.include_usage` 请求返回 Token 数；Anthropic 格式的 `max_tokens` 是 8192。如果服务商在 **测试** 时拒绝了其中任何一项，测试会不带它（或者改用 4096）再试一次，并保留行得通的那种。OpenAI Responses 格式没有 `stream_options`（Token 数随最后一个事件到达），正常对话用 `max_output_tokens` 限制回答长度，但 Responses 连接的 **测试** 不发 Token 上限，也不带用量选项。
+- **后台任务拿完整回答** *（v2.4）*：AI 生成和 AI 导入向 OpenAI 兼容的连接（包括 OpenAI 格式的 Cloudflare AI Gateway）一次要完整的回答：`"stream": false`，不带 `stream_options`，`Accept: application/json`。有些服务会把流式回答截断而不给结束原因；一次拿完整回答就能避免这种情况。等这种回答的时间按下面整个回答的限制，而不是首字节的限制；服务器仍然用流式回答时，就按流式读取。这种请求超时，或者代理返回 HTTP 504 或 524（比如会切断长时间没有数据的响应的代理）时，这个连接和模型的后台任务改用流式 6 小时，然后再试完整的回答（v3.8；以前要到 AI 服务重启才恢复）。AI 对话和学习辅助始终是流式的；服务把它们的回答截断而没有说明时，这个回答会标为被截断（v3.8）。Anthropic 和 OpenAI Responses 格式在所有功能里都是流式。
 - **时间限制**：连接 10 秒，回答的第一个字节 120 秒，最多 120 秒没有任何数据，整个回答 10 分钟（已经生成的文字保留）；模型列表 30 秒；测试一共最多 90 秒。
-- 服务商的**错误** 从不以它自己的文字显示：它们变成固定的错误码（`ai.up.auth`、`ai.up.quota`、`ai.up.rateLimit` 等，见 [api.md](api.md) 第 5 节），由页面翻译。因为设置而失败的测试（密钥、额度、模型、请求被拒绝、回应无法读取）会关闭 AI；临时的失败不会。
+- 服务商的**错误** 从不以它自己的文字显示：它们变成固定的错误码（`ai.up.auth`、`ai.up.quota`、`ai.up.rateLimit` 等，见 [api.md](api.md) 第 5 节），由页面翻译。因为设置而失败的测试（密钥、额度、模型、请求被拒绝、回应无法读取）会关闭 AI；临时的失败不会。使用 AI 期间，服务商连续三次以 HTTP 401 回答时，这个连接会标为有问题；403 只让那一个回答失败（v3.8）。
 - **你自己网络里的服务商**（例如本地的模型服务器）可以用 `http://`；xexam-ai-service 容器必须能连到它的地址。除非主机是 `localhost`、`127.0.0.1`、`[::1]` 或不带点的名字，AI 设置都会警告密钥以明文传输。
 
 ### 3.5 真实访客地址和所在地（v1.3）
@@ -276,7 +277,9 @@ sequenceDiagram
 
 Nginx 把浏览器（或隧道）发来的 `Host` **原样**转给后端，并清掉 `X-Forwarded-*`；后端只读真实的 `Host`。
 
-**隧道后面的所有人共用一个限流额度。** Nginx 按客户端地址限制请求数：`/api/` 每秒 30 个请求，突发 120；`/api/upload` 每秒 1 个，突发 5（v3.7 起同时最多 4 个，所有地址加起来 6 个）；`/api/figure`（图片，v3.7）每秒 60 个，突发 120；`/api/ai/` 每秒 30 个，突发 120（见 [security.md](security.md) 第 9 节）。通过隧道时，所有用户都来自 cloudflared 的地址，所以都算在同一个额度里。打开一个页面大约发十个请求，开着的系统日志页每秒两个，远低于这个额度；万一还是达到了，页面会重试它的读取，然后显示 **请求太频繁**（见 [usage.md](usage.md) 第 19 节）。开始生成 AI 回答则改为按会话限制（每分钟 20 个，突发 10，AI 对话的发送和重试，以及从 v0.9 起的 AI 提示、解析和总结一起计数），所以同一个隧道后面的用户不共用这个额度。连续快速地点许多题的 **AI 解析** 可能会达到它；弹出框这时会说请等几秒。
+**限流按访客分别计算。** Nginx 按客户端地址限制请求数：`/api/` 每秒 30 个请求，突发 120；`/api/upload` 每秒 1 个，突发 5（v3.7 起同时最多 4 个，所有地址加起来 6 个）；`/api/figure`（图片，v3.7）每秒 60 个，突发 120；`/api/ai/` 每秒 30 个，突发 120（见 [security.md](security.md) 第 9 节）。在自带的隧道后面，或者在专用网络里的代理后面，按的是访客自己的地址（第 3.5 节），所以访客不会用掉彼此的额度。只有 `XEXAM_TRUSTED_PROXIES` 是 `none`、代理不在受信任的地址段里，或者 `XEXAM_REAL_IP_HEADER` 写的请求头代理并没有发送时，他们才共用额度；同一个家庭或办公室网络里的人共用一个地址。打开一个页面大约发十个请求，开着的系统日志页每 2 秒一个，远低于这个额度；万一还是达到了，页面会重试它的读取，然后显示 **请求太频繁**（见 [usage.md](usage.md) 第 19 节）。开始生成 AI 回答则改为按会话限制（每分钟 20 个，突发 10，凡是开始一个回答的都一起计数：AI 对话、提示、解析、总结、学习状态评估）。连续快速地点许多题的 **AI 解析** 可能会达到它；页面这时会说请等几秒。
+
+**请求大小和空闲连接（v3.8）。** Nginx 接受的大小：普通请求 64 KB，已完成或没做完的考试 1 MB，AI 请求 256 KB，AI 导入文件 20 MB，上传 Excel 80 MB（见 [security.md](security.md) 第 9 节）。Xexam 前面的代理不用为此改什么。空闲的连接保持 120 秒，比 cloudflared 的 90 秒长。
 
 **通过隧道使用 AI 对话和学习帮助。** AI 对话和 AI+ 学习帮助（提示、解析、总结）的回答以 server-sent events 流（`text/event-stream`）送来。Nginx 不缓冲地转发它们，cloudflared 对这种内容类型也不缓冲，服务商没有动静时，ai-service 每 15 秒发一条 keep-alive 注释，远低于 Cloudflare 大约 100 秒的空闲上限；所以在你的网络之外，文字也会一段一段地出现。万一连接还是断了（手机休眠、隧道重新连接），回答仍然会生成并保存，页面能再连到 Xexam 时就会接上它。AI 设置里有一个请求可能很久：**测试** 要等模型的一个回答（AI 服务在 90 秒内答复，Nginx 最多等 100 秒）；Cloudflare 可能在大约 100 秒后用它自己的错误页结束这样的请求。测试在 ai-service 里仍然会完成；刷新 AI 设置就能看到结果。
 
@@ -284,7 +287,7 @@ Nginx 把浏览器（或隧道）发来的 `Host` **原样**转给后端，并�
 
 - ⚠️ **Xexam 自己的登录是这个端口上唯一的锁。** 设了 `XEXAM_BIND=0.0.0.0:…` 或 `XEXAM_ALLOW_ANY_HOST=1` 之后，能连到这个端口的人就能打开登录页并试密码（越来越久的锁定能拖慢这种尝试，但弱密码终究是弱密码）。只让 cloudflared 连得到这个端口：路由器上不要做端口映射。在 Linux 上，主机防火墙（ufw、firewalld）拦不住 Docker 发布的端口；请用 `DOCKER-USER` 链，或者在 `XEXAM_BIND` 里写一个具体的局域网 IP。最稳的是让 cloudflared 和 Xexam 在同一台机器上，保持默认的 `127.0.0.1`。
 - 第一次登录时就把默认的 `admin` 密码改掉，并给每个用户设一个他自己的密码。
-- 在 Cloudflare Access 后面要登录两次（先 Access，再 Xexam）。Access 的登录过期后，上传或交卷会失败，提示可能是登录已过期：刷新页面、重新登录就行。做到一半的考试或练习存在浏览器里，不会丢。
+- 在 Cloudflare Access 后面要登录两次（先 Access，再 Xexam）。Access 的登录过期后，上传或交卷会失败，提示可能是登录已过期：刷新页面、重新登录就行。做到一半的考试或练习存在浏览器里，不会丢；从 v3.8 起，连接一恢复，服务器上也会有。
 
 验证到什么程度（如实说明）：
 
@@ -295,7 +298,7 @@ Nginx 把浏览器（或隧道）发来的 `Host` **原样**转给后端，并�
 ### 在手机上安装和使用通知（v3.1）
 
 - **安装应用和通知都需要 https。** 浏览器只在安全上下文里提供这两样：`https://` 地址（例如通过 Cloudflare Tunnel，第 4 节）或 `localhost`。用 `http://192.168.x.x` 打开时，Xexam 照常工作，但设置里的 **安装为应用** 和 **在本设备开启** 是灰的并说明原因，主页上的手机引导也不会出现。
-- **iPhone 和 iPad**：需要 iOS 16.4 或更高版本，并且通知只在从 Safari 或 Chrome 添加到主屏幕的应用里有效（引导会配图展示步骤）。主屏幕应用有**自己的 cookie 和存储**，和 Safari 是分开的：在那里再登录一次，会在登录设备列表里多出第二台设备（在 Safari 里保存的练习不在应用里）。在 Cloudflare Access 后面，这意味着在应用里**再登录一次 Access**，然后再登录一次 Xexam。
+- **iPhone 和 iPad**：需要 iOS 16.4 或更高版本，并且通知只在从 Safari 或 Chrome 添加到主屏幕的应用里有效（引导会配图展示步骤）。主屏幕应用有**自己的 cookie 和存储**，和 Safari 是分开的：在那里再登录一次，会在登录设备列表里多出第二台设备（从 v3.8 起，在 Safari 里没做完的练习可以在应用里接着做，因为它属于账户）。在 Cloudflare Access 后面，这意味着在应用里**再登录一次 Access**，然后再登录一次 Xexam。
 - **在 Cloudflare Access 后面**，升级后请测试两件事：是否出现 **安装** 图标（或 **添加到主屏幕**），以及测试通知能否收到。浏览器在某些情况下取 `/manifest.webmanifest` 和图标时不带 Access 的 cookie；如果没有出现安装图标，请只给这几个静态路径加一条动作为 **Bypass** 的 Access 策略：`/manifest.webmanifest`、`/icon-*.png`、`/apple-touch-icon.png` 和 `/badge-96.png`。**绝不要对 `/api/` 做 Bypass**（`/sw.js` 和网站的其余部分也不要）；这几个路径里没有任何数据。
 - **Android**（Chrome 等）：浏览器自己会提示安装，设置里的 **安装 Xexam** 和引导里的 **安装** 就是用它。在 Samsung Internet 和 Firefox 里，请在浏览器菜单里选“安装”或“添加到主屏幕”。
 - **检查**：设置 → **通知** → **在本设备开启**，再点 **发送测试**。一分钟内没有收到的话，说明 xexam-ai-service 容器没有运行，或者连不上推送服务（`docker compose logs ai-service`）；没有投递员连接时，设置页会告诉管理员。
@@ -303,18 +306,21 @@ Nginx 把浏览器（或隧道）发来的 `Host` **原样**转给后端，并�
 
 ## 5. 数据
 
-- 位置：命名卷 `xexam_backend_data` → 容器里的 `/data/xexam.db`。更新、重建或删除容器都不会丢。数据库里有题库、账户、学习记录和设置。
+- 位置：命名卷 `xexam_backend_data` → 容器里的 `/data/xexam.db`。更新、重建或删除容器都不会丢。数据库里有题库、账户、学习记录、从 v3.8 起没做完的考试和练习，以及设置。
 - 后端运行时，数据库旁边有 SQLite 的 `xexam.db-wal` 和 `xexam.db-shm`（WAL 模式，从 v0.7 起）。正常停止时，后端把所有内容复制进 `xexam.db`，并清空 `xexam.db-wal`；这两个文件可能空着留在旁边，没有害处。
-- 卷里还可能有一个 `/data/backups/` 文件夹，里面是 schema 迁移前写的副本（第 6 节）。程序只删除没有写完的副本，以及再次失败的升级重复写出的那一份（v3.5）；其他副本一直保留，直到你自己删掉。查看它们：`docker run --rm -v xexam_backend_data:/data alpine ls -l /data /data/backups`。
+- 卷里还可能有一个 `/data/backups/` 文件夹，里面是 schema 迁移前写的副本（第 6 节）和备份命令写的副本（见下文）。程序只删除没有写完的副本，以及再次失败的升级重复写出的那一份（v3.5）；其他副本一直保留，直到你自己删掉。查看它们：`docker run --rm -v xexam_backend_data:/data alpine ls -l /data /data/backups`。
 - **`push-vapid.key`**（v3.1）放在后端卷里 `xexam.db` 的旁边：推送服务器的私钥（第 3.6 节）。它**不在** `xexam.db` 里，也不在 `backups/` 里；复制整个卷会带上它，所以请像保护数据库一样保护这样的拷贝。
 - **AI 服务的数据**（v0.8）在它自己的命名卷 `xexam_ai_data` 里 → `xexam-ai-service` 容器里的 `/data`：`xexam-ai.db`（AI 设置、加密的服务商密钥、安全上限、对话、记忆、用量统计；WAL 模式，带它的 `-wal` / `-shm` 文件）和密钥文件 `secret.key`（第 3.2 节）；从 v0.9 起，它的对话里还包括 AI+ 学习功能的练习、考试和记录总结对话，其中有题目文字和 AI 的回答，卷里还会有一个文件夹 `/data/backups/`，放着 AI schema 升级前写的副本（第 6 节）。后端从不挂载它，ai-service 也从不挂载 `xexam_backend_data`。
 - **ai_auth 卷** `xexam_ai_auth` → `/link` 里只有 `internal.token`（第 3.3 节）；后端以读写方式挂载它，ai-service 以只读方式挂载。
-- **备份**：先停止 Xexam（`docker compose stop`），打包**两个数据卷**，再启动：命令见 [database.md](database.md) 第 5 节和第 8.4 节。后端运行时只复制 `xexam.db`，可能会漏掉还在 `xexam.db-wal` 里的最新修改；不能停止时，请把 `xexam.db`、`xexam.db-wal` 和 `xexam.db-shm` 一起复制（`xexam-ai.db` 也一样）。备份卷时也会备份 `backups/`。`xexam_ai_data` 的备份里有密钥文件，它能解密已保存的 AI 密钥：请像对待密钥一样妥善保管，或者设置 `XEXAM_AI_SECRET_KEY`，让密钥不在卷里。删除了的对话仍然留在你以前做的备份里。`xexam_ai_auth` 不用备份：它为空时后端会写一个新令牌。
+- **Xexam 运行时备份**（v3.8，主数据库）：`docker compose exec backend xexam-backend backup`。它写出 `/data/backups/xexam-manual-<日期时间>.db`，是一份完整的副本，有人正在用 Xexam 时也可以。用 `docker cp xexam-backend:/data/backups/<文件> .` 取出来。它需要大约和数据库一样大的可用空间，旧的副本不会自动删除。设置了 `XEXAM_SQLITE_JOURNAL=delete` 时，写副本期间保存操作要等待。副本里没有 `push-vapid.key`，也没有 AI 的数据。怎样检查和恢复：见 [database.md](database.md) 第 5 节。
+- **备份全部**：停止 Xexam（`docker compose stop`），打包**两个数据卷**，再启动：命令见 [database.md](database.md) 第 5 节和第 8.4 节。AI 数据库只能这样备份，它没有备份命令。备份卷时也会备份 `backups/`。
+- ⚠️ **Xexam 运行时，不要把 `xexam.db`、`xexam.db-wal` 和 `xexam.db-shm` 一个接一个地复制**（`xexam-ai.db` 也一样）：副本可能是坏的，而你要用到它时才会发现。只有容器停止时，复制文件才是安全的。v3.7 及以前，本页推荐过这种复制方法；如果你的备份脚本是这样做的，请改成上面的命令。
+- `xexam_ai_data` 的备份里有密钥文件，它能解密已保存的 AI 密钥：请像对待密钥一样妥善保管，或者设置 `XEXAM_AI_SECRET_KEY`，让密钥不在卷里。删除了的对话仍然留在你以前做的备份里。`xexam_ai_auth` 不用备份：它为空时后端会写一个新令牌。
 - 不用 Docker、直接运行后端（开发时）：见 [development.md](development.md)。
 
 ## 6. 升级
 
-每次升级都是 `docker compose pull && docker compose up -d`（注明需要时，先换上新的 `docker-compose.yml`；升级到 v1.4 是例外：卷改名了，要先把旧数据复制过去，见下面第一项）。新的后端第一次启动时，会先往 `/data/backups/` 写一份副本，再把数据库迁移到它的 schema；副本写不出来（磁盘满、没有权限）时，它报错退出，数据库不变。Docker 会不断重启它，每次启动都再试一次；Nginx 不会启动，因为它要等后端健康。`docker compose logs backend` 里写着原因。也请先自己备份一次卷（第 5 节）：卷以外的副本更保险。
+每次升级都是 `docker compose pull && docker compose up -d`（注明需要时，先换上新的 `docker-compose.yml`；升级到 v1.4 是例外：卷改名了，要先把旧数据复制过去，见下面第一项）。新的后端第一次启动时，会先往 `/data/backups/` 写一份副本，再把数据库迁移到它的 schema；副本写不出来（磁盘满、没有权限）时，它报错退出，数据库不变。Docker 会不断重启它，每次启动都再试一次；Nginx 不会启动，因为它要等后端健康。`docker compose logs backend` 里写着原因。**这样更新之后，第一次启动可能要几分钟**（数据库很大、磁盘又慢时），因为写副本和迁移都在后端开始响应之前进行；`docker compose logs -f backend` 会显示什么时候完成。从 v3.8 起，健康检查为此留出 10 分钟（以前大约 105 秒）。如果最后 frontend 没有启动，再运行一次 `docker compose up -d`。没有迁移的启动不会变慢。也请先自己备份一次卷（第 5 节）：卷以外的副本更保险。
 
 ai-service 对自己的数据库也这样做：v0.9 的 ai-service 第一次启动时，会先往**AI 卷里**的 `/data/backups/` 写一份副本（`xexam-ai-schema<N>-<日期时间>.db`），再把 `xexam-ai.db` 升级到 schema 3；副本写不出来时它不启动（Xexam 的其余部分照常工作；`docker compose logs ai-service` 里写着原因）。**请为每个数据库留出大约和它一样大的可用磁盘空间**（副本是一个完整的文件），并且要知道这些副本不会随时间清理（只有再次失败的升级重复写出的那一份会被删掉），会保留你以后删除的东西（记录、题库、对话）：在这有关系时请自己删掉旧的。
 
@@ -322,10 +328,12 @@ ai-service 对自己的数据库也这样做：v0.9 的 ai-service 第一次启�
 
 逐步的检查清单、升级后的检查和回退见 [migration.md](migration.md)：
 
+- **从 v3.7 升级到 v3.8**（migration.md 的“v3.7 → v3.8”一节）：三个镜像一起 `docker compose pull && docker compose up -d`，没有新变量，也不用改 `docker-compose.yml`。主数据库从 schema 14 升到 15（备份 `xexam-schema14-<日期时间>.db`，在 `xexam_backend_data` 里），AI 数据库从 schema 11 升到 12（备份 `xexam-ai-schema11-<日期时间>.db`，在 `xexam_ai_data` 里）。回退到 v3.7：主数据库不用恢复，AI 数据库需要恢复副本或执行两行 SQL。
 - **从 v3.6 升级到 v3.7**（migration.md 的“v3.6 → v3.7”一节）：`docker compose pull && docker compose up -d`，没有新变量，也不用改 `docker-compose.yml`。主库从 schema 13 升到 14（备份 `xexam-schema13-<日期-时间>.db` 在 `xexam_backend_data` 里），AI 库仍是 schema 11。你自己的反向代理要允许 80 MB 的上传。回退到 v3.6 不需要恢复数据。
 - **从 v3.5 升级到 v3.6**（migration.md 的“v3.5 → v3.6”一节）：`docker compose pull && docker compose up -d`，schema 没有变化，没有新变量，也不用改 `docker-compose.yml`。
 - **从 v3.1（或 v3.1.1 到 v3.4）升级到 v3.5**（migration.md 的“v3.1 → v3.5”一节）：`docker compose pull && docker compose up -d`，schema 没有变化，也没有新变量。如果在 `.env` 里设置了 `XEXAM_PUSH_SUBJECT` 或 `XEXAM_PUSH_VAPID_KEY`（旧的文件不会把它们传给后端），或者使用自带的 `cloudflared`（版本更新了），请同时换上新的 `docker-compose.yml`。
 - **从 v1.9 升级到 v2.0**（migration.md 的“v1.9 → v2.0”一节）：`docker compose pull && docker compose up -d`，不用改 compose，也没有新变量。这是一次看不出变化的数据库整理：主数据库从 schema 10 升到 11（备份 `xexam_backend_data` 里的 `xexam-schema10-<日期时间>.db`），AI 数据库从 schema 9 升到 10（备份 `xexam_ai_data` 里的 `xexam-ai-schema9-<日期时间>.db`）。请留出约两倍主数据库大小的空闲空间；学习记录很多时第一次启动可能更久。回到 v1.9 需要恢复 AI 的副本，主数据库不用。
+- **从 v1.5 升级到 v1.6**（migration.md 的“v1.5 → v1.6”一节）：`docker compose pull && docker compose up -d`，不用改 compose，也没有新变量。主数据库从 schema 9 升到 10（备份 `xexam-schema9-<日期时间>.db`，在 `xexam_backend_data` 里）；AI 数据库仍是 schema 8（多一个列，不写备份）。普通用户要等管理员给他们勾选 **下载题库** 之后才能下载题库。回退到 v1.5 不用恢复。
 - **从 v1.3（或任何更早的版本）升级到 v1.4**（见 migration.md 的“v1.3 → v1.4”一节）：**Docker 卷改名了**（`xexam_data` → `xexam_backend_data`，`xexam_link` → `xexam_ai_auth`；挂载路径和变量不变），所以只执行 `docker compose pull && docker compose up -d` 的话，Xexam 会以**空数据库**启动。换上新的 `docker-compose.yml`，然后依次执行：`docker compose pull`、`docker compose down`、`docker run --rm -v xexam_data:/from:ro -v xexam_backend_data:/to alpine sh -c 'find /to -mindepth 1 -delete && cp -a /from/. /to/'`（Portainer 里用同样的方法把 `xexam_data` 的内容复制到 `xexam_backend_data`）、`docker compose up -d`。旧卷原样保留，直到你手动删除；`xexam_link` 用不着（会新建一个令牌）。更早的版本也一样，在它自己那一项的步骤之外再做这一步。
 - **从 v1.2 到 v1.3**（migration.md 的“v1.2 → v1.3”一节）：建议使用新的 `docker-compose.yml`（真实访客地址、可选的 `cloudflared` 服务）。主数据库从 schema 7 升到 8（备份 `xexam-schema7-<日期-时间>.db`），AI 数据库从 schema 6 升到 7（备份 `xexam-ai-schema6-<日期-时间>.db`）。空闲超过 24 小时的管理员需要重新登录。
 - **从 v1.0 升级到 v1.1**（见 migration.md 的“v1.0 → v1.1”一节）：`docker compose pull && docker compose up -d`，compose 文件、卷和变量都不用改。主数据库从 schema 6 升到 7（备份 `xexam-schema6-<日期时间>.db`，在 `xexam_data` 中）；AI 数据库从 schema 4 升到 6（备份 `xexam-ai-schema4-<日期时间>.db`，在 `xexam_ai_data` 中）。新的 Token 长度默认值（回答 3000、记忆 1000、每次调用 20000）和新的调用上限在升级后立即生效。回退：两个数据库都恢复副本，然后运行 v1.0 镜像。
@@ -336,7 +344,15 @@ ai-service 对自己的数据库也这样做：v0.9 的 ai-service 第一次启�
 - **从 v0.5 或 v0.5.1**（migration.md 第 3 节）：schema v2 → v6 一步到位，备份 `xexam-schema2-<日期时间>.db`。登录是新加的：用 `admin` / `admin` 登录，以前的所有数据现在都归它。
 - **从 v0.4**（migration.md 第 4 节）：schema v1 → v6 一步到位，备份 `xexam-schema1-<日期时间>.db`。从 v0.5.1 起，镜像来自 Docker Hub（`docker.io/yuminspace/…`，公开，不用登录），不再来自 `ghcr.io`：把你的 `docker-compose.yml` 换成新的那份（或者把里面的两行 `image:` 改成 `docker.io/yuminspace/xexam-backend:latest` 和 `docker.io/yuminspace/xexam-frontend:latest`）。源码构建时，compose 文件现在在 `docker/` 里：把仓库根目录的 `.env` 移到 `docker/.env`。
 
-升级后，`/api/info` 显示你拉取的镜像版本（本版本为 `"version": "1.1"`）。以后再启动不会再迁移；没有剩下要下架的旧格式题目时，下架这一步也什么都不写。**回退**就是恢复 `backups/` 里的副本，然后运行较早的镜像（从 v0.9 回到 v0.8，只有 AI 数据库需要它的副本：v0.8 的后端会原样打开 schema 6 的主数据库，而 v0.8 的 ai-service 会拒绝 schema 3 的 AI 数据库，恢复时 AI 在升级之后写的一切都会丢失）；除了应急，不要在迁移过的数据库上长时间运行较早的版本。具体的命令见 [migration.md](migration.md)；背景见 [database.md](database.md) 第 6 节。
+升级后，`/api/info` 显示你拉取的镜像版本（`"version": "…"`）。以后再启动不会再迁移；没有剩下要下架的旧格式题目时，下架这一步也什么都不写。**回退**就是恢复 `backups/` 里的副本，然后运行较早的镜像（从 v0.9 回到 v0.8，只有 AI 数据库需要它的副本：v0.8 的后端会原样打开 schema 6 的主数据库，而 v0.8 的 ai-service 会拒绝 schema 3 的 AI 数据库，恢复时 AI 在升级之后写的一切都会丢失）；除了应急，不要在迁移过的数据库上长时间运行较早的版本。具体的命令见 [migration.md](migration.md)；背景见 [database.md](database.md) 第 6 节。
+
+### v3.8 注意事项：备份、磁盘和时钟
+
+- **请修改你的备份脚本**，如果它会复制运行中的服务器的数据库文件（第 5 节）。
+- **没用到的空间会还给磁盘**：`xexam.db` 里没用到的部分超过 64 MB、并且超过文件的一半时（删除了带图片的题库之后），后端启动时会在开始响应之前把文件压缩一次。这需要大约两倍于剩余数据的可用空间；不够时日志里有一条警告，一切照旧（[database.md](database.md) 第 2 节）。
+- **旧的副本**：升级之后，`/data/backups/` 里有不止一份副本时，后端日志会写出它们占多少空间。什么都不会自动删除。
+- **时钟**（只在各服务分在不同机器上时，第 12 节）：后端和 ai-service 两台机器的时间相差不能超过 60 秒。否则每个 AI 请求都会以 503 `ai.backendDown` 结束；从 v3.8 起，ai-service 的日志会写出原因：`refused an identity statement because of its time (off by <n> s): the clocks of the backend and ai-service machines must agree`。
+- **你自己的 Nginx 配置**（如果你换掉了 frontend 镜像里的那份）：请采用新的请求体上限，最要紧的是 `/api/attempt` 和 `/api/study/saved` 的 1 MB，以及一般上限小于 20 MB 时 `/_ai_auth` 里的 `client_max_body_size 0`。
 
 ### v3.7 注意事项：大文件上传、内存和磁盘
 
@@ -362,11 +378,11 @@ ai-service 对自己的数据库也这样做：v0.9 的 ai-service 第一次启�
 
 ## 7. 健康检查和停止
 
-- `xexam-frontend`：`GET /healthz`（不经过 Host 白名单）。`xexam-backend`：`xexam-backend healthcheck`（在容器里用 `Host: 127.0.0.1` 请求自己）。`ai-service`：`xexam-ai-service healthcheck`（在 127.0.0.1 上请求它自己的 `GET /healthz`，既不需要后端，也不需要服务商；每 30 秒一次）。后端健康之后 Nginx 和 ai-service 才启动（`depends_on`）；Nginx 不等 ai-service。
+- `xexam-frontend`：`GET /healthz`（不经过 Host 白名单）。`xexam-backend`：`xexam-backend healthcheck`（在容器里用 `Host: 127.0.0.1` 请求自己）。`ai-service`：`xexam-ai-service healthcheck`（在 127.0.0.1 上请求它自己的 `GET /healthz`，既不需要后端，也不需要服务商；每 30 秒一次）。后端的检查有 10 分钟的启动期（v3.8）：这段时间里的失败不算，因为大数据库的升级在开始监听端口之前进行；第一次成功就结束启动期。后端健康之后 Nginx 和 ai-service 才启动（`depends_on`）；Nginx 不等 ai-service。
 - 后端停了或正在重启时，Nginx 不会退出；`/api/` 只是暂时返回一个 JSON 的 502（`后端暂时连不上`），后端回来后自动恢复。这时 AI 请求得到 503 `ai.backendDown`。
 - ai-service 不存在、停止或不健康时，`/api/ai/*` 返回 JSON 502 `ai.unavailable`，AI 对话从菜单里消失（用它的地址打开时，只说 AI 暂时无法使用；只有管理员会看到 ai-service 没有连上），用户管理里的 AI+ 功能开关也消失（开启或关闭某个开关会被拒绝，409 `ai.serviceOff`，什么都不改变；已经存储的开关保持不变），**AI 设置** 打开时显示一个写明原因的状态面板。后端怎么知道：ai-service 每 25 秒向它报告一次（心跳，[architecture.md](architecture.md) 第 5 节）；60 秒没有报告，就算 ai-service 没有连上，正常停止时则马上算。这个面板每 10 秒重新检查一次，ai-service 回来之后不久页面就会自动恢复正常（它一启动就会报告）；其他一切一直照常。
 - `docker compose stop`：后端在 8 秒内平稳退出（Docker 最多等 15 秒）；导入的事务要么提交完成，要么回滚。然后它执行 WAL 检查点，所以所有内容都在 `xexam.db` 里，`xexam.db-wal` 是空的（日志里写着 `WAL checkpoint at shutdown: everything is in xexam.db, the -wal file is empty`）。崩溃或 `docker kill` 之后 `-wal` 文件会留下；SQLite 在下次启动时套用它，已经提交的东西不会丢。
-- 对 ai-service 执行 `docker compose stop`：每个正在生成的回答都以 **已停止** 结束，并在 8 秒内保存，然后它发送最后的「stopping」报告（这样后端马上就显示它已停止）和最后的日志行（各最多 2 秒），并对它的数据库执行检查点。被崩溃打断的回答会在下次启动时标记为中断。
+- 对 ai-service 执行 `docker compose stop`：每个正在生成的回答都会结束，并在 8 秒内连同已经写出的文字一起保存（从 v3.8 起，对话里会说明服务重启了，以前显示 **已停止**），然后它发送最后的「stopping」报告（这样后端马上就显示它已停止）和最后的日志行（各最多 2 秒），并对它的数据库执行检查点。被崩溃打断的回答会在下次启动时标记为中断。
 
 ## 8. 资源和镜像
 
@@ -375,7 +391,7 @@ ai-service 对自己的数据库也这样做：v0.9 的 ai-service 第一次启�
 | `xexam-frontend` | nginx-unprivileged + 静态文件（关于页面的更新日志也在其中）；监听 8080；根文件系统只读 |
 | `xexam-backend` | 一个静态链接的可执行文件 + tzdata（UTC 的 `/etc/localtime` 作为后备）+ `/VERSION`；uid 10001；根文件系统只读，只有 `/data`、`/link` 和 `/tmp` 可写 |
 | `ai-service` | 一个静态链接的可执行文件 + tzdata + `/VERSION`；uid 10001；根文件系统只读，只有它的 `/data` 和 `/tmp` 可写（`/link` 只读）；在网络内部监听 8766，不发布端口 |
-| 网络 | `internal`（后端、ai-service 和 Nginx，不能访问外部网络）、`public`（只有 Nginx）和 `egress`（只有 ai-service：为 AI 服务商向外访问互联网） |
+| 网络 | `internal`（后端、ai-service 和 Nginx，不能访问外部网络）、`public`（只有 Nginx）、`tunnel`（Nginx 和可选的 `cloudflared`）和 `egress`（ai-service 和 `cloudflared`：向外访问互联网） |
 | 容器日志 | 每个容器的日志驱动都是 `json-file`，`max-size: 10m`、`max-file: 3`，所以 Docker 为每个容器最多保留约 30 MB 日志（不加限制时，Docker 会一直保留容器日志） |
 
 ## 9. 日志：系统日志页面和 `docker compose logs`
@@ -438,7 +454,8 @@ ai-service 机器 ──> 后端机器   （XEXAM_AI_BACKEND_URL：状态汇报�
 - **两个服务都要设 `XEXAM_FRONTEND_PEERS`。** 不设的话，任何能连到端口的机器都可以伪造 `X-Real-IP` / `X-Geo-*`，并访问 `/internal/ai/auth`。设置后，其他来源得到 `404`，转发的请求头只信任名单里的地址。拒绝会大约每分钟记一次日志，只记路径、不记查询：`refused a request from <ip>: the address is not in XEXAM_FRONTEND_PEERS`。Docker Desktop 和 userland proxy 可能显示 Docker 网关地址，而不是真实来源；在拒绝日志里看到这个地址时，把它也加进名单。
 - **除非加上 TLS，机器之间的通信是明文 `http://`。** 请把它留在私有网络里，或者在后端和 ai-service 前面终结 TLS（保持 `Host` 请求头的反向代理），并把 `XEXAM_BACKEND_UPSTREAM`、`XEXAM_AI_UPSTREAM` 和 `XEXAM_AI_BACKEND_URL` 都改成 `https://`。
 - **允许的主机在后端机器上设置。** Host / Origin 校验在后端机器的后端里运行：像第 4 节那样在那里设置 `XEXAM_ALLOWED_HOSTS`（需要时再设 `XEXAM_ALLOWED_ORIGINS`）。
-- **令牌**在两台机器上都是必填（文件里是 `XEXAM_INTERNAL_TOKEN_REQUIRED=1`）；把它当密码对待。
+- **令牌**在两台机器上都是必填（文件里是 `XEXAM_INTERNAL_TOKEN_REQUIRED=1`）；把它当密码对待。ai-service 能用它读取学习数据（见 [security.md](security.md) 第 11 节），所以只在你信任的机器上运行它。
+- **时钟**：让两台机器的时间保持同步（NTP）；相差超过 60 秒时，每个 AI 请求都会被拒绝（见第 6 节的 v3.8 说明）。
 - **局限**：这种布局下后端机器和其他机器一样可以访问外网（用于可选的 IP 所在地查询）；只有 ai-service 会和 AI 服务商通信。
 - **通知（v3.1）**用的是已有的链路：ai-service 通过 `XEXAM_AI_BACKEND_URL` 从后端取走做好的推送任务（`/internal/ai/push/next` 和 `/push/result`，带内部令牌），所以没有任何新东西需要配置。任务里是加密后的正文和签名后的请求头，没有密钥。推送密钥（`push-vapid.key` 或 `XEXAM_PUSH_VAPID_KEY`）留在后端那台机器上；运行 ai-service 的机器需要能通过互联网访问推送服务（第 3.6 节），其他都不变。
 

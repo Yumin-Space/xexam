@@ -13,7 +13,9 @@ pub mod clean;
 pub mod csv;
 pub mod docx;
 pub mod pdf;
+mod pdf_fonts;
 pub mod pptx;
+pub(crate) mod script;
 pub mod sniff;
 #[doc(hidden)]
 pub mod testgen;
@@ -82,6 +84,9 @@ pub struct Doc {
     pub meaningful: usize,
     /// PDF pages, slides, sheets; 0 for text files
     pub pages: usize,
+    /// PDF pages the library could not read (their text is missing)
+    #[serde(default)]
+    pub unreadable: usize,
     pub encoding: Option<String>,
 }
 
@@ -314,9 +319,34 @@ impl Collector {
             chars: self.chars,
             meaningful: self.meaningful,
             pages,
+            unreadable: 0,
             encoding,
         }
     }
+}
+
+/// The tick written behind a choice whose formatting sets it apart: a guess, not a sign of the author (a plain ✓), so it
+/// carries an invisible mark.
+pub(crate) const FORMAT_TICK: &str = "✓\u{FE0E}";
+
+/// Empty cells in a row of a table that are written as one.
+const EMPTY_RUN_MAX: usize = 20;
+
+/// The cells of one table row as a line: joined by ` | `, empty cells between filled ones keep their place (else the
+/// values slide under another column), trailing ones are dropped. A longer run of empty cells is written as one. `None`
+/// for an empty row.
+pub(crate) fn join_cells(cells: &[String]) -> Option<String> {
+    let cells: Vec<&str> = cells.iter().map(|c| c.trim()).collect();
+    let last = cells.iter().rposition(|c| !c.is_empty())?;
+    let mut out: Vec<&str> = Vec::with_capacity(last + 1);
+    for run in cells[..=last].chunk_by(|a, b| a.is_empty() && b.is_empty()) {
+        if run[0].is_empty() && run.len() > EMPTY_RUN_MAX {
+            out.push("");
+        } else {
+            out.extend_from_slice(run);
+        }
+    }
+    Some(out.join(" | "))
 }
 
 /// Reads the text of a file (IX-3). The kind is decided by [`detect`] (content wins over the extension for binary
@@ -355,4 +385,27 @@ pub fn extract(
         return Err(ExtractError::NoText);
     }
     Ok(doc)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cells_keep_their_column() {
+        let row = |v: &[&str]| join_cells(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            row(&["q", "2", " 6 ", "", "", "3", "", ""]).as_deref(),
+            Some("q | 2 | 6 |  |  | 3")
+        );
+        assert_eq!(row(&["", "b"]).as_deref(), Some(" | b"));
+        assert_eq!(row(&["", " "]), None);
+        assert_eq!(row(&[]), None);
+        let mut far = vec!["a"];
+        far.extend([""; 21]);
+        far.push("z");
+        assert_eq!(row(&far).as_deref(), Some("a |  | z"));
+        far.remove(1);
+        assert_eq!(row(&far).unwrap().matches('|').count(), 21);
+    }
 }

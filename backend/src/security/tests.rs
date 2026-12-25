@@ -87,6 +87,17 @@ fn parse_allowed_hosts_cases() {
         set(&["xexam.example.com"])
     );
     assert_eq!(parse_allowed_hosts(Some("[::1]:8080")), set(&["::1"]));
+    // IPv6 without brackets, as the 403 text shows it; written the way a browser sends it
+    for (text, want) in [
+        ("fd00::5", "fd00::5"),
+        ("::1", "::1"),
+        ("FD00:0:0::5", "fd00::5"),
+        ("http://fd00::5/", "fd00::5"),
+        ("http://[fd00::5]:8765/", "fd00::5"),
+        ("example.com:8080", "example.com"),
+    ] {
+        assert_eq!(parse_allowed_hosts(Some(text)), set(&[want]), "{text}");
+    }
     assert_eq!(
         parse_allowed_hosts(Some("xexam.example.com.")),
         set(&["xexam.example.com"])

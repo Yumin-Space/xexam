@@ -165,7 +165,7 @@ impl GeoReq {
 }
 
 /// A local provider. The first path segment picks the behaviour, the last one is the address:
-/// `ok` (a place), `ipapi` (ip-api shape), `ipapi-fail`, `ipapico-err`, `slow` (answers after 2 s), `s500`, `s404`,
+/// `ok` (a place), `ipapi` (ip-api shape), `ipapi-fail`, `ipapico-err`, `slow` (answers after 2 s), `s500`, `s429`, `s404`,
 /// `text` (not JSON), `array` (a JSON array), `empty` (no mapped fields), `redir/<port>` (302 to another stub),
 /// `big` (more than 64 KiB), `echo` (a failure whose message repeats the key it was sent).
 pub struct GeoStub {
@@ -230,6 +230,7 @@ async fn stub_handler(State(seen): State<Arc<Mutex<Vec<GeoReq>>>>, req: Request)
             json_answer(200, &place_ok(ip))
         }
         "s500" => text_answer(500, "boom"),
+        "s429" => text_answer(429, "too many requests"),
         "s404" => text_answer(404, "nothing here"),
         "text" => text_answer(200, "<html>not json</html>"),
         "array" => json_answer(200, &json!([1, 2, 3])),
