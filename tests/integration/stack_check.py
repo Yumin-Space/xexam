@@ -122,7 +122,8 @@ STATUS_KEYS = ['enabled', 'allowed', 'suspended', 'hasData', 'running', 'retenti
 START_KEYS = ['chatId', 'chatTitle', 'userMessageId', 'assistantMessageId', 'newChat', 'retry', 'free', 'chatKind']
 # v1.3: the start frame of an AI Chat answer goes on with the branch fields
 CHAT_START_KEYS = START_KEYS + ['mode', 'parentId', 'userParentId']
-CHAT_KEYS = ['id', 'title', 'createdAt', 'updatedAt', 'messageCount', 'running', 'kind', 'recordId']
+# v3.8: ends with the last message of the shown branch (a page sees that the chat went on elsewhere)
+CHAT_KEYS = ['id', 'title', 'createdAt', 'updatedAt', 'messageCount', 'running', 'kind', 'recordId', 'leafId']
 ADMIN_ROW_KEYS = ['id', 'username', 'role', 'ai', 'aiAllowed', 'disabled', 'exists', 'suspended', 'chats', 'messages',
                   'memories', 'lastUsedAt', 'tokensIn', 'tokensOut']
 # v1.0: the rows of GET /api/ai/admin/users and /api/ai/admin/user end with the user's AI call counts (the Suspend /
@@ -170,6 +171,7 @@ env = dict(os.environ, XEXAM_BIND='127.0.0.1:%d' % PORT, COMPOSE_PROJECT_NAME=PR
 for k in ('XEXAM_ALLOWED_HOSTS', 'XEXAM_ALLOWED_ORIGINS', 'XEXAM_ALLOW_ANY_HOST', 'XEXAM_INTERNAL_TOKEN', 'XEXAM_AI_SECRET_KEY'):
     env.pop(k, None)
 results = []
+failed = []
 # The session cookie (v0.6), sent with every request once signed in
 COOKIE = None
 NEW_PASSWORD = 'stack-check-pass'
@@ -307,11 +309,16 @@ def write_workbooks():
 
 
 def ok(cond, msg):
+    """One check. A failed one is printed at once and the run goes on, so one run shows every failure (the exit code is still 1);
+    what no later step can do without ends the run by itself (an exception), and so do very many failures."""
     results.append(('PASS ' if cond else 'FAIL ') + msg)
     if not cond:
-        print('\n'.join(results))
-        cleanup()
-        sys.exit(1)
+        failed.append(msg)
+        print(results[-1], flush=True)
+        if len(failed) >= 30:
+            print('Too many failures, stopping')
+            cleanup()
+            sys.exit(1)
 
 
 def req(method, path, headers=None, body=None, host=None, timeout=20):
@@ -1938,4 +1945,7 @@ finally:
     cleanup()
 
 print('\n'.join(results))
+if failed:
+    print('\n%d of %d checks FAILED:\n%s' % (len(failed), len(results), '\n'.join(failed)))
+    sys.exit(1)
 print('\nAll %d checks passed' % len(results))
