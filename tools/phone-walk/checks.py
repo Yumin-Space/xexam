@@ -2545,9 +2545,8 @@ AIBTN_JS = """((sel) => { const b = document.querySelector(sel); if (!b) return 
           h: Math.round(r.height), desc: b.getAttribute('aria-describedby'), tipId: tip ? tip.id : null, tipText: tip ? tip.textContent.trim() : '',
           tipTap: !!(wrap && wrap.classList.contains('tip-tap'))} })(%s)"""
 # A-OWNER-73b: flat amber #F59E0B with white text (the owner's pick; its text outline carries the contrast, so no 4.5:1 rule here).
-# v3.9: that is the system look; the hand-written one writes dark amber on a quiet ground, one pair per theme, readable by the 4.5:1 rule
+# The same in both looks (v3.9.1)
 ORANGE = 'rgb(245, 158, 11)'
-CALM_AI = {'light': ('rgb(138, 75, 0)', 'rgb(255, 244, 220)'), 'dark': ('rgb(245, 176, 65)', 'rgba(245, 158, 11, 0.16)')}
 AIBTN_UNTICK = """(() => { for (const row of document.querySelectorAll('.home-setup input[type=checkbox]')) { const host = row.closest('.home-bankhead'); if (row.checked && host && host.querySelector('.ai-badge')) row.click(); } return 1 })()"""
 AIBTN_TICK = """(() => { for (const row of document.querySelectorAll('.home-setup input[type=checkbox]')) { const host = row.closest('.home-bankhead'); if (!row.checked && host && host.querySelector('.ai-badge')) { row.click(); return 1 } } return 0 })()"""
 
@@ -2558,16 +2557,12 @@ def aibtn_look(d, sel, what, problems, want_dis, coarse):
     if r is None:
         problems.append('%s: no button' % what)
         return None
-    hand = d.js("document.documentElement.hasAttribute('data-ink')")
-    fg, bg = CALM_AI[d.theme] if hand else ('rgb(255, 255, 255)', ORANGE)
+    fg, bg = 'rgb(255, 255, 255)', ORANGE
     if not want_dis:
         if r['dis']:
             problems.append('%s: greyed, expected usable' % what)
         elif (r['fg'], r['bg']) != (fg, bg):
             problems.append('%s: %s on %s, expected %s on %s' % (what, r['fg'], r['bg'], fg, bg))
-        c = W(d, 'contrastOf', [{'name': what, 'selector': sel}])[0]
-        if hand and (not c['found'] or c['ratio'] < 4.5):
-            problems.append('%s: contrast %s' % (what, c.get('ratio')))
     else:
         if not r['dis']:
             problems.append('%s: usable, expected greyed' % what)
@@ -2675,7 +2670,7 @@ def aibtn_in(rc, lang, theme, size, users, hand):
         rc.rec('W-AI-BTN', 'home', 'ai-buttons', 'admin', size, lang, theme, None, 'no AI button on this stack')
         return
     rc.rec('W-AI-BTN', 'home', 'ai-buttons' if hand else 'ai-buttons-plain', 'admin', size, lang, theme, not problems,
-           '; '.join(problems) or 'AI+ buttons (%s): %s, greyed ones plain grey with the reason only in the tip' % (', '.join(seen), '%s on %s' % (CALM_AI[theme] if hand else ('white', ORANGE))),
+           '; '.join(problems) or 'AI+ buttons (%s): %s, greyed ones plain grey with the reason only in the tip' % (', '.join(seen), 'white on %s' % ORANGE),
            d if problems else None)
 
 

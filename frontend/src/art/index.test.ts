@@ -1,4 +1,5 @@
 // The file with the drawings: the first page waits for it a moment only, and a failure is not for good.
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { mock, test } from 'node:test';
@@ -38,5 +39,16 @@ test('the first page waits a second at most; a failed file is asked for again by
     assert.deepEqual([drawn, art().waiting], [1, waiting]);
   } finally {
     mock.timers.reset();
+  }
+});
+
+test('v3.9.1 (owner): only the drawings are black and white, the look takes no colour of the page away', () => {
+  const css = ['ink.css', 'signin.css'].map((f) => readFileSync(new URL(`./${f}`, import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')).join('\n');
+  // what it may set: the tokens of the pen, a white page, no shadows, and the times and measures of its own pictures
+  const set = new Set([...css.matchAll(/(?:^|[{;\s])(--[\w-]+):/g)].map((m) => m[1]!));
+  assert.deepEqual([...set].filter((n) => !n.startsWith('--a-')).sort(), ['--d', '--free', '--page', '--shadow-xs', '--sheet', '--t', '--u']);
+  // and no key, badge or answer is coloured in here
+  for (const cls of ['btn', 'badge', 'opt', 'home-go-', 'qsubmit', 'mini-switch', 'set-switch', 'checkbox']) {
+    for (const [, body] of css.matchAll(new RegExp(`[^{}]*${cls}[^{}]*\\{([^}]*)\\}`, 'g'))) assert.doesNotMatch(body!, /(?:^|[;\s])(?:color|background|border-color):/, cls);
   }
 });

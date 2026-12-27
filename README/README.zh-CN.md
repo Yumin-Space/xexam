@@ -71,8 +71,8 @@ Xexam 是一个自己部署、在浏览器里用的刷题程序。你导入自�
 
 | | |
 |---|---|
-| 当前版本 | **v3.9**（见 [更新日志](../docs/zh-CN/changelog.md)，也可以在仓库的 [Releases](../../../releases) 页看；在程序里：菜单 → **Xexam v3.9**） |
-| 镜像 | 共三个，在 Docker Hub 上（公开，不用登录）：`docker.io/yuminspace/xexam-frontend`、`docker.io/yuminspace/xexam-backend` 和 `docker.io/yuminspace/xexam-ai-service`，标签 `latest` / `v3.9` / `sha-<提交>`（`sha-` 标签用来排查问题）。镜像副本：`ghcr.io/yumin-space/xexam-frontend`、`ghcr.io/yumin-space/xexam-backend` 和 `ghcr.io/yumin-space/xexam-ai-service`（公开，标签相同） |
+| 当前版本 | **v3.9.1**（见 [更新日志](../docs/zh-CN/changelog.md)，也可以在仓库的 [Releases](../../../releases) 页看；在程序里：菜单 → **Xexam v3.9.1**） |
+| 镜像 | 共三个，在 Docker Hub 上（公开，不用登录）：`docker.io/yuminspace/xexam-frontend`、`docker.io/yuminspace/xexam-backend` 和 `docker.io/yuminspace/xexam-ai-service`，标签 `latest` / `v3.9.1` / `sha-<提交>`（`sha-` 标签用来排查问题）。镜像副本：`ghcr.io/yumin-space/xexam-frontend`、`ghcr.io/yumin-space/xexam-backend` 和 `ghcr.io/yumin-space/xexam-ai-service`（公开，标签相同） |
 | CPU 架构 | `linux/amd64`、`linux/arm64`（同一个标签里自动选对的） |
 | 端口 | `8765`（默认只绑定本机） |
 | 许可证 | [MIT](../LICENSE) |
@@ -95,7 +95,7 @@ Xexam 是一个自己部署、在浏览器里用的刷题程序。你导入自�
 ## 能做什么
 
 - **一个账号，所有设备**（v3.8）：没做完的考试或练习，在你登录的每台设备上都一样，用哪台都能接着做；做完或放弃之后，它从所有设备上消失。学习记录、错题本和设置也会自己更新。没有网络时做完的成绩，连上网络后马上自动发送。
-- **两种风格**（v3.9）：配有墨线小画的手写风格，或者朴素的普通风格。用 **Aa** 切换，你的账号会记住这个选择，每台设备上都一样。
+- **两种风格**（v3.9）：配有黑白墨线小画的手写风格，或者朴素的普通风格，界面颜色相同（v3.9.1）。用 **Aa** 切换，你的账号会记住这个选择，每台设备上都一样。
 - **主页**：你在哪些日子学习过，两个马上开始练习的按钮（和上次一样再练一组，或者练错题，v3.9），学习排行，以及你最常错的题。
 - **考试**：交卷后才计分。然后显示分数，每道错题（也可以看全部题目）都列出你的答案、正确答案、解析和记忆口诀。可以随时跳题、标记想回头再看的题，也可以暂存退出，以后在任何一台设备上接着考。
 - **练习**：每道题作答后马上核对，显示正确答案和解析；答对会喷出彩纸，答错会划过两道爪痕，一会儿就消失（设置里的 **对错特效**，默认开启）。
@@ -147,7 +147,7 @@ docker compose up -d
 | 操作 | 命令 |
 |---|---|
 | 更新到最新版本 | 先 `docker compose pull`，再 `docker compose up -d`（请先看 [升级](#升级)） |
-| 固定在某个版本 | 把 `docker-compose.yml` 里三个镜像的 `:latest` 都改成 `:v3.9`，再 `docker compose up -d` |
+| 固定在某个版本 | 把 `docker-compose.yml` 里三个镜像的 `:latest` 都改成 `:v3.9.1`，再 `docker compose up -d` |
 | 查看状态 | `docker compose ps`（三个容器都应该是 `healthy`） |
 | 停止 / 再启动 | `docker compose stop` / `docker compose start` |
 | 看日志 | `docker compose logs -f backend` 和 `docker compose logs -f ai-service`（管理员也可以在菜单里打开 **系统日志**；那里也显示 AI 服务的日志） |

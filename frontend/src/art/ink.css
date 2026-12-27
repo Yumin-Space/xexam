@@ -1,13 +1,14 @@
 /* v3.9, the drawings of the hand-written look: a fine pen, black on white, light on black. Every rule under html[data-ink].
+   Only the drawings are black and white (owner, 2026-12-27): keys, tags, bars, links and answers have the colours of the system look.
    --a-ink pen, --a-soft thin side lines, --a-paper the white of the objects, --a-wash the one soft grey,
    --a-far the points of the sky: grey on white paper, where black ones would look like specks of dirt. */
 html[data-ink] {
-  --a-ink: #24231F; --a-red: #CF222E; --a-soft: #A3A29C; --a-paper: #FFFFFF; --a-wash: #ECEBE7; --a-light: #FFFFFF; --a-far: #8E8D86; --a-hero: #24231F; --page: #FFFFFF; --sheet: #FFFFFF; --fill: #F6F5F3; --line-soft: #E9E8E4; --shadow-xs: none; --chalk-hi: #24231F; --board-line: #E9E8E4;
+  --a-ink: #24231F; --a-red: #CF222E; --a-soft: #A3A29C; --a-paper: #FFFFFF; --a-wash: #ECEBE7; --a-light: #FFFFFF; --a-far: #8E8D86; --page: #FFFFFF; --sheet: #FFFFFF; --shadow-xs: none;
 }
 @media (prefers-color-scheme: dark) {
-  html[data-ink]:not([data-theme="light"]) { --a-ink: #F0EFEB; --a-red: #DA3633; --a-soft: #85847E; --a-paper: #000000; --a-wash: #2C2B28; --a-light: #F0EFEB; --a-far: var(--a-ink); --a-hero: #1B1B19; --fill: #171715; --line-soft: #2A2A27; --shadow-xs: none; --chalk-hi: #F0EFEB; --board-line: #2A2A27; }
+  html[data-ink]:not([data-theme="light"]) { --a-ink: #F0EFEB; --a-red: #DA3633; --a-soft: #85847E; --a-paper: #000000; --a-wash: #2C2B28; --a-light: #F0EFEB; --a-far: var(--a-ink); }
 }
-html[data-ink][data-theme="dark"] { --a-ink: #F0EFEB; --a-red: #DA3633; --a-soft: #85847E; --a-paper: #000000; --a-wash: #2C2B28; --a-light: #F0EFEB; --a-far: var(--a-ink); --a-hero: #1B1B19; --fill: #171715; --line-soft: #2A2A27; --shadow-xs: none; --chalk-hi: #F0EFEB; --board-line: #2A2A27; }
+html[data-ink][data-theme="dark"] { --a-ink: #F0EFEB; --a-red: #DA3633; --a-soft: #85847E; --a-paper: #000000; --a-wash: #2C2B28; --a-light: #F0EFEB; --a-far: var(--a-ink); }
 
 /* ---------- The pen ---------- */
 html[data-ink] .a-pic { display: block; overflow: visible; pointer-events: none; }
@@ -100,13 +101,12 @@ html[data-ink] .a-ico { flex: none; width: 42px; height: 42px; }
 /* the drawing takes the room of the 28 px line icon, no more, and reaches over it: the label stands where it stands in the system look */
 html[data-ink] .dash-row .a-ico { margin-block: -11px -3px; }
 html[data-ink] .dash-hero > .a-ico { margin: -7px; }
-/* the big tile: white ink on a dark ground in both themes */
-html[data-ink] .dash-hero { --a-ink: #FFFFFF; --a-soft: #FFFFFF; --a-light: #FFFFFF; --a-paper: var(--a-hero); --a-wash: #55534C; background: var(--a-hero); color: #FFFFFF; }
-/* under a mouse the big tile and the small ones answer quietly, as the keys between them do */
-@media (hover: hover) { html[data-ink] .dash-hero:hover { --a-hero: #2C2B28; } html[data-ink] .dash-row .dash-tile:hover { background: var(--hover); } }
+/* the big tile: white ink on the tile's own blue */
+html[data-ink] .dash-hero { --a-ink: #FFFFFF; --a-soft: #FFFFFF; --a-light: #FFFFFF; --a-paper: var(--primary); --a-wash: rgba(255, 255, 255, .28); }
+/* under a mouse the small tiles answer quietly, as the keys between them do */
+@media (hover: hover) { html[data-ink] .dash-hero:hover { --a-paper: var(--primary-hover); } html[data-ink] .dash-row .dash-tile:hover { background: var(--hover); } }
 @media (max-width: 699px) { html[data-ink] .dash-row[data-n="5"] .dash-tile:nth-child(n+4) .a-ico { width: 36px; height: 36px; margin-block: -6px; } }
-/* the keys that start at once: the page's own line icons in ink */
-html[data-ink] :is(.quick-ico, .home-again-ico) { color: var(--a-ink); overflow: visible; }
+html[data-ink] :is(.quick-ico, .home-again-ico) { overflow: visible; }
 /* clean lines, as in the tiles: neither the page's second, shifted line nor its rough edges */
 html[data-ink] .page :is(.quick .quick-ico, .home-again .home-again-ico) { filter: none; }
 /* the comet on the big tile (its room: styles/dashboard.css) */
@@ -199,48 +199,5 @@ html[data-ink] .a-el-y { transform: translateY(-9.2px); }
 html[data-ink] .ai-welcome-art { color: var(--a-ink); }
 html[data-ink] .ai-welcome-art g:is(:nth-of-type(1), :nth-of-type(5)) .sk-face { fill: var(--a-wash); }
 
-/* ---------- v3.9b: black and white, much air: ink on white, one soft grey, nothing that shouts ---------- */
+/* ---------- Home: the small tiles stand on the paper itself, without a frame ---------- */
 html[data-ink] .dash-row .dash-tile { border-color: transparent; background: none; }
-/* The main button and the category bars in ink too, the AI buttons on a quiet ground. Light values first, then the dark ones twice: for the
-   dark theme of the settings and for "follow the system" on a dark device (a light value left standing there makes white on white) */
-html[data-ink] { --primary: #24231F; --primary-hover: #3B3A34; --on-primary: #FFFFFF; --cat-head: #F3F2EE; --cat-ink: #24231F; --cat-edge: #E3E1DB; --cat-rail: #D8D6CF; --calm-sel: #F3F2EE; --calm-ai: #FFF4DC; --calm-ai-ink: #8A4B00; --mnemo-bg: #FBF6E6; }
-html[data-ink][data-theme="dark"] { --primary: #F0EFEB; --primary-hover: #FFFFFF; --on-primary: #161614; --cat-head: #1B1B19; --cat-ink: #F0EFEB; --cat-edge: #33322E; --cat-rail: #45443F; --calm-sel: #1F1F1C; --calm-ai: rgba(245, 158, 11, .16); --calm-ai-ink: #F5B041; }
-@media (prefers-color-scheme: dark) { html[data-ink]:not([data-theme="light"]) { --primary: #F0EFEB; --primary-hover: #FFFFFF; --on-primary: #161614; --cat-head: #1B1B19; --cat-ink: #F0EFEB; --cat-edge: #33322E; --cat-rail: #45443F; --calm-sel: #1F1F1C; --calm-ai: rgba(245, 158, 11, .16); --calm-ai-ink: #F5B041; } }
-html[data-ink] :is(.btn.aip-sum-btn, .gen-btn.ibtn-ai, .gen-impbtn.ibtn, .rec-acts .ibtn.rec-lblbtn.rec-ai-btn.ibtn-ai, .btn.primary.ai):not([aria-disabled="true"], :disabled) {
-  border-color: transparent; background: var(--calm-ai); color: var(--calm-ai-ink); text-shadow: none;
-}
-/* no blue: links, ticks, switches and the lines of a choice are ink as well; what lies on them has the colour of the paper */
-html[data-ink] { --cat-body: #FAF9F7; --print: #24231F; --print-soft: #F1F0EC; --print-hover: #000000; --print-ring: rgba(36, 35, 31, .22); }
-html[data-ink][data-theme="dark"] { --cat-body: #0D0D0C; --print: #E4E2DB; --print-soft: #23221F; --print-hover: #FFFFFF; --print-ring: rgba(240, 239, 235, .32); --seg-on: #2C2B28; }
-@media (prefers-color-scheme: dark) { html[data-ink]:not([data-theme="light"]) { --cat-body: #0D0D0C; --print: #E4E2DB; --print-soft: #23221F; --print-hover: #FFFFFF; --print-ring: rgba(240, 239, 235, .32); --seg-on: #2C2B28; } }
-/* AI Chat: the message box and the three ideas on the quiet ground too */
-html[data-ink][data-theme="dark"] { --compose-bg: #1B1B19; }
-@media (prefers-color-scheme: dark) { html[data-ink]:not([data-theme="light"]) { --compose-bg: #1B1B19; } }
-html[data-ink] .ai-start { border-color: var(--field-line); background: none; }
-html[data-ink] .ai-start:active { background: var(--fill); }
-@media (hover: hover) { html[data-ink] .ai-start:hover { background: var(--fill); } }
-html[data-ink] input[type="checkbox"] { --ck-ink: var(--a-paper); }
-html[data-ink] .mini-switch[aria-checked="true"] .mini-knob { background: var(--a-paper); }
-html[data-ink] .set-switch[aria-checked="true"] { --set-knob: var(--a-paper); }
-/* letters and the picked answer in ink, quiet keys around them */
-html[data-ink] .opt:not(.is-ans, .is-bad) .bubble { color: var(--ink2); border-color: var(--field-line); }
-html[data-ink] .opt[aria-pressed="true"] { background: var(--calm-sel); border-color: var(--a-ink); }
-html[data-ink] .opt[aria-pressed="true"] .bubble { background: var(--a-ink); border-color: var(--a-ink); color: var(--a-paper); }
-html[data-ink] .strike-mark { color: var(--ink3); }
-@media (forced-colors: active) { html[data-ink] .opt-row:not(.is-struck) .strike-mark { color: LinkText; } }
-html[data-ink] :is(.badge, .tag.b) { background: var(--fill); color: var(--ink2); }
-html[data-ink] .home-again { background: var(--fill); border-color: transparent; }
-html[data-ink] .home-go-practice:not(:disabled) { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
-html[data-ink] .home-go-exam:not(:disabled) { background: var(--card); border-color: var(--a-ink); color: var(--ink); }
-html[data-ink] .qsubmit { border-color: var(--field-line); color: var(--ink); background: none; }
-/* checked answers on soft tints, in the light theme only (the dark one has its own tinted cards) */
-html[data-ink][data-theme="light"] .opt.review.is-ans { background: #EDF3EC; border-color: transparent; color: var(--ink); }
-html[data-ink][data-theme="light"] .opt.review.is-bad { background: #FDF3E9; border-color: transparent; color: var(--ink); }
-html[data-ink][data-theme="light"] .opt.review.is-ans .bubble { border-color: var(--answer-right); color: var(--answer-right); }
-html[data-ink][data-theme="light"] .opt.review.is-bad .bubble { border-color: var(--answer-wrong); color: var(--answer-wrong); }
-@media (prefers-color-scheme: light) {
-  html[data-ink]:not([data-theme="dark"]) .opt.review.is-ans { background: #EDF3EC; border-color: transparent; color: var(--ink); }
-  html[data-ink]:not([data-theme="dark"]) .opt.review.is-bad { background: #FDF3E9; border-color: transparent; color: var(--ink); }
-  html[data-ink]:not([data-theme="dark"]) .opt.review.is-ans .bubble { border-color: var(--answer-right); color: var(--answer-right); }
-  html[data-ink]:not([data-theme="dark"]) .opt.review.is-bad .bubble { border-color: var(--answer-wrong); color: var(--answer-wrong); }
-}

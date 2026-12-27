@@ -6,6 +6,13 @@ Xexam 每个版本的变化，最新的版本排在最前面。程序里的 **�
 
 <!-- Every update adds one entry at the very top of all three changelogs (docs/en, docs/ja and docs/zh-CN): ### vX.Y — date, with the version equal to CODE_VERSION in VERSION and the same headings in all three (CI checks this). The About page shows the entries and the GitHub Release notes come from the English one, so keep to simple Markdown: paragraphs, "- " bullets, nested "  - " bullets, **bold** and `code`. Links are relative to this folder. -->
 
+### v3.9.1 — 2026-12-27
+
+**手写风格的颜色回来了：只有小画是黑白的。这次只改了画面，数据库不变（主库 schema 16，AI 库 schema 12）。**
+
+- **手写风格的颜色**：按钮、链接、勾选标记、标签、题库分类的标题条、AI 按钮和核对过的答案，颜色都和普通文字时一样，浅色和深色主题都是。在 v3.9 里，它们大多是黑、白、灰。
+- **小画仍是黑白的**：行星、书本、主页的小图和分数外面的圆圈都和以前一样，日历上的标记仍是红色。**Aa** 依然只换文字和小画，页面上的东西都不会移动。
+
 ### v3.9 — 2026-12-26
 
 **Xexam 现在有两种风格：配有安静的墨线小画的手写风格，和朴素的普通风格；你的账号会记住你选的那一种，每台设备上都一样。主库升到 schema 16（会先写一份备份副本），AI 库仍是 schema 12；三个镜像请一起升级（[migration.md](migration.md) 的“v3.8 → v3.9”）。**

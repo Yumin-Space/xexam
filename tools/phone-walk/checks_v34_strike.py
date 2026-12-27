@@ -19,7 +19,7 @@ as the last child of span.t) + button.strike-btn (a sibling, absolutely placed b
                  long made-up question (wrapped options); 390x844 exam: also after turning the phone to 844x390 and back
   W-V34-ST-TOG   390x844, 360x740, 1280x800: tap "ab" of B -> `aria-pressed`, fixed label, `.is-struck`, text colour `--ink3`,
                  line-through, the border as on an open option (owner: no dashed border), slashed bubble, the mark `--print`
-                 when open (v3.9: `--ink3` in the hand-written look, where nothing is blue; both looks are tried) and `--ink3` when struck
+                 when open (in both looks, v3.9.1) and `--ink3` when struck
                  (owner: the whole option reads as crossed out), ~13 px, line-through ~1.5 px; again -> all restored; desktop:
                  hovering the struck option keeps its border and --ink3
   W-V34-ST-PICK  390x844: tapping the text picks, tapping "ab" strikes and never picks, tapping the option's blank area picks;
@@ -395,7 +395,7 @@ TOG_JS = """const r = cardOf().rows[__I__]; const {o, t, m, s, b} = partsOf(r);
 const ct = getComputedStyle(t), co = getComputedStyle(o), ca = getComputedStyle(b, '::after'), cm = getComputedStyle(m);
 const probe = document.createElement('span'); probe.style.color = 'var(--print)'; (o.closest('.paper') || document.body).append(probe);
 const print = getComputedStyle(probe).color; probe.remove();
-return {hand: document.documentElement.hasAttribute('data-ink'), pressed: s.getAttribute('aria-pressed'), label: s.getAttribute('aria-label'), struck: r.classList.contains('is-struck'), color: ct.color,
+return {pressed: s.getAttribute('aria-pressed'), label: s.getAttribute('aria-label'), struck: r.classList.contains('is-struck'), color: ct.color,
   deco: ct.textDecorationLine, border: co.borderTopStyle, slash: ca.content !== 'none' && ca.content !== 'normal',
   markColor: cm.color, print, markSize: px(cm.fontSize), markDeco: cm.textDecorationLine, markThick: cm.textDecorationThickness};"""
 
@@ -405,7 +405,7 @@ def tog_state(d, key):
 
 
 def mark_look(s, label, p, want=None):
-    """The "ab": the link colour --print when open (`want` = --ink3: when struck, and always in the hand-written look), ~13 px, line-through ~1.5 px."""
+    """The "ab": the link colour --print when open (`want` = --ink3 when struck), ~13 px, line-through ~1.5 px."""
     if want is None and s['markColor'] != s['print']:
         p.append('%s: "ab" colour %s, expected the link colour --print %s' % (label, s['markColor'], s['print']))
     if want is not None and s['markColor'] != want:
@@ -443,7 +443,7 @@ def tog_look(d, lang, theme, size, p):
     label = strike_label(lang, 'B')
     base = tog_state(d, 'B')
     want = INK3[theme]
-    mark_look(base, 'open', p, want if base['hand'] else None)
+    mark_look(base, 'open', p)
     strike(d, 'B')
     on = tog_state(d, 'B')
     if on['pressed'] != 'true' or not on['struck']:

@@ -6,6 +6,13 @@ Xexam のバージョンごとの変更点です。新しいバージョンが�
 
 <!-- Every update adds one entry at the very top of all three changelogs (docs/en, docs/ja and docs/zh-CN): ### vX.Y — date, with the version equal to CODE_VERSION in VERSION and the same headings in all three (CI checks this). The About page shows the entries and the GitHub Release notes come from the English one, so keep to simple Markdown: paragraphs, "- " bullets, nested "  - " bullets, **bold** and `code`. Links are relative to this folder. -->
 
+### v3.9.1 — 2026-12-27
+
+**手書きの見た目に色が戻りました。白黒なのは絵だけです。変わるのは画面だけで、データベースはそのままです（スキーマはメイン 16、AI 12）。**
+
+- **手書きの見た目の色**：ボタン、リンク、チェックの印、タグ、問題集の分類の見出し、AI のボタン、答え合わせをした選択肢は、ライトでもダークでも、通常の文字のときと同じ色になりました。v3.9 では、そのほとんどが白、黒、グレーでした。
+- **絵は白黒のまま**：惑星、本、ホームの小さな絵、得点を囲む円はこれまでどおりで、カレンダーの印も赤のままです。**Aa** で変わるのは文字と絵だけで、ページの上のものは動きません。
+
 ### v3.9 — 2026-12-26
 
 **Xexam の見た目を 2 つから選べるようになりました。落ち着いたペン画の付いた手書きの見た目と、すっきりした通常の見た目です。選んだほうはアカウントに保存され、すべての端末で同じになります。スキーマはメイン 16（先にバックアップのコピーを作ります）、AI 12 です。3 つのイメージはそろえて更新してください（[migration.md](migration.md) の「v3.8 → v3.9」）。**

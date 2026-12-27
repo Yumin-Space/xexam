@@ -6,6 +6,13 @@ The changes in each version of Xexam, newest first. The **About Xexam** page of 
 
 <!-- Every update adds one entry at the very top of all three changelogs (docs/en, docs/ja and docs/zh-CN): ### vX.Y — date, with the version equal to CODE_VERSION in VERSION and the same headings in all three (CI checks this). The About page shows the entries and the GitHub Release notes come from the English one, so keep to simple Markdown: paragraphs, "- " bullets, nested "  - " bullets, **bold** and `code`. Links are relative to this folder. -->
 
+### v3.9.1 — 2026-12-27
+
+**The hand-written look has its colours back: only the drawings are black and white. Only the pages change; the databases stay as they are (main schema 16, AI schema 12).**
+
+- **Colours in the hand-written look**: buttons, links, ticks, tags, the bars of the bank categories, the AI buttons and the checked answers have the same colours as with normal text, in the light and in the dark theme. In v3.9 most of them were black, white and grey.
+- **The drawings stay black and white**: planets, books, the small pictures of Home and the ring around a score look as before, and the marks of the calendar stay red. **Aa** still changes only the letters and the drawings and moves nothing.
+
 ### v3.9 — 2026-12-26
 
 **Xexam has two looks now, hand-written with calm ink drawings or plain, and your account keeps the one you choose for all your devices. Main schema 16 (a backup copy is written first), AI schema 12; upgrade the three images together ("v3.8 → v3.9" in [migration.md](migration.md)).**

@@ -71,8 +71,8 @@ The repository contains **no questions**. Xexam only provides the tools to impor
 
 | | |
 |---|---|
-| Current version | **v3.9** (see the [changelog](docs/en/changelog.md) or the repository's [Releases](../../releases) page; in the app: menu → **Xexam v3.9**) |
-| Images | Three, on Docker Hub (public, no login needed): `docker.io/yuminspace/xexam-frontend`, `docker.io/yuminspace/xexam-backend` and `docker.io/yuminspace/xexam-ai-service`, with tags `latest` / `v3.9` / `sha-<commit>` (the `sha-` tags are for troubleshooting). Mirror: `ghcr.io/yumin-space/xexam-frontend`, `ghcr.io/yumin-space/xexam-backend` and `ghcr.io/yumin-space/xexam-ai-service` (public, same tags) |
+| Current version | **v3.9.1** (see the [changelog](docs/en/changelog.md) or the repository's [Releases](../../releases) page; in the app: menu → **Xexam v3.9.1**) |
+| Images | Three, on Docker Hub (public, no login needed): `docker.io/yuminspace/xexam-frontend`, `docker.io/yuminspace/xexam-backend` and `docker.io/yuminspace/xexam-ai-service`, with tags `latest` / `v3.9.1` / `sha-<commit>` (the `sha-` tags are for troubleshooting). Mirror: `ghcr.io/yumin-space/xexam-frontend`, `ghcr.io/yumin-space/xexam-backend` and `ghcr.io/yumin-space/xexam-ai-service` (public, same tags) |
 | CPU architecture | `linux/amd64`, `linux/arm64` (the right one is picked automatically under the same tag) |
 | Port | `8765` (bound to the local machine only by default) |
 | License | [MIT](LICENSE) |
@@ -95,7 +95,7 @@ The repository contains **no questions**. Xexam only provides the tools to impor
 ## What it does
 
 - **One account, all your devices** (v3.8): an unfinished exam or practice is the same on every device where you are signed in. Continue it on any of them; once it is finished or discarded, it is gone everywhere. Study records, the wrong-answer notebook and the settings keep up by themselves. A result finished without a connection is sent as soon as the network is back.
-- **Two looks** (v3.9): hand-written with ink drawings, or plain. **Aa** switches between them, and your account keeps the choice for every device.
+- **Two looks** (v3.9): hand-written with black-and-white ink drawings, or plain, both in the same colours (v3.9.1). **Aa** switches between them, and your account keeps the choice for every device.
 - **Home**: the days you studied and two keys that start a practice at once, with a set like the last one or with your wrong answers (v3.9), a leaderboard and your most missed questions.
 - **Exams**: nothing is scored until you submit. Then you see your score and each wrong question (or all of them) with your answer, the correct answer, the explanation and the memory aid. You can jump between questions, mark them to revisit, and save and exit to continue later, on any of your devices.
 - **Practice**: every answer is checked right away and shows the correct answer and the explanation; a right answer sprays confetti and a wrong one leaves two claw marks for a moment (**Answer effects** in Settings, on by default).
@@ -147,7 +147,7 @@ This pulls the three images and starts **three containers**: `xexam-frontend` (N
 | Action | Command |
 |---|---|
 | Update to the latest version | `docker compose pull`, then `docker compose up -d` (read [Upgrading](#upgrading) first) |
-| Pin to a specific version | Change `:latest` to `:v3.9` for all three images in `docker-compose.yml`, then run `docker compose up -d` |
+| Pin to a specific version | Change `:latest` to `:v3.9.1` for all three images in `docker-compose.yml`, then run `docker compose up -d` |
 | Check status | `docker compose ps` (all three containers should be `healthy`) |
 | Stop / start again | `docker compose stop` / `docker compose start` |
 | View logs | `docker compose logs -f backend` and `docker compose logs -f ai-service` (administrators can also open **System log** in the menu; it shows the AI service's lines too) |

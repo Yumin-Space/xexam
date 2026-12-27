@@ -53,6 +53,3 @@ html[data-ink] :is(.a-signin-left, .a-signin-right) { display: none; }
   html[data-ink] .a-signin-right { left: calc(100% + 41px); }
   html[data-ink] .a-side { width: 100%; height: auto; }
 }
-
-/* the tick in ink, as the button under it */
-html[data-ink] .auth-card input[type="checkbox"] { --ck: var(--a-ink); --ck-ink: var(--a-paper); }

@@ -71,8 +71,8 @@ AI 機能はすべて任意で、管理者がプロバイダーを接続し、AI
 
 | | |
 |---|---|
-| 現在のバージョン | **v3.9**（[更新履歴](../docs/ja/changelog.md)、またはリポジトリの [Releases](../../../releases) ページを参照。アプリでは：メニュー → **Xexam v3.9**） |
-| イメージ | 3 つ。Docker Hub（公開、ログイン不要）：`docker.io/yuminspace/xexam-frontend`、`docker.io/yuminspace/xexam-backend`、`docker.io/yuminspace/xexam-ai-service`。タグは `latest` / `v3.9` / `sha-<コミット>`（`sha-` のタグは問題の調査用）。ミラー：`ghcr.io/yumin-space/xexam-frontend`、`ghcr.io/yumin-space/xexam-backend`、`ghcr.io/yumin-space/xexam-ai-service`（公開、タグは同じ） |
+| 現在のバージョン | **v3.9.1**（[更新履歴](../docs/ja/changelog.md)、またはリポジトリの [Releases](../../../releases) ページを参照。アプリでは：メニュー → **Xexam v3.9.1**） |
+| イメージ | 3 つ。Docker Hub（公開、ログイン不要）：`docker.io/yuminspace/xexam-frontend`、`docker.io/yuminspace/xexam-backend`、`docker.io/yuminspace/xexam-ai-service`。タグは `latest` / `v3.9.1` / `sha-<コミット>`（`sha-` のタグは問題の調査用）。ミラー：`ghcr.io/yumin-space/xexam-frontend`、`ghcr.io/yumin-space/xexam-backend`、`ghcr.io/yumin-space/xexam-ai-service`（公開、タグは同じ） |
 | CPU アーキテクチャ | `linux/amd64`、`linux/arm64`（同じタグの中から自動的に適切なものが選ばれます） |
 | ポート | `8765`（既定ではローカルマシンのみにバインド） |
 | ライセンス | [MIT](../LICENSE) |
@@ -95,7 +95,7 @@ AI 機能はすべて任意で、管理者がプロバイダーを接続し、AI
 ## できること
 
 - **1 つのアカウントを、すべての端末で**（v3.8）：途中の試験や練習は、ログインしているどの端末でも同じです。どの端末からでも続けられ、終えるか破棄すると、すべての端末から消えます。学習記録、間違いノート、設定も自動でそろいます。接続のないときに終えた結果は、接続が戻るとすぐに送信されます。
-- **2 つの見た目**（v3.9）：ペン画の付いた手書きの見た目か、すっきりした通常の見た目。**Aa** で切り替えられ、選んだほうはアカウントに保存されて、どの端末でも同じになります。
+- **2 つの見た目**（v3.9）：白黒のペン画の付いた手書きの見た目か、すっきりした通常の見た目。画面の色はどちらも同じです（v3.9.1）。**Aa** で切り替えられ、選んだほうはアカウントに保存されて、どの端末でも同じになります。
 - **ホーム**：学習した日と、練習がすぐに始まる 2 つのボタン（前回と同じような練習と、間違えた問題の練習。v3.9）、ランキング、よく間違える問題が並びます。
 - **試験**：提出するまでは採点されません。提出すると、得点と、間違えた問題（またはすべての問題）ごとに、あなたの回答、正解、解説、覚え方が表示されます。問題の間を自由に移動でき、あとで見直したい問題に印を付けたり、保存して中断し、あとでどの端末からでも続けたりできます。
 - **練習**：答えるたびにすぐ答え合わせをして、正解と解説を表示します。正解なら紙吹雪が舞い、不正解なら 2 本の爪痕が少しの間だけ残ります（設定の **正誤エフェクト**、既定はオン）。
@@ -147,7 +147,7 @@ docker compose up -d
 | 操作 | コマンド |
 |---|---|
 | 最新バージョンに更新 | `docker compose pull` の後に `docker compose up -d`（先に [アップグレード](#アップグレード) を読んでください） |
-| 特定のバージョンに固定 | `docker-compose.yml` 内の 3 つのイメージの `:latest` をすべて `:v3.9` に変更してから、`docker compose up -d` を実行 |
+| 特定のバージョンに固定 | `docker-compose.yml` 内の 3 つのイメージの `:latest` をすべて `:v3.9.1` に変更してから、`docker compose up -d` を実行 |
 | 状態を確認 | `docker compose ps`（3 つのコンテナがすべて `healthy` になっていれば正常） |
 | 停止 / 再起動 | `docker compose stop` / `docker compose start` |
 | ログを見る | `docker compose logs -f backend` と `docker compose logs -f ai-service`（管理者はメニューの **システムログ** でも見られます。AI サービスの行も表示されます） |
